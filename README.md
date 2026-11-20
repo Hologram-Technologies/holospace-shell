@@ -4,6 +4,8 @@ The body of Holospace: one page and one service worker that open any Prism `.hol
 
 Status: early. This is Phase 2 of three. Nothing here is a product yet.
 
+Live: https://hologram-technologies.github.io/holospace-shell/
+
 ## How it relates to the kernel
 
 Every decision is made by the Holospace kernel, a proved Prism app published from https://github.com/Hologram-Technologies/holospace. This repository holds no rules of its own. `kernels/kernel.json` pins the kernel holo by SHA-256; the shell refuses to start on any other bytes, and replays the kernel's own acceptance vectors before asking it anything.

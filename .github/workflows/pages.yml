@@ -1,0 +1,44 @@
+name: pages
+# Publishes the shell as a static site, after the same tests the test workflow runs.
+# Nothing is built: the site is the files of this repository plus precache.json.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Collect the compatibility corpus
+        run: npm run collect
+      - name: Kernel, open path, host and compatibility
+        run: npm test
+      - name: Assemble the site
+        run: |
+          npm run precache
+          mkdir _site
+          cp -r index.html shell.css shell.mjs worker.mjs kernel.mjs open.mjs host.mjs sw.js precache.json kernels vendor fixtures _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
