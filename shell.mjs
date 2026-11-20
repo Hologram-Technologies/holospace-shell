@@ -115,6 +115,33 @@ $("open").addEventListener("submit", async (event) => {
   }
 });
 
+// The registry's apps, each opened by its SHA-256 name through admission, or from this browser's store.
+$("registry-load").addEventListener("click", async () => {
+  say("registry-state", "Reading the registry's index", "wait");
+  try {
+    const { from, apps } = await call("registry");
+    window.holospace.registry = { from, apps };
+    $("registry-list").replaceChildren(...apps.map((entry) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = entry.name;
+      button.dataset.sha256 = entry.sha256;
+      button.addEventListener("click", async () => {
+        $("source").value = `sha256:${entry.sha256} ${entry.url}`;
+        $("file").value = "";
+        try { await open({ url: $("source").value }); } catch (error) { say("status", `Could not open it: ${error.code ?? error.message}`, "bad"); window.holospace.opened = { error: error.code ?? error.message }; }
+        $("verdict").scrollIntoView({ block: "nearest" });
+      });
+      const note = document.createElement("small");
+      note.textContent = `${entry.held ? "In this browser's store. " : ""}${entry.purpose}`;
+      li.append(button, note);
+      return li;
+    }));
+    say("registry-state", `${apps.length} apps, from ${from === "store" ? "the index this browser kept" : "the registry"}`, "good");
+  } catch (error) { say("registry-state", `Could not read the registry: ${error.code ?? error.message}`, "bad"); }
+});
+
 $("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -260,6 +287,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
 try {
   window.holospace.kernels = await call("kernels");
   window.holospace.store = window.holospace.kernels.store;
+  $("registry-load").disabled = false;
   // A machine suspended before a reload is still there: show it, ready to resume.
   const seen = (await call("machine-state")).holospace;
   if (seen.phase === "provisioned") $("linux-open").disabled = false;

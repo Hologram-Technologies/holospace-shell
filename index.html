@@ -16,6 +16,12 @@
     <input id="file" type="file" accept=".holo" aria-label="Open a .holo file from this device">
     <button type="submit">Open</button>
   </form>
+  <section id="registry">
+    <h2>Registered apps</h2>
+    <p><button id="registry-load" type="button" disabled>List the apps in the Prism registry</button></p>
+    <p id="registry-state" data-state="wait"></p>
+    <ul id="registry-list"></ul>
+  </section>
   <section id="verdict" hidden>
     <h2 id="app-name"></h2>
     <ul id="facts"></ul>

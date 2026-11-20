@@ -29,6 +29,17 @@ const bytesOf = async (url) => {
   return new Uint8Array(await response.arrayBuffer());
 };
 const json = async (url) => JSON.parse(dec.decode(await bytesOf(url)));
+// Requests and answers as text, by the Prism app page's own convention: text that starts with "hex:"
+// stands for those raw bytes, and bytes that are not UTF-8 are shown the same way. Anything else is UTF-8.
+const strict = new TextDecoder("utf-8", { fatal: true });
+const asText = (bytes) => { try { return strict.decode(bytes); } catch { return "hex:" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""); } };
+const asBytes = (text) => (/^hex:(?:[0-9a-f]{2})*$/.test(text) ? Uint8Array.from(text.slice(4).match(/../g) ?? [], (h) => parseInt(h, 16)) : enc.encode(text));
+// For the one thing that must be current when there is a network: a pointer. No cache is read or written.
+const fetchFresh = async (url) => {
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) refuse("load.fetch", `${url} answered ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+};
 
 // A View's files as text, for the page to assemble. Files that are not UTF-8 text are left out.
 function viewText(view) {
@@ -167,6 +178,44 @@ const ready = (async () => {
   host = createHost(kernels, { store });
 })();
 
+// An app the store holds under a name: a κ-label directly, or a SHA-256 name through its alias. The
+// store verifies the bytes against the κ-label; a SHA-256 name is checked against the bytes again here.
+async function heldApp(name) {
+  const label = name.startsWith("blake3:") ? name : await store.getTag("alias/sha256", name.slice(7)).catch(() => null);
+  if (!label) return null;
+  const bytes = await store.getBlob(label).catch(() => null);
+  if (bytes === null) return null;
+  if (name.startsWith("sha256:") && (await sha256(bytes)) !== name) return null;
+  return { label, bytes };
+}
+
+// The Prism registry's index of apps. The pointer names the index by SHA-256 and the index is checked
+// against it. The last index seen is kept in the store, so the list is there with no network.
+const REGISTRY = "https://registry.uor.foundation/index/";
+async function registryApps() {
+  let bytes = null;
+  let from = "registry";
+  try {
+    const pointer = JSON.parse(dec.decode(await fetchFresh(`${REGISTRY}current.json`)));
+    if (!/^[0-9a-f]{64}$/.test(pointer?.sha256 ?? "")) refuse("registry.pointer", "the registry's pointer names no index");
+    bytes = await bytesOf(`${REGISTRY}${pointer.sha256}.json`);
+    if ((await sha256(bytes)) !== `sha256:${pointer.sha256}`) refuse("registry.index", "the index is not the one the pointer names");
+    await store.setTag("registry/index", "current", (await store.putBlob(bytes)).label);
+  } catch (error) {
+    const label = await store.getTag("registry/index", "current").catch(() => null);
+    bytes = label ? await store.getBlob(label).catch(() => null) : null;
+    if (bytes === null) throw error;
+    from = "store";
+  }
+  const apps = [];
+  for (const entry of JSON.parse(dec.decode(bytes)).apps ?? []) {
+    if (typeof entry?.name !== "string" || !/^https:\/\//.test(entry.holo?.url ?? "") || !/^[0-9a-f]{64}$/.test(entry.holo?.sha256 ?? "")) continue;
+    const held = (await store.getTag("alias/sha256", entry.holo.sha256).catch(() => null)) !== null;
+    apps.push({ name: entry.name, purpose: String(entry.purpose ?? "").slice(0, 300), live: entry.live ?? null, url: entry.holo.url, sha256: entry.holo.sha256, held });
+  }
+  return { from, apps };
+}
+
 async function open(data) {
   app = null;
   space = null;
@@ -176,15 +225,27 @@ async function open(data) {
   if (!bytes) {
     const [first, ...sources] = data.url.split(/\s+/);
     if (/^(blake3|sha256):/.test(first)) {
-      admitted = await fetchByName(first, sources, kernels, { stage: "import", fetchBytes: bytesOf });
-      bytes = admitted.bytes;
+      // An app this browser already holds is taken from the store, verified on the way; else it is fetched by name.
+      const held = await heldApp(first);
+      if (held) {
+        bytes = held.bytes;
+        admitted = { key: held.label, checked: first.startsWith("sha256:") ? first : null, trail: [{ source: "store", answer: "accept" }] };
+      } else {
+        admitted = await fetchByName(first, sources, kernels, { stage: "import", fetchBytes: bytesOf });
+        bytes = admitted.bytes;
+      }
     } else {
       bytes = await bytesOf(first);
     }
   }
   const opened = await openApp(bytes, kernels);
   app = opened.dispatch ? opened : null;
+  let label = null;
   if (app) {
+    // A verified app is kept under its κ-label. If it was asked for by a SHA-256 name, that name is
+    // kept beside it as a checked alias, as admission's "rekey" says.
+    label = (await store.putBlob(bytes)).label;
+    if (admitted?.checked) await store.setTag("alias/sha256", admitted.checked.slice(7), label);
     // The same app and architecture always name the same holospace; a fresh one is started.
     appName = await nameOf(bytes, "blake3");
     await provisionApp(ARCHITECTURES.includes(data.arch) ? data.arch : ARCHITECTURES[0]);
@@ -200,9 +261,11 @@ async function open(data) {
     stateful: opened.stateful,
     attestations: opened.attestations,
     error: opened.error,
-    example: app && app.vectors[0] ? dec.decode(app.vectors[0].request) : null,
+    example: app && app.vectors[0] ? asText(app.vectors[0].request) : null,
     view: app ? viewText(app.view) : null,
     holospace: spaceState(),
+    label,
+    exampleAnswer: app && app.vectors[0] ? asText(app.vectors[0].response) : null,
     admitted: admitted && { key: admitted.key, checked: admitted.checked, trail: admitted.trail },
   };
 }
@@ -215,6 +278,8 @@ self.onmessage = async ({ data }) => {
     if (kind === "kernels") {
       const { address, fingerprint, vectors, ...rest } = kernels;
       value = { address, fingerprint, vectors, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
+    } else if (kind === "registry") {
+      value = await registryApps();
     } else if (kind === "decide") {
       if (!kernels[data.kernel]?.decide) refuse("shell.kernel", `no kernel named ${data.kernel}`);
       value = await kernels[data.kernel].decide(data.line);
@@ -224,7 +289,7 @@ self.onmessage = async ({ data }) => {
       if (!app) refuse("shell.not-verified", "no verified app is open");
       // An app answers only while its holospace is running; each answer goes into the holospace's journal.
       if (space.life.state.phase !== "running") refuse("holospace.not-running", `the holospace is ${space.life.state.phase}`);
-      value = dec.decode(await app.dispatch(enc.encode(data.request)));
+      value = asText(await app.dispatch(asBytes(data.request)));
       await host.record(space, { request: data.request, answer: value });
     } else if (kind === "lifecycle") {
       if (!space) refuse("shell.not-verified", "no holospace is open");

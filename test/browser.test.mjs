@@ -40,6 +40,8 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}/`;
+// Read before any test is registered: a test registered after an await can find the server already closed.
+const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
 test.after(() => server.close());
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
@@ -77,11 +79,19 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(await page.isVisible("#ask"), false, "an unverified app offers nothing to run");
       assert.match(await page.textContent("#verdict-line"), /does not run/);
 
-      // By name through admission: the right name is admitted, a wrong one is not.
+      // By name. The Calculator was opened above, so it is in this browser's store and no source is asked.
       const named = await open(page, "blake3:4efe02106778d44a469cc0fc8f6998167af7c9075a3ac605c150098c0f5243bb ./fixtures/altered.holo ./fixtures/Calculator.holo");
       assert.equal(named.verdict, "verified");
-      assert.deepEqual(named.admitted.trail.map((t) => t.answer), ["retry", "accept"]);
-      const wrong = await open(page, "blake3:4efe02106778d44a469cc0fc8f6998167af7c9075a3ac605c150098c0f5243bb ./fixtures/altered.holo");
+      assert.deepEqual(named.admitted.trail, [{ source: "store", answer: "accept" }]);
+      // A name the store does not hold goes to its sources, through admission: wrong bytes are retried past, then rejected.
+      const paymentV5 = "blake3:" + await page.evaluate(async () => {
+        const { blake3Hex } = await import("./vendor/prism-code/src/blake3.mjs");
+        return blake3Hex(new Uint8Array(await (await fetch("./fixtures/PaymentApproval.v5.holo")).arrayBuffer()));
+      });
+      const fetched = await open(page, `${paymentV5} ./fixtures/altered.holo ./fixtures/PaymentApproval.v5.holo`);
+      assert.equal(fetched.verdict, "verified");
+      assert.deepEqual(fetched.admitted.trail.map((t) => t.answer), ["retry", "accept"]);
+      const wrong = await open(page, `blake3:${"1".repeat(64)} ./fixtures/altered.holo`);
       assert.equal(wrong.error, "admission.rejected");
 
       // The kernels answer from the page as they do in Node.
@@ -411,7 +421,6 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.
-const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: opens every one of the ${corpus.apps.length} registered apps as the registry says`, async () => {
     const browser = await playwright[name].launch();
@@ -420,6 +429,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.goto(url);
       await ready(page);
       let slowest = 0;
+      let mounted = 0;
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
       for (const app of corpus.apps) {
         const opened = await open(page, `sha256:${app.sha256} ./corpus/holos/${app.sha256}.holo`);
         assert.equal(opened.verdict, "verified", app.name);
@@ -427,8 +439,69 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         assert.deepEqual(opened.replay, app.examples, app.name);
         assert.equal(opened.admitted.checked, `sha256:${app.sha256}`, app.name);
         slowest = Math.max(slowest, opened.ms);
+        // Its own View mounts, and what it would ask the app comes back through the shell with the stated answer.
+        await page.waitForFunction(() => window.holospace.mounted === true, null, { timeout: 30_000 });
+        const frame = page.frames().find((f) => f !== page.mainFrame());
+        const viaView = await frame.evaluate(async (payload) => {
+          const response = await fetch("/_hologram/intent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: 1, name: "application.invoke", payload }) });
+          return (await response.json()).outputs?.[0];
+        }, opened.example);
+        assert.equal(viaView, opened.exampleAnswer, `${app.name}: its View's request`);
+        assert.ok((await frame.title()).length > 0, `${app.name}: its View has a title`);
+        mounted++;
       }
-      console.log(`# ${name}: ${corpus.apps.length} apps verified, slowest ${slowest} ms`);
+      console.log(`# ${name}: ${corpus.apps.length} apps verified, slowest ${slowest} ms; ${mounted} Views mounted and answered`);
+      assert.equal(mounted, corpus.apps.length);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Kept apps and the registry's directory: an app opened once is reopened from this browser's store by
+// either of its names, and the registry's list opens apps by name.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an opened app is kept under its κ-label and reopened from the store; the registry's apps are listed and open`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const app = corpus.apps[3];
+
+      const first = await open(page, `sha256:${app.sha256} ./corpus/holos/${app.sha256}.holo`);
+      assert.equal(first.verdict, "verified");
+      assert.match(first.label, /^blake3:[0-9a-f]{64}$/);
+      assert.deepEqual(first.admitted.trail.map((t) => t.answer), ["rekey"], "a SHA-256 name is re-keyed at import");
+      assert.equal(first.admitted.key, first.label);
+
+      // By its κ-label alone, and by its SHA-256 name alone: no source is given, so only the store can answer.
+      for (const byName of [first.label, `sha256:${app.sha256}`]) {
+        const again = await open(page, byName);
+        assert.equal(again.verdict, "verified", byName);
+        assert.deepEqual(again.admitted.trail, [{ source: "store", answer: "accept" }], byName);
+        assert.equal(again.fingerprint, app.fingerprint);
+      }
+      // A name the store does not hold, with no source, is not opened.
+      const absent = await open(page, "blake3:" + "0".repeat(64));
+      assert.equal(absent.error, "admission.unavailable");
+
+      // The registry's directory.
+      await page.click("#registry-load");
+      await page.waitForFunction(() => window.holospace.registry, null, { timeout: 60_000 });
+      const registry = await page.evaluate(() => window.holospace.registry);
+      assert.equal(registry.from, "registry");
+      assert.ok(registry.apps.length >= 16);
+      const listed = registry.apps.find((entry) => entry.sha256 === app.sha256);
+      if (listed) assert.equal(listed.held, true, "the app opened above is marked as held");
+      await page.evaluate(() => { window.holospace.opened = null; });
+      await page.click(`#registry-list button[data-sha256="${registry.apps[0].sha256}"]`);
+      await page.waitForFunction(() => window.holospace.opened !== null, null, { timeout: 60_000 });
+      const fromList = await page.evaluate(() => window.holospace.opened);
+      assert.equal(fromList.verdict, "verified", registry.apps[0].name);
+      assert.equal(fromList.admitted.checked, `sha256:${registry.apps[0].sha256}`);
+      assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
 }
