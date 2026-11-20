@@ -1,0 +1,19 @@
+:root { color-scheme: light dark; --ink: #16181d; --ground: #fbfbfa; --line: #d5d7dc; --good: #1a7f4b; --bad: #b3261e; --wait: #6b7078; }
+@media (prefers-color-scheme: dark) { :root { --ink: #e8e9ec; --ground: #111317; --line: #2c3038; --good: #5fd39a; --bad: #ff8a80; --wait: #9aa0aa; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
+h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; }
+form { display: grid; gap: 0.5rem; margin: 1rem 0; }
+input, button { font: inherit; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; max-width: 100%; }
+button { cursor: pointer; justify-self: start; }
+ul { list-style: none; padding: 0; margin: 0; }
+li::before { font-family: ui-monospace, monospace; }
+li[data-state="good"]::before { content: "pass  "; color: var(--good); }
+li[data-state="bad"]::before { content: "fail  "; color: var(--bad); }
+p[data-state="good"] { color: var(--good); }
+p[data-state="bad"] { color: var(--bad); }
+p[data-state="wait"] { color: var(--wait); }
+output { display: block; min-height: 1.5rem; font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }

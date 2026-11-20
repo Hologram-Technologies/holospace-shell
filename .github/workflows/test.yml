@@ -1,0 +1,26 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The compatibility corpus is other people's published apps: fetched by hash from the Prism registry, never committed.
+      - name: Collect the compatibility corpus
+        run: npm run collect
+      - name: Kernels, open path, host and compatibility
+        run: npm test
+      - name: Install browsers
+        run: |
+          npm install -g playwright@1.56.1
+          npx playwright install --with-deps chromium firefox webkit
+      - name: Chromium, Firefox and WebKit, online and offline
+        run: npm run test:browser

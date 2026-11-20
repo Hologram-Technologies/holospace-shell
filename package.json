@@ -1,0 +1,11 @@
+{
+  "name": "holospace-shell",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/kernels.test.mjs test/open.test.mjs test/host.test.mjs test/compat.test.mjs",
+    "test:browser": "node precache.mjs && node --test test/browser.test.mjs",
+    "precache": "node precache.mjs",
+    "collect": "node collect.mjs"
+  }
+}

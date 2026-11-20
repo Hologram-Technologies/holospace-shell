@@ -1,0 +1,7 @@
+{
+  "holo": "kernels/holospace-kernel.holo",
+  "sha256": "sha256:0da2758cf2cc2a2d4b02fcfd8158a83a9cf1d2ea228ea0b5c85b467baf01d171",
+  "source": "https://hologram-technologies.github.io/holospace/app.holo",
+  "repository": "https://github.com/Hologram-Technologies/holospace",
+  "commit": "b8a4845"
+}

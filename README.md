@@ -1,0 +1,43 @@
+# Holospace shell
+
+The body of Holospace: one page and one service worker that open any Prism `.holo`, verify it, and run it only when the Holospace kernel says it is verified.
+
+Status: early. This is Phase 2 of three. Nothing here is a product yet.
+
+## How it relates to the kernel
+
+Every decision is made by the Holospace kernel, a proved Prism app published from https://github.com/Hologram-Technologies/holospace. This repository holds no rules of its own. `kernels/kernel.json` pins the kernel holo by SHA-256; the shell refuses to start on any other bytes, and replays the kernel's own acceptance vectors before asking it anything.
+
+What the kernel proves is about its rules. That this code does what an answer says is tested here, not proved.
+
+## What is here
+
+- `kernel.mjs` opens the pinned kernel holo and exposes one `decide` per kernel: launch verdict, admission, isolation, capability gate, lifecycle.
+- `open.mjs` reads four facts from an app's bytes, asks the launch verdict, and hands out the app only on "verified". Fetching by name asks admission what to do with each response.
+- `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. It keeps state in memory only, and the page does not use it yet.
+- `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
+- `test/` compares the kernel with a second reading of each rule set on every request, checks the shell against the kernel, and opens every app in the Prism registry.
+
+## Run it
+
+Node 22 or later.
+
+```
+npm run collect        # fetch every app in the Prism registry, by hash
+npm test               # kernel, open path, host, compatibility
+npm run test:browser   # Chromium, Firefox, WebKit, online and offline (needs Playwright installed globally)
+npm run precache       # write precache.json, then serve this folder with any static server
+```
+
+## Known limits
+
+- Every registered Prism app is a stateless holo v4; holo v5, stateful apps and Hologram-format archives are untested.
+- A verified app gets a plain request box, not its own generated View.
+- WebKit here is Playwright's build, not Safari on a Mac or phone.
+- Updating the kernel means replacing `kernels/holospace-kernel.holo` and its pin together.
+
+## Licence
+
+Licensed under either of the Apache License, Version 2.0 (`LICENSE-APACHE`) or the MIT licence (`LICENSE-MIT`), at your option.
+`vendor/prism-code` is MIT, from the UOR Foundation; its licence is beside it.
+The apps the compatibility suite fetches belong to their publishers and are not part of this repository.

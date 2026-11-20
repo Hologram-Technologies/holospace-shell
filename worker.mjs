@@ -1,0 +1,90 @@
+// The shell's worker: the kernels and every guest live here. Only facts,
+// verdicts and answers cross to the page; no guest bytes are trusted from it.
+import { openKernels } from "./kernel.mjs";
+import { openApp, fetchByName } from "./open.mjs";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+// Every fetch the worker makes is kept by the worker itself, and read back when
+// the network fails. The service worker cannot be relied on for this: a worker
+// started before the service worker took control is, in some engines, never
+// controlled by it. Nothing kept here is trusted: an app is verified again on
+// every open, whatever its bytes came from.
+const KEPT = "holospace-opened-1";
+const bytesOf = async (url) => {
+  const cache = globalThis.caches ? await caches.open(KEPT).catch(() => null) : null;
+  let response;
+  try {
+    response = await fetch(url);
+  } catch (error) {
+    response = cache ? await cache.match(url) : undefined;
+    if (!response) refuse("load.fetch", `${url} could not be reached and was not kept`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  if (!response.ok) refuse("load.fetch", `${url} answered ${response.status}`);
+  if (cache) await cache.put(url, response.clone()).catch(() => {});
+  return new Uint8Array(await response.arrayBuffer());
+};
+const json = async (url) => JSON.parse(dec.decode(await bytesOf(url)));
+
+let kernels = null;
+let app = null;
+const ready = (async () => {
+  const pinned = await json("./kernels/kernel.json");
+  kernels = await openKernels({ holoBytes: await bytesOf(`./${pinned.holo}`), pin: pinned.sha256 });
+})();
+
+async function open(data) {
+  app = null;
+  // "name source source…" opens by name through admission; a bare URL is fetched as it is.
+  let bytes = data.bytes;
+  let admitted = null;
+  if (!bytes) {
+    const [first, ...sources] = data.url.split(/\s+/);
+    if (/^(blake3|sha256):/.test(first)) {
+      admitted = await fetchByName(first, sources, kernels, { stage: "import", fetchBytes: bytesOf });
+      bytes = admitted.bytes;
+    } else {
+      bytes = await bytesOf(first);
+    }
+  }
+  const opened = await openApp(bytes, kernels);
+  app = opened.dispatch ? opened : null;
+  return {
+    facts: opened.facts,
+    verdict: opened.verdict,
+    replay: opened.replay,
+    name: opened.name,
+    fingerprint: opened.fingerprint,
+    format: opened.format,
+    error: opened.error,
+    example: app && app.vectors[0] ? dec.decode(app.vectors[0].request) : null,
+    admitted: admitted && { key: admitted.key, checked: admitted.checked, trail: admitted.trail },
+  };
+}
+
+self.onmessage = async ({ data }) => {
+  const { id, kind } = data;
+  try {
+    await ready;
+    let value;
+    if (kind === "kernels") {
+      const { address, fingerprint, vectors, ...rest } = kernels;
+      value = { address, fingerprint, vectors, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
+    } else if (kind === "decide") {
+      if (!kernels[data.kernel]?.decide) refuse("shell.kernel", `no kernel named ${data.kernel}`);
+      value = await kernels[data.kernel].decide(data.line);
+    } else if (kind === "open") {
+      value = await open(data);
+    } else if (kind === "dispatch") {
+      if (!app) refuse("shell.not-verified", "no verified app is open");
+      value = dec.decode(await app.dispatch(enc.encode(data.request)));
+    } else {
+      refuse("shell.request", `unknown request ${kind}`);
+    }
+    self.postMessage({ id, ok: true, value });
+  } catch (error) {
+    self.postMessage({ id, ok: false, error: error?.message ?? String(error), code: error?.code });
+  }
+};
