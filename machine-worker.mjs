@@ -1,19 +1,16 @@
 // The Linux machine's own worker. It holds the emulator (Hologram's, as published) and nothing else:
 // no kernel of ours, no storage, no network. It never cold-boots: it starts by resuming a snapshot the
-// shell fetched by name and checked, and it suspends and resumes only when told to. Whether a suspend
-// or resume is allowed is decided before a message reaches this worker, by the lifecycle kernel.
+// shell fetched or took from its store and checked, and it suspends and resumes only when told to.
+// Whether a suspend or resume is allowed is decided before a message reaches this worker, by the
+// lifecycle kernel. A snapshot it takes is handed to the shell to keep; nothing is kept here.
 const enc = new TextEncoder();
 const CURSOR_QUERY = "\u001b[6n";
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const gzip = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-const gunzip = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
 
 let emulator = null;
 let machine = null;
 let decoder = null;
 let timer = null;
-// Snapshots taken in this session, packed, by the number the lifecycle kernel gave each.
-const snapshots = new Map();
 
 // Run the guest in short slices so input and messages are never starved, and pass on what it printed.
 function pump() {
@@ -43,12 +40,14 @@ function run(snapshot) {
 }
 
 const handlers = {
-  /** Load the emulator from bytes the shell checked, and resume the published snapshot. */
+  /** Load the emulator from bytes the shell checked, if it is not loaded yet, and resume a snapshot the shell checked. */
   async start({ module, wasm, snapshot }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
-    emulator = await import(module);
-    await emulator.default({ module_or_path: wasm });
+    if (!emulator) {
+      emulator = await import(module);
+      await emulator.default({ module_or_path: wasm });
+    }
     const loaded = performance.now();
     run(new Uint8Array(snapshot));
     return { loadMs: Math.round(loaded - started), resumeMs: Math.round(performance.now() - loaded) };
@@ -58,32 +57,28 @@ const handlers = {
     machine.feed_input(enc.encode(text));
     return true;
   },
-  /** Take the machine's whole state as snapshot `number`, and stop it. */
-  async suspend({ number }) {
+  /** Take the machine's whole state, stop it, and hand the bytes to the shell to keep. */
+  suspend() {
     if (!machine) refuse("machine.not-running", "the machine is not running");
     stop();
     const started = performance.now();
     const snapshot = machine.suspend();
     machine.free();
     machine = null;
-    const packed = await gzip(snapshot);
-    snapshots.set(number, packed);
-    return { bytes: snapshot.length, packed: packed.length, ms: Math.round(performance.now() - started) };
+    return { snapshot: snapshot.buffer, bytes: snapshot.length, ms: Math.round(performance.now() - started), transfer: [snapshot.buffer] };
   },
-  /** Resume from snapshot `number`, which the lifecycle kernel has confirmed is the latest. */
-  async resume({ number }) {
+  /** Resume from a snapshot the shell took from its store, after the lifecycle kernel allowed it. */
+  resume({ snapshot }) {
     if (machine) refuse("machine.running", "the machine is already running");
-    const packed = snapshots.get(number);
-    if (!packed) refuse("machine.snapshot", `no snapshot numbered ${number} is held`);
+    if (!emulator) refuse("machine.emulator", "the emulator is not loaded");
     const started = performance.now();
-    run(await gunzip(packed));
+    run(new Uint8Array(snapshot));
     return { ms: Math.round(performance.now() - started) };
   },
   terminate() {
     stop();
     if (machine) machine.free();
     machine = null;
-    snapshots.clear();
     return true;
   },
   /** The shared workspace: a file written here is /workspace/<name> in the guest, and the reverse. */
@@ -98,12 +93,26 @@ const handlers = {
   },
 };
 
-self.onmessage = async ({ data }) => {
-  const { id, kind } = data;
-  try {
-    if (!handlers[kind]) refuse("machine.request", `unknown request ${kind}`);
-    self.postMessage({ id, ok: true, value: await handlers[kind](data) });
-  } catch (error) {
-    self.postMessage({ id, ok: false, error: error?.message ?? String(error), code: error?.code });
-  }
-};
+// Requests come from the page (input, the shared files) and, over a port the page hands in, from the
+// shell's worker (start, suspend, resume, terminate). Snapshots travel on that port, worker to worker,
+// so the page's own thread never holds one.
+function serve(target) {
+  return async ({ data }) => {
+    const { id, kind } = data;
+    try {
+      if (kind === "connect") {
+        data.port.onmessage = serve(data.port);
+        return target.postMessage({ id, ok: true, value: true });
+      }
+      if (!handlers[kind]) refuse("machine.request", `unknown request ${kind}`);
+      const value = await handlers[kind](data);
+      // Large buffers are handed over, not copied.
+      const transfer = value?.transfer ?? [];
+      if (value?.transfer) delete value.transfer;
+      target.postMessage({ id, ok: true, value }, transfer);
+    } catch (error) {
+      target.postMessage({ id, ok: false, error: error?.message ?? String(error), code: error?.code });
+    }
+  };
+}
+self.onmessage = serve(self);

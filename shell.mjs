@@ -22,10 +22,10 @@ worker.onmessage = ({ data }) => {
   if (data.ok) done.resolve(data.value);
   else done.reject(Object.assign(new Error(data.error), { code: data.code }));
 };
-const call = (kind, payload = {}) => new Promise((resolve, reject) => {
+const call = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
   const id = ++next;
   waiting.set(id, { resolve, reject });
-  worker.postMessage({ id, kind, ...payload });
+  worker.postMessage({ id, kind, ...payload }, transfer);
 });
 
 // Each fact: the value that passes, what to say when it does, and when it does not.
@@ -177,29 +177,47 @@ function showLinux(holospace, note = "") {
 }
 window.holospace.linux = { space: null, screen: "", timings: null, write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
 
+// Start the machine's worker and give it and the shell's worker the two ends of one channel.
+async function startMachineWorker() {
+  machine = new Worker("./machine-worker.mjs", { type: "module" });
+  machine.onmessage = ({ data }) => {
+    if (data.kind === "output") return print(data.text);
+    if (data.kind === "halted") return say("linux-answer", "The machine powered off.");
+    const done = machineWaiting.get(data.id);
+    machineWaiting.delete(data.id);
+    if (!done) return;
+    if (data.ok) done.resolve(data.value);
+    else done.reject(Object.assign(new Error(data.error), { code: data.code }));
+  };
+  const channel = new MessageChannel();
+  await machineCall("connect", { port: channel.port1 }, [channel.port1]);
+  await call("machine-connect", { port: channel.port2 }, [channel.port2]);
+}
+function stopMachineWorker() {
+  if (machine) machine.terminate();
+  machine = null;
+  machineWaiting.clear();
+}
+
 $("linux-open").addEventListener("click", async () => {
   $("linux-open").disabled = true;
   say("linux-state", "Asking the kernel, then fetching the snapshot by name", "wait");
+  // Ask the browser not to evict what this page stores. It may say no; nothing depends on the answer.
+  navigator.storage?.persist?.().catch(() => {});
   try {
     const started = performance.now();
+    await startMachineWorker();
     const opened = await call("machine-open");
-    if (opened.answer !== "started") return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
-    machine = new Worker("./machine-worker.mjs", { type: "module" });
-    machine.onmessage = ({ data }) => {
-      if (data.kind === "output") return print(data.text);
-      if (data.kind === "halted") return say("linux-answer", "The machine powered off.");
-      const done = machineWaiting.get(data.id);
-      machineWaiting.delete(data.id);
-      if (!done) return;
-      if (data.ok) done.resolve(data.value);
-      else done.reject(Object.assign(new Error(data.error), { code: data.code }));
-    };
-    const run = await machineCall("start", { module: opened.module, wasm: opened.wasm, snapshot: opened.snapshot }, [opened.wasm, opened.snapshot]);
-    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, ...run, totalMs: Math.round(performance.now() - started), trail: opened.trail };
+    if (opened.answer !== "started") {
+      stopMachineWorker();
+      return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
     print("holospace:/workspace# ");
     showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
     $("term-in").focus();
   } catch (error) {
+    stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
     $("linux-open").disabled = false;
   }
@@ -213,28 +231,39 @@ $("term-form").addEventListener("submit", async (event) => {
 });
 $("term-interrupt").addEventListener("click", () => machineCall("input", { text: "\u0003" }).catch(() => {}));
 
-// The kernel decides each step; the machine takes it only on the answer that allows it.
-const STEP = { suspend: ["paused", "suspend"], resume: ["resumed", "resume"], terminate: ["ended", "terminate"] };
+// The kernel decides each step; the machine takes it only on the answer that allows it. A suspend's
+// snapshot goes to the store, as chunks under their κ-labels; a resume takes it back from there, verified.
 for (const button of document.querySelectorAll("#linux-life button[data-action]")) {
   button.addEventListener("click", async () => {
     const action = button.dataset.action;
     try {
-      const { answer, holospace } = await call("machine-life", { action });
+      const started = performance.now();
+      // After a reload there is no machine worker yet; a resume needs one to run in.
+      if (action === "resume" && machine === null) await startMachineWorker();
+      const life = await call("machine-life", { action });
       let note = "";
-      if (answer === STEP[action][0]) {
-        const done = await machineCall(STEP[action][1], { number: holospace.saved });
-        if (action === "suspend") note = `, ${Math.round(done.packed / 1e5) / 10} MB kept`;
-        if (action === "terminate") { machine.terminate(); machine = null; }
+      if (life.kept) {
+        window.holospace.linux.kept = life.kept;
+        note = `, ${Math.round(life.kept.storedBytes / 1e5) / 10} MB new of ${Math.round(life.kept.bytes / 1e6)} MB, ${life.kept.durable ? "stored" : "in memory"} in ${Math.round(performance.now() - started)} ms`;
       }
-      say("linux-answer", `${action}: ${answer}`);
-      showLinux(holospace, note);
+      if (life.answer === "resumed") {
+        if (!screen) print("holospace:/workspace# ");
+        note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
+      }
+      say("linux-answer", `${action}: ${life.answer}`);
+      showLinux(life.holospace, note);
+      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = false; }
     } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
   });
 }
 
 try {
   window.holospace.kernels = await call("kernels");
-  $("linux-open").disabled = false;
+  window.holospace.store = window.holospace.kernels.store;
+  // A machine suspended before a reload is still there: show it, ready to resume.
+  const seen = (await call("machine-state")).holospace;
+  if (seen.phase === "provisioned") $("linux-open").disabled = false;
+  else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");
 } catch (error) {

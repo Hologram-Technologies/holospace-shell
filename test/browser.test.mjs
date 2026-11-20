@@ -313,8 +313,96 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await type("echo back-$KEEP");
       await screenHas("back-kept-16");
 
+      // Terminated is final for this machine: it is gone, and nothing acts on it.
+      const ended = linux.space.id;
       assert.equal(await life("terminate"), "ended");
-      for (const action of ["resume", "suspend", "terminate"]) assert.equal(await life(action), "refused");
+      for (const action of ["resume", "suspend", "terminate"]) assert.equal(await life(action), "machine.closed");
+      // The visitor is not locked out: opening Linux again begins a new machine, with a new identity.
+      await page.evaluate(() => { window.holospace.linux.timings = null; });
+      await page.click("#linux-open");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const next = await page.evaluate(() => window.holospace.linux.space);
+      assert.notEqual(next.id, ended);
+      assert.deepEqual([next.phase, next.saved], ["running", 0]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Durability: what a holospace had at its last suspend is still there after the page is reloaded.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a suspended app holospace and a suspended Linux machine both survive a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 180_000 };
+      const store = await page.evaluate(() => window.holospace.store);
+      assert.equal(store.durable, true);
+      console.log(`# ${name}: the store is ${store.kind}`);
+      const click = async (selector, answerId, action) => {
+        await page.evaluate((id) => { document.getElementById(id).textContent = ""; }, answerId);
+        await page.click(`${selector} button[data-action="${action}"]`);
+        await page.waitForFunction((id) => document.getElementById(id).textContent !== "", answerId, long);
+        return (await page.textContent(`#${answerId}`)).split(": ")[1];
+      };
+      const askRaw = async () => {
+        const before = await page.evaluate(() => window.holospace.answers.length);
+        await page.click("#ask button");
+        await page.waitForFunction((n) => window.holospace.answers.length > n, before);
+      };
+
+      // An app: two answers journaled, then suspended.
+      await open(page, "./fixtures/Calculator.holo");
+      const appId = (await page.evaluate(() => window.holospace.space)).id;
+      await askRaw();
+      await askRaw();
+      await page.waitForFunction(() => window.holospace.space.journal === 2);
+      assert.equal(await click("#life", "life-answer", "suspend"), "paused");
+
+      // Linux: a shell variable set, a file written, then suspended and kept in the store.
+      await page.click("#linux-open");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const linuxId = (await page.evaluate(() => window.holospace.linux.space)).id;
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      await type("KEEP=across-$((6*7)); echo persisted > /workspace/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await click("#linux-life", "linux-answer", "suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      assert.ok(kept.chunks > 2000 && kept.stored < 400, `${kept.stored} of ${kept.chunks} chunks stored`);
+      console.log(`# ${name}: suspend kept ${Math.round(kept.storedBytes / 1e6)} MB of ${Math.round(kept.bytes / 1e6)} MB as ${kept.stored} chunks in ${kept.ms} ms`);
+
+      // Reload: a new page, new workers, nothing in memory.
+      await page.reload();
+      await ready(page);
+
+      // Linux is still there, suspended, and resumes with what it had.
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const linux = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([linux.id, linux.phase, linux.saved, linux.recovered], [linuxId, "suspended", 1, "durable"]);
+      const resumeStarted = Date.now();
+      assert.equal(await click("#linux-life", "linux-answer", "resume"), "resumed");
+      await type("echo back-$KEEP; cat /workspace/kept.txt");
+      await screenHas("back-across-42");
+      await screenHas("persisted");
+      console.log(`# ${name}: Linux resumed after a reload and answered in ${Date.now() - resumeStarted} ms`);
+
+      // A second suspend stores only what changed since the first.
+      assert.equal(await click("#linux-life", "linux-answer", "suspend"), "paused");
+      const second = await page.evaluate(() => window.holospace.linux.kept);
+      assert.ok(second.stored < kept.stored, `the second suspend stored ${second.stored} chunks, the first ${kept.stored}`);
+      console.log(`# ${name}: a second suspend stored ${Math.round(second.storedBytes / 1e5) / 10} MB in ${second.ms} ms`);
+
+      // The app's holospace is suspended too, and its journal comes back on resume.
+      await open(page, "./fixtures/Calculator.holo");
+      const space = await page.evaluate(() => window.holospace.space);
+      assert.deepEqual([space.id, space.phase, space.saved], [appId, "suspended", 1]);
+      assert.equal(await click("#life", "life-answer", "resume"), "resumed");
+      await page.waitForFunction(() => window.holospace.space.journal === 2);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

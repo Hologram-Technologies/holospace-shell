@@ -108,7 +108,7 @@ test("lifecycle: resume is refused for any snapshot other than the latest", asyn
   assert.equal(await machine.step("resume", 2), "resumed");
 
   const host = createHost(kernels, { grants: always });
-  const space = host.provision({ resume: true }, "riscv64", everything);
+  const space = await host.provision({ resume: true }, "riscv64", everything);
   await host.lifecycle(space, "start");
   await host.write(space, "a", "first");
   await host.lifecycle(space, "suspend");
@@ -122,7 +122,7 @@ test("lifecycle: resume is refused for any snapshot other than the latest", asyn
 
 test("lifecycle in the host: state survives suspend and resume, resume uses the most recent snapshot, terminate ends it", async () => {
   const host = createHost(kernels, { grants: always });
-  const space = host.provision(definition, "riscv64", everything);
+  const space = await host.provision(definition, "riscv64", everything);
   await assert.rejects(host.write(space, "a", 1), { code: "host.not-running" });
   assert.equal(await host.lifecycle(space, "resume"), "refused");
   assert.equal(await host.lifecycle(space, "start"), "started");
@@ -157,8 +157,8 @@ test("isolation: the kernel agrees with a second reading of the spec", async () 
 
 test("isolation in the host: no holospace reads or writes another's state, and content enters only through admission", async () => {
   const host = createHost(kernels, { grants: always });
-  const spaces = ARCHITECTURES.map((arch) => host.provision(definition, arch, everything));
-  assert.equal(host.provision(definition, "riscv64", everything), spaces[0], "the same definition names the same holospace");
+  const spaces = await Promise.all(ARCHITECTURES.map((arch) => host.provision(definition, arch, everything)));
+  assert.equal(await host.provision(definition, "riscv64", everything), spaces[0], "the same definition names the same holospace");
   for (const space of spaces) { await host.lifecycle(space, "start"); await host.write(space, "secret", space.arch); }
   for (const reader of spaces) for (const owner of spaces) {
     if (reader === owner) { assert.equal(await host.read(reader, "secret"), reader.arch); continue; }
@@ -177,7 +177,7 @@ test("capability gate in the host: for every combination of facts the host asks 
   let cases = 0;
   for (const resource of ["show", "read", "write", "network", "secrets", "exec"]) for (const declared of [false, true]) for (const denied of [false, true]) for (const trusted of [false, true]) for (const inscope of [false, true]) for (const granted of [false, true]) for (const route of ["tab", "extension", "node"]) {
     const host = createHost(kernels, { grants: { granted: () => granted, denied: () => denied } });
-    const space = host.provision({ n: cases }, "riscv64", { capabilities: declared ? [resource] : [], scopes: inscope ? { [resource]: ["in/"] } : { [resource]: ["elsewhere/"] }, trusted });
+    const space = await host.provision({ n: cases }, "riscv64", { capabilities: declared ? [resource] : [], scopes: inscope ? { [resource]: ["in/"] } : { [resource]: ["elsewhere/"] }, trusted });
     const want = expect({ resource, declared: declared ? "yes" : "no", denied: denied ? "yes" : "no", trusted: trusted ? "yes" : "no", inscope: inscope ? "yes" : "no", granted: granted ? "yes" : "no", route });
     assert.equal(await host.gate(space, resource, "in/target", route), want);
     cases++;
@@ -188,7 +188,7 @@ test("capability gate in the host: for every combination of facts the host asks 
 test("capability gate in the host: nothing happens without a grant, a deny wins, and a relayed connection is never called serverless", async () => {
   let granted = false, denied = false;
   const host = createHost(kernels, { grants: { granted: () => granted, denied: () => denied } });
-  const space = host.provision(definition, "aarch64", everything);
+  const space = await host.provision(definition, "aarch64", everything);
   await host.lifecycle(space, "start");
   await assert.rejects(host.write(space, "a", 1), { code: "host.gate.ask" });
   assert.deepEqual(await host.connect(space, "https://example.org/", "tab"), { answer: "ask", open: false, serverless: false });
@@ -203,7 +203,7 @@ test("capability gate in the host: nothing happens without a grant, a deny wins,
 
   // A holospace that declares nothing, as every verified holo does today, gets nothing even when granted.
   denied = false;
-  const bare = host.provision({ bare: true }, "aarch64");
+  const bare = await host.provision({ bare: true }, "aarch64");
   await host.lifecycle(bare, "start");
   await assert.rejects(host.write(bare, "a", 1), { code: "host.gate.deny" });
   assert.equal((await host.connect(bare, "https://example.org/")).open, false);
@@ -212,8 +212,8 @@ test("capability gate in the host: nothing happens without a grant, a deny wins,
 test("the journal is kept under the holospace's identity, follows its snapshots, and ends with it", async () => {
   // No grants at all: the journal is the runtime's record, so isolation is asked and the capability gate is not.
   const host = createHost(kernels);
-  const a = host.provision({ app: "blake3:aa" }, "riscv64");
-  const b = host.provision({ app: "blake3:aa" }, "aarch64");
+  const a = await host.provision({ app: "blake3:aa" }, "riscv64");
+  const b = await host.provision({ app: "blake3:aa" }, "aarch64");
   assert.notEqual(a.id, b.id);
   await assert.rejects(host.record(a, { request: "x", answer: "y" }), { code: "host.not-running" });
   for (const space of [a, b]) await host.lifecycle(space, "start");
@@ -234,4 +234,124 @@ test("the journal is kept under the holospace's identity, follows its snapshots,
   await assert.rejects(host.record(a, { request: "4", answer: "four" }), { code: "host.not-running" });
   assert.deepEqual(host.journalOf(b).map((e) => e.answer), ["b"], "ending one holospace leaves the other untouched");
   assert.ok(host.log.every((entry) => entry.kernel !== "capabilityGate"));
+});
+
+// Durability: a second host over the same storage stands for the page after a reload.
+test("durable: a suspended holospace comes back after a reload with its state, a running one comes back at its last suspend", async () => {
+  const { memoryBacking, openStore, blobPath } = await import("../store.mjs");
+  const map = new Map();
+  const hostOver = () => createHost(kernels, { store: openStore(memoryBacking(map), kernels) });
+
+  let host = hostOver();
+  let a = await host.provision({ app: "blake3:durable" }, "riscv64");
+  assert.equal(a.recovered, "fresh");
+  await host.lifecycle(a, "start");
+  await host.record(a, { request: "1", answer: "one" });
+  await host.record(a, { request: "2", answer: "two" });
+  assert.equal(await host.lifecycle(a, "suspend"), "paused");
+  // Every durable name is under the holospace's own identity (guarantee 7).
+  const hex = a.id.slice(7);
+  assert.deepEqual([...map.keys()].filter((key) => key.startsWith("tags/")), [`tags/holospace/${hex}/state`]);
+  assert.ok([...map.keys()].filter((key) => !key.startsWith("tags/")).every((key) => /^blobs\/blake3\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{64}$/.test(key)));
+
+  // Reload.
+  host = hostOver();
+  a = await host.provision({ app: "blake3:durable" }, "riscv64");
+  assert.deepEqual([a.recovered, a.life.state], ["durable", { phase: "suspended", saved: 1 }]);
+  await assert.rejects(host.record(a, { request: "3", answer: "three" }), { code: "host.not-running" });
+  assert.equal(await host.lifecycle(a, "resume"), "resumed");
+  assert.deepEqual(host.journalOf(a).map((e) => e.answer), ["one", "two"]);
+
+  // More work, never suspended, then a reload: it is back at its last suspend, and the later work is gone.
+  await host.record(a, { request: "3", answer: "three" });
+  host = hostOver();
+  a = await host.provision({ app: "blake3:durable" }, "riscv64");
+  assert.deepEqual(a.life.state, { phase: "suspended", saved: 1 });
+  await host.lifecycle(a, "resume");
+  assert.deepEqual(host.journalOf(a).map((e) => e.answer), ["one", "two"]);
+
+  // Another holospace over the same storage sees none of it.
+  const b = await host.provision({ app: "blake3:durable" }, "aarch64");
+  assert.deepEqual([b.recovered, b.life.state], ["fresh", { phase: "provisioned", saved: 0 }]);
+
+  // Terminated is final across reloads too.
+  assert.equal(await host.lifecycle(a, "terminate"), "ended");
+  host = hostOver();
+  a = await host.provision({ app: "blake3:durable" }, "riscv64");
+  assert.equal(a.life.state.phase, "terminated");
+  for (const action of ["start", "resume", "suspend", "terminate"]) assert.equal(await host.lifecycle(a, action), "refused");
+});
+
+test("durable: damaged or misdirected storage is never resumed", async () => {
+  const { memoryBacking, openStore, blobPath } = await import("../store.mjs");
+  const map = new Map();
+  const hostOver = () => createHost(kernels, { store: openStore(memoryBacking(map), kernels) });
+  const dec = new TextDecoder();
+  const enc = new TextEncoder();
+  const suspendWith = async (definition, answer) => {
+    const host = hostOver();
+    const space = await host.provision(definition, "riscv64");
+    await host.lifecycle(space, "start");
+    await host.record(space, { request: "q", answer });
+    await host.lifecycle(space, "suspend");
+    return space;
+  };
+  const mine = await suspendWith({ app: "blake3:mine" }, "my secret");
+  const theirs = await suspendWith({ app: "blake3:theirs" }, "their secret");
+  const tagOf = (space) => `tags/holospace/${space.id.slice(7)}/state`;
+
+  // Someone points my tag at their state. It verifies as content, but it was written for another identity.
+  const myTag = map.get(tagOf(mine));
+  map.set(tagOf(mine), map.get(tagOf(theirs)));
+  let space = await hostOver().provision({ app: "blake3:mine" }, "riscv64");
+  assert.deepEqual([space.recovered, space.life.state.phase], ["fresh", "provisioned"], "another holospace's state is not mine");
+  map.set(tagOf(mine), myTag);
+
+  // Someone edits a byte of my stored state.
+  const manifest = JSON.parse(dec.decode(map.get(blobPath(dec.decode(myTag)))));
+  const chunk = blobPath(manifest.layers[0].digest);
+  const good = map.get(chunk);
+  map.set(chunk, enc.encode(dec.decode(good).replace("my secret", "MY secret")));
+  space = await hostOver().provision({ app: "blake3:mine" }, "riscv64");
+  assert.deepEqual([space.recovered, space.life.state.phase], ["store.corrupt", "provisioned"], "damaged state is discarded, and the holospace says why it is fresh");
+
+  // The damage happens after the page loaded: the resume is refused before the kernel is even asked.
+  map.set(chunk, good);
+  const host = hostOver();
+  space = await host.provision({ app: "blake3:mine" }, "riscv64");
+  assert.equal(space.life.state.phase, "suspended");
+  map.set(chunk, enc.encode("x"));
+  await assert.rejects(host.lifecycle(space, "resume"), { code: "store.corrupt" });
+  assert.equal(space.life.state.phase, "suspended", "the kernel was not asked, so nothing moved");
+  assert.ok(!host.log.some((entry) => entry.kernel === "lifecycle" && entry.request === "resume"));
+});
+
+test("durable: what is kept beside a suspend comes back verified, shares unchanged chunks, and belongs to that suspend only", async () => {
+  const { CHUNK, memoryBacking, openStore } = await import("../store.mjs");
+  const map = new Map();
+  const hostOver = () => createHost(kernels, { store: openStore(memoryBacking(map), kernels) });
+  let host = hostOver();
+  let space = await host.provision({ machine: "sha256:test" }, "riscv64");
+  await host.lifecycle(space, "start");
+  const machine = new Uint8Array(CHUNK * 64); // a machine that is mostly empty memory
+  machine.set(new TextEncoder().encode("kernel"), CHUNK * 2);
+  await assert.rejects(host.keep(space, "machine", machine), { code: "host.not-suspended" });
+  await host.lifecycle(space, "suspend");
+  const first = await host.keep(space, "machine", machine);
+  assert.deepEqual([first.chunks, first.stored], [64, 2], "one empty chunk and one with data");
+
+  host = hostOver();
+  space = await host.provision({ machine: "sha256:test" }, "riscv64");
+  const back = await host.keptOf(space, "machine");
+  assert.equal(back.length, machine.length);
+  assert.deepEqual(back.subarray(CHUNK * 2, CHUNK * 2 + 6), machine.subarray(CHUNK * 2, CHUNK * 2 + 6));
+
+  // A later suspend of a machine that changed one page stores one chunk.
+  await host.lifecycle(space, "resume");
+  assert.ok((await host.keptOf(space, "machine")) === null, "what was kept belongs to a suspend, not to a running holospace");
+  machine.set(new TextEncoder().encode("a file"), CHUNK * 40);
+  await host.lifecycle(space, "suspend");
+  assert.ok((await host.keptOf(space, "machine")) === null, "the new suspend has nothing kept yet");
+  const second = await host.keep(space, "machine", machine);
+  assert.equal(second.stored, 1);
 });

@@ -3,6 +3,7 @@
 import { openKernels, sha256 } from "./kernel.mjs";
 import { openApp, fetchByName, nameOf } from "./open.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
+import { bestBacking, labelOf, openStore } from "./store.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -42,13 +43,32 @@ function viewText(view) {
 let kernels = null;
 let app = null;
 // Each verified app runs in a holospace: an identity from the app and an architecture, a life the
-// lifecycle kernel decides, and a journal kept under that identity. State is in memory for now.
+// lifecycle kernel decides, and a journal kept under that identity. What is durable is its last suspend.
 let host = null;
+let store = null;
 let space = null;
 let appName = null;
 // The Linux machine is a holospace too: its identity comes from the snapshot and emulator it is made of.
 let machineSpace = null;
-const stateOf = (s) => (s ? { id: s.id, arch: s.arch, ...s.life.state } : null);
+const stateOf = (s) => (s ? { id: s.id, arch: s.arch, recovered: s.recovered, ...s.life.state } : null);
+// A holospace's definition carries an instance name, so that after one ends a new one can begin: terminated
+// is final for a holospace, not for the visitor. The current instance of a slot is a tag in the store.
+const slotRepository = (slot) => `shell/instance/${labelOf(enc.encode(slot)).slice(7, 39)}`;
+async function instanceOf(slot) {
+  const label = await store.getTag(slotRepository(slot), "current");
+  const held = label ? await store.getObject(label).catch(() => null) : null;
+  if (held?.config?.slot === slot && typeof held.config.instance === "string") return held.config.instance;
+  const instance = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.instance.v1+json", config: { schema: "holospace/instance/1", slot, instance } });
+  await store.setTag(slotRepository(slot), "current", put.manifest);
+  return instance;
+}
+const retire = (slot) => store.deleteTag(slotRepository(slot), "current");
+const appSlot = (arch) => `app ${appName} ${arch}`;
+async function provisionApp(arch) {
+  space = await host.provision({ app: appName, instance: await instanceOf(appSlot(arch)) }, arch);
+  if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
+}
 // Unpack into a buffer of the size the pin states, so the snapshot is held once, not once per chunk.
 async function gunzipInto(packed, size) {
   const out = new Uint8Array(size);
@@ -69,31 +89,73 @@ async function gunzipInto(packed, size) {
  * the published snapshot fetched, by name through admission, unpacked and checked against the pin
  * this shell was released with. The emulator's bytes are checked against their pin the same way.
  */
-async function openMachine() {
-  const base = await json("./machine/base.json");
+let machineBase = null;
+// The direct line to the machine's worker, handed in by the page. `machineLoaded` says whether that
+// worker already holds the emulator; a new worker does not.
+let machinePort = null;
+let machineLoaded = false;
+let machineNext = 0;
+const machineWaiting = new Map();
+function connectMachine(port) {
+  machinePort = port;
+  machineLoaded = false;
+  machineWaiting.clear();
+  port.onmessage = ({ data }) => {
+    const done = machineWaiting.get(data.id);
+    machineWaiting.delete(data.id);
+    if (!done) return;
+    if (data.ok) done.resolve(data.value);
+    else done.reject(Object.assign(new Error(data.error), { code: data.code }));
+  };
+}
+const machineRpc = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+  if (!machinePort) return reject(Object.assign(new Error("the machine's worker is not connected"), { code: "machine.disconnected" }));
+  const id = ++machineNext;
+  machineWaiting.set(id, { resolve, reject });
+  machinePort.postMessage({ id, kind, ...payload }, transfer);
+});
+// Run a checked snapshot in the machine's worker, loading the emulator there first if it is new.
+async function runMachine(snapshot) {
+  if (machineLoaded) return machineRpc("resume", { snapshot: snapshot.buffer }, [snapshot.buffer]);
+  const { module, wasm } = await emulatorParts();
+  const run = await machineRpc("start", { module, wasm, snapshot: snapshot.buffer }, [wasm, snapshot.buffer]);
+  machineLoaded = true;
+  return run;
+}
+async function provisionMachine() {
+  machineBase ??= await json("./machine/base.json");
+  machineSpace = await host.provision({ machine: machineBase.snapshot.sha256, emulator: machineBase.files["emulator.wasm"].sha256, instance: await instanceOf("machine") }, machineBase.arch);
+  return machineBase;
+}
+// The emulator's bytes, checked against the pin this shell was released with.
+async function emulatorParts() {
+  const base = await provisionMachine();
   const manifest = await json("./machine/dist/machine.json");
-  machineSpace = host.provision({ machine: base.snapshot.sha256, emulator: base.files["emulator.wasm"].sha256 }, base.arch);
+  const wasm = await bytesOf(`./machine/dist/${manifest.emulator.wasm}`);
+  if ((await sha256(wasm)) !== `sha256:${base.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
+  return { manifest, module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href, wasm: wasm.buffer };
+}
+async function openMachine() {
+  const base = await provisionMachine();
   if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
   const answer = await host.lifecycle(machineSpace, "start");
   if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
   const started = performance.now();
-  const wasm = await bytesOf(`./machine/dist/${manifest.emulator.wasm}`);
-  if ((await sha256(wasm)) !== `sha256:${base.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
+  const manifest = await json("./machine/dist/machine.json");
   const admitted = await fetchByName(manifest.snapshot.name, [`./machine/dist/${manifest.snapshot.file}`], kernels, { stage: "import", fetchBytes: bytesOf });
   const fetched = performance.now();
   const snapshot = await gunzipInto(admitted.bytes, base.snapshot.bytes);
   if ((await sha256(snapshot)) !== `sha256:${base.snapshot.sha256}`) refuse("machine.snapshot", "the snapshot is not the pinned one");
+  const checked = performance.now();
+  const run = await runMachine(snapshot);
   return {
     answer,
     holospace: stateOf(machineSpace),
-    module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href,
-    wasm: wasm.buffer,
-    snapshot: snapshot.buffer,
     name: manifest.snapshot.name,
     trail: admitted.trail,
     fetchMs: Math.round(fetched - started),
-    checkMs: Math.round(performance.now() - fetched),
-    transfer: [wasm.buffer, snapshot.buffer],
+    checkMs: Math.round(checked - fetched),
+    ...run,
   };
 }
 
@@ -101,7 +163,8 @@ const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.lif
 const ready = (async () => {
   const pinned = await json("./kernels/kernel.json");
   kernels = await openKernels({ holoBytes: await bytesOf(`./${pinned.holo}`), pin: pinned.sha256 });
-  host = createHost(kernels);
+  store = openStore(await bestBacking(), kernels);
+  host = createHost(kernels, { store });
 })();
 
 async function open(data) {
@@ -124,8 +187,7 @@ async function open(data) {
   if (app) {
     // The same app and architecture always name the same holospace; a fresh one is started.
     appName = await nameOf(bytes, "blake3");
-    space = host.provision({ app: appName }, ARCHITECTURES.includes(data.arch) ? data.arch : ARCHITECTURES[0]);
-    if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
+    await provisionApp(ARCHITECTURES.includes(data.arch) ? data.arch : ARCHITECTURES[0]);
   }
   return {
     facts: opened.facts,
@@ -152,7 +214,7 @@ self.onmessage = async ({ data }) => {
     let value;
     if (kind === "kernels") {
       const { address, fingerprint, vectors, ...rest } = kernels;
-      value = { address, fingerprint, vectors, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
+      value = { address, fingerprint, vectors, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
     } else if (kind === "decide") {
       if (!kernels[data.kernel]?.decide) refuse("shell.kernel", `no kernel named ${data.kernel}`);
       value = await kernels[data.kernel].decide(data.line);
@@ -166,17 +228,45 @@ self.onmessage = async ({ data }) => {
       await host.record(space, { request: data.request, answer: value });
     } else if (kind === "lifecycle") {
       if (!space) refuse("shell.not-verified", "no holospace is open");
-      value = { answer: await host.lifecycle(space, data.action), holospace: spaceState() };
+      const answer = await host.lifecycle(space, data.action);
+      // An ended holospace stays ended; the next one for this app and architecture is a new instance.
+      if (answer === "ended") await retire(appSlot(space.arch));
+      value = { answer, holospace: spaceState() };
     } else if (kind === "arch") {
       if (!app) refuse("shell.not-verified", "no verified app is open");
-      space = host.provision({ app: appName }, ARCHITECTURES.includes(data.arch) ? data.arch : refuse("identity.arch", `${data.arch} is not an architecture`));
-      if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
+      await provisionApp(ARCHITECTURES.includes(data.arch) ? data.arch : refuse("identity.arch", `${data.arch} is not an architecture`));
       value = { holospace: spaceState() };
     } else if (kind === "machine-open") {
       value = await openMachine();
+    } else if (kind === "machine-state") {
+      // Look, without starting anything: after a reload a suspended machine is still there.
+      await provisionMachine();
+      value = { holospace: stateOf(machineSpace) };
     } else if (kind === "machine-life") {
       if (!machineSpace) refuse("machine.closed", "the machine has not been opened");
-      value = { answer: await host.lifecycle(machineSpace, data.action), holospace: stateOf(machineSpace) };
+      // A resume needs the snapshot kept beside the latest suspend, verified, before the kernel is asked.
+      let snapshot = null;
+      if (data.action === "resume" && machineSpace.life.state.phase === "suspended") {
+        // Verified now, chunk by chunk; put together only after the kernel has answered, so the kernel
+        // is never asked while this worker holds a machine's whole memory.
+        snapshot = await host.keptOf(machineSpace, "machine", { lazy: true });
+        if (snapshot === null) refuse("machine.snapshot", "the machine's latest snapshot is not in the store");
+      }
+      const answer = await host.lifecycle(machineSpace, data.action);
+      value = { answer, holospace: stateOf(machineSpace) };
+      if (answer === "paused") {
+        // The machine hands its state straight to this worker, which keeps it as chunks under their κ-labels.
+        // Its memory is the last and largest part of a snapshot, so the chunks are cut from the end.
+        const started = performance.now();
+        const taken = await machineRpc("suspend");
+        const put = await host.keep(machineSpace, "machine", new Uint8Array(taken.snapshot), { align: "end" });
+        value.kept = { manifest: put.manifest, bytes: put.bytes, chunks: put.chunks, stored: put.stored, storedBytes: put.storedBytes, durable: store.durable, kind: store.kind, ms: Math.round(performance.now() - started) };
+      }
+      if (answer === "resumed") await runMachine(snapshot());
+      if (answer === "ended") { await machineRpc("terminate").catch(() => {}); await retire("machine"); machineSpace = null; }
+    } else if (kind === "machine-connect") {
+      connectMachine(data.port);
+      value = true;
     } else if (kind === "holospace") {
       value = { holospace: spaceState(), journal: space ? host.journalOf(space) : [] };
     } else {
