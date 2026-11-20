@@ -5,7 +5,7 @@
 //   isolation     which stored item a holospace may touch     (guarantees 7 to 9)
 //   capability    read, write, network, secrets, exec, show   (guarantees 17 to 20)
 // State is in memory: this is the decision path, not yet a durable store.
-import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3, blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
 
 const enc = new TextEncoder();
 export const ARCHITECTURES = Object.freeze(["riscv64", "aarch64", "x86_64"]);
@@ -24,26 +24,39 @@ export function canonical(value) {
 }
 
 /**
- * The identity of a holospace: the BLAKE3 of the canonical encoding of its
- * definition and its architecture. The architecture is a field of the
- * encoding, and a definition may not carry one of its own.
+ * The bytes a holospace's identity is the hash of: one architecture byte, then
+ * the 32-byte BLAKE3 of the canonical encoding of its definition. This is the
+ * encoding the kernel's identity theorems are about (HolospaceIdentity): read
+ * as a number it is arch * 2^256 + digest, and different architectures or
+ * digests never give the same bytes.
  */
-export function identityOf(definition, arch) {
-  if (!ARCHITECTURES.includes(arch)) refuse("identity.arch", `${arch} is not one of ${ARCHITECTURES.join(", ")}`);
+export function preimageOf(definition, arch) {
+  const index = ARCHITECTURES.indexOf(arch);
+  if (index < 0) refuse("identity.arch", `${arch} is not one of ${ARCHITECTURES.join(", ")}`);
   if (definition === null || typeof definition !== "object" || Array.isArray(definition)) refuse("identity.definition", "a definition is an object");
-  return `blake3:${blake3Hex(enc.encode(canonical({ arch, definition, schema: "holospace/identity/1" })))}`;
+  const bytes = new Uint8Array(33);
+  bytes[0] = index;
+  bytes.set(blake3(enc.encode(canonical(definition))), 1);
+  return bytes;
+}
+
+/** The identity of a holospace: the BLAKE3 of preimageOf. That BLAKE3 has no collisions is assumed. */
+export function identityOf(definition, arch) {
+  return `blake3:${blake3Hex(preimageOf(definition, arch))}`;
 }
 
 /**
- * One holospace's life. The kernel answers each action from the phase and
- * whether a snapshot exists; this applies what the answer means, which is the
- * next state the model defines (lifecycleNextPhase, lifecycleNextSnapshot).
+ * One holospace's life. The kernel answers each action from the phase, the
+ * number of the latest snapshot, and the number of the snapshot offered for a
+ * resume; this applies what the answer means, which is the next state the
+ * model defines (lifecycleNextPhase, lifecycleNextSaved). `chosen` defaults to
+ * the latest snapshot; the kernel refuses a resume offered any other.
  */
 export function lifeOf(kernels) {
   let phase = "provisioned";
   let saved = 0;
-  const step = async (action) => {
-    const answer = await kernels.lifecycle.decide(`${phase} ${saved > 0 ? "kept" : "none"} ${action}`);
+  const step = async (action, chosen = saved) => {
+    const answer = await kernels.lifecycle.decide(`${phase} ${saved} ${chosen} ${action}`);
     if (answer === "started" || answer === "resumed") phase = "running";
     else if (answer === "paused") { phase = "suspended"; saved += 1; }
     else if (answer === "ended") phase = "terminated";
@@ -89,9 +102,10 @@ export function createHost(kernels, { grants = { granted: () => false, denied: (
   }
 
   /** start, suspend, resume or terminate. The kernel answers; the host does what the answer means. */
-  async function lifecycle(space, action) {
+  async function lifecycle(space, action, snapshot = space.life.state.saved) {
     known(space);
-    const answer = say("lifecycle", action, await space.life.step(action));
+    // `snapshot` is the number of the snapshot a resume would restore: the latest, unless a caller offers another.
+    const answer = say("lifecycle", action, await space.life.step(action, snapshot));
     const mine = [...privateState].filter(([key]) => key.startsWith(`${space.id}/`));
     if (answer === "paused") snapshots.set(`${space.id}#${space.life.state.saved}`, new Map(mine));
     if (answer === "resumed") {

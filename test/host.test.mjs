@@ -3,7 +3,7 @@
 // written reading of its rules.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARCHITECTURES, canonical, createHost, identityOf, lifeOf } from "../host.mjs";
+import { ARCHITECTURES, canonical, createHost, identityOf, lifeOf, preimageOf } from "../host.mjs";
 import { json, kernels, reference } from "./helpers.mjs";
 
 const definition = { image: "sha256:" + "ab".repeat(32), features: ["git", "node"], memory: 512, env: { LANG: "C", TERM: "xterm" } };
@@ -42,10 +42,10 @@ test("identity: the architecture is part of it, and any change to the definition
 const life = () => {
   let phase = "provisioned", saved = 0;
   return {
-    step(action) {
+    step(action, chosen = saved) {
       if (action === "start" && phase === "provisioned") { phase = "running"; return "started"; }
-      if (action === "suspend" && phase === "running") { phase = "suspended"; saved += 1; return "paused"; }
-      if (action === "resume" && phase === "suspended") { phase = "running"; return "resumed"; }
+      if (action === "suspend" && phase === "running" && saved < 1000000) { phase = "suspended"; saved += 1; return "paused"; }
+      if (action === "resume" && phase === "suspended" && saved > 0 && chosen === saved) { phase = "running"; return "resumed"; }
       if (action === "terminate" && phase !== "terminated") { phase = "terminated"; return "ended"; }
       return ["start", "suspend", "resume", "terminate"].includes(action) ? "refused" : "invalid";
     },
@@ -78,6 +78,46 @@ test("lifecycle: the kernel, applied step by step, agrees with a second reading 
   console.log(`# lifecycle: ${sequences} sequences`);
   assert.equal(await lifeOf(kernels).step("reboot"), "invalid");
   assert.equal(await lifeOf(kernels).step("start now"), "invalid");
+});
+
+// Guarantees 21 and 22: the bytes hashed are the ones the kernel's identity theorems are about.
+test("identity: the preimage is one architecture byte then a 32-byte digest, the number the model encodes", () => {
+  const big = (bytes) => bytes.reduce((n, b) => (n << 8n) | BigInt(b), 0n);
+  for (const [index, arch] of ARCHITECTURES.entries()) {
+    const preimage = preimageOf(definition, arch);
+    assert.equal(preimage.length, 33);
+    assert.equal(preimage[0], index);
+    const digest = big(preimage.subarray(1));
+    assert.ok(digest < 2n ** 256n);
+    assert.equal(big(preimage), BigInt(index) * 2n ** 256n + digest, "HolospaceIdentity::encode");
+    // The digest does not depend on the architecture.
+    assert.deepEqual(preimage.subarray(1), preimageOf(definition, ARCHITECTURES[0]).subarray(1));
+  }
+});
+
+// Guarantee 5: a resume offered any snapshot but the latest is refused.
+test("lifecycle: resume is refused for any snapshot other than the latest", async () => {
+  const machine = lifeOf(kernels);
+  await machine.step("start");
+  await machine.step("suspend");
+  await machine.step("resume");
+  await machine.step("suspend");
+  assert.deepEqual(machine.state, { phase: "suspended", saved: 2 });
+  for (const older of [0, 1, 3, 1000000]) assert.equal(await machine.step("resume", older), "refused", `snapshot ${older}`);
+  assert.equal(machine.state.phase, "suspended");
+  assert.equal(await machine.step("resume", 2), "resumed");
+
+  const host = createHost(kernels, { grants: always });
+  const space = host.provision({ resume: true }, "riscv64", everything);
+  await host.lifecycle(space, "start");
+  await host.write(space, "a", "first");
+  await host.lifecycle(space, "suspend");
+  await host.lifecycle(space, "resume");
+  await host.write(space, "a", "second");
+  await host.lifecycle(space, "suspend");
+  assert.equal(await host.lifecycle(space, "resume", 1), "refused", "the first snapshot is never restored once a second exists");
+  assert.equal(await host.lifecycle(space, "resume"), "resumed");
+  assert.equal(await host.read(space, "a"), "second");
 });
 
 test("lifecycle in the host: state survives suspend and resume, resume uses the most recent snapshot, terminate ends it", async () => {
