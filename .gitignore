@@ -1,3 +1,5 @@
 node_modules/
 corpus/
 precache.json
+machine/cache/
+machine/dist/

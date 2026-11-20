@@ -47,6 +47,27 @@
     <button type="submit">Ask</button>
     <output id="answer" aria-live="polite"></output>
   </form>
+  <section id="linux">
+    <h2>Linux</h2>
+    <p>A riscv64 Linux machine, resumed from a published snapshot. It is never booted in your browser.</p>
+    <p><button id="linux-open" type="button" disabled>Open Linux</button></p>
+    <p id="linux-state" data-state="wait"></p>
+    <div id="linux-running" hidden>
+      <pre id="term" aria-live="off" tabindex="0"></pre>
+      <form id="term-form">
+        <label for="term-in">Type a command</label>
+        <input id="term-in" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Send</button>
+      </form>
+      <p id="linux-life">
+        <button type="button" data-action="suspend">Suspend</button>
+        <button type="button" data-action="resume">Resume</button>
+        <button type="button" data-action="terminate">Terminate</button>
+        <button type="button" id="term-interrupt">Ctrl-C</button>
+      </p>
+      <output id="linux-answer" aria-live="polite"></output>
+    </div>
+  </section>
   <p id="offline" hidden>Offline. Everything here still works.</p>
 </main>
 <script type="module" src="./shell.mjs"></script>

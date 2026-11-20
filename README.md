@@ -19,6 +19,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
 - `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. The page runs every verified app in a holospace: its identity comes from the app and an architecture, the lifecycle kernel decides each start, suspend, resume and terminate, and each answer goes into a journal kept under that identity. State is in memory only, so it is lost on reload.
 - `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
+- `machine/` and `machine-worker.mjs` are the Linux machine. `machine/base.json` pins, by SHA-256, the emulator, kernel and root layer (Hologram's, fetched from its published holospaces site) and the snapshot that booting them gives. `npm run machine` rebuilds that snapshot and refuses any other bytes; the boot is deterministic. A visitor never boots: the page asks the lifecycle kernel to start the machine's holospace, fetches the snapshot by name through admission, checks it against the pin and resumes it in its own worker. Suspend and resume are the kernel's to allow. Snapshots taken in a session are held in memory only.
 - `spike/machine/` is a measurement spike, not product code: it boots the RISC-V emulator Hologram already publishes in a worker and times boot, suspend and resume (`node spike/machine/run.mjs chromium`). It is not part of the published page. Results are in the kernel repository's `docs/ARCHITECTURE.md`.
 - `test/` compares the kernel with a second reading of each rule set on every request, checks the shell against the kernel, and opens every app in the Prism registry.
 
@@ -35,6 +36,8 @@ npm run precache       # write precache.json, then serve this folder with any st
 
 ## Known limits
 
+- The Linux machine downloads about 15 MB the first time and holds a 540 MB snapshot in memory while resuming. The terminal is a plain text view: programs that draw with cursor movement will look wrong. The machine has no network.
+- The emulator, kernel and root layer are Hologram's published binaries, redistributed from this page as built files. The kernel and BusyBox are GPL software; their licences and source offers need to be stated before this is more than a preview.
 - Formats. Prism holo v4 and v5 both open, verify and mount their View; v5 is tested with PrismPM's own sample holos, since no registered app uses it yet. A Hologram archive that is not a Prism app, such as a "holo-game" carrying a ROM, is named as one and never opened. A stateful app is refused even when verified; no stateful holo is published anywhere, so that path is tested with a stand-in only.
 - Signed statements a holo carries about its build are counted and shown, not checked.
 - `fixtures/*.v5*.holo` are sample holos from the PrismPM repository (UOR Foundation, MIT or Apache-2.0).

@@ -143,8 +143,98 @@ $("arch").addEventListener("change", async () => {
   catch (error) { say("life-answer", `refused: ${error.code ?? error.message}`); }
 });
 
+// The Linux machine. It runs in its own worker; the shell's worker asks the lifecycle kernel first, and
+// only when the kernel allows a step is the machine told to take it.
+let machine = null;
+let machineNext = 0;
+const machineWaiting = new Map();
+const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+  const id = ++machineNext;
+  machineWaiting.set(id, { resolve, reject });
+  machine.postMessage({ id, kind, ...payload }, transfer);
+});
+// A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
+let screen = "";
+function print(text) {
+  for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
+    if (part === "\r\n" || part === "\n") screen += "\n";
+    else if (part === "\u0008") { if (screen.length && !screen.endsWith("\n")) screen = screen.slice(0, -1); }
+    else if (part !== "\r" && part !== "\u0007") screen += part;
+  }
+  if (screen.length > 40000) screen = screen.slice(-30000);
+  $("term").textContent = screen;
+  $("term").scrollTop = $("term").scrollHeight;
+  window.holospace.linux.screen = screen;
+}
+function showLinux(holospace, note = "") {
+  window.holospace.linux.space = holospace;
+  const running = holospace?.phase === "running";
+  const snapshot = holospace?.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
+  say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
+  $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
+  $("term-in").disabled = !running;
+  $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
+}
+window.holospace.linux = { space: null, screen: "", timings: null, write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+
+$("linux-open").addEventListener("click", async () => {
+  $("linux-open").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching the snapshot by name", "wait");
+  try {
+    const started = performance.now();
+    const opened = await call("machine-open");
+    if (opened.answer !== "started") return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
+    machine = new Worker("./machine-worker.mjs", { type: "module" });
+    machine.onmessage = ({ data }) => {
+      if (data.kind === "output") return print(data.text);
+      if (data.kind === "halted") return say("linux-answer", "The machine powered off.");
+      const done = machineWaiting.get(data.id);
+      machineWaiting.delete(data.id);
+      if (!done) return;
+      if (data.ok) done.resolve(data.value);
+      else done.reject(Object.assign(new Error(data.error), { code: data.code }));
+    };
+    const run = await machineCall("start", { module: opened.module, wasm: opened.wasm, snapshot: opened.snapshot }, [opened.wasm, opened.snapshot]);
+    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, ...run, totalMs: Math.round(performance.now() - started), trail: opened.trail };
+    print("holospace:/workspace# ");
+    showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
+    $("term-in").focus();
+  } catch (error) {
+    say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-open").disabled = false;
+  }
+});
+
+$("term-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const line = $("term-in").value;
+  $("term-in").value = "";
+  try { await machineCall("input", { text: line + "\n" }); } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
+});
+$("term-interrupt").addEventListener("click", () => machineCall("input", { text: "\u0003" }).catch(() => {}));
+
+// The kernel decides each step; the machine takes it only on the answer that allows it.
+const STEP = { suspend: ["paused", "suspend"], resume: ["resumed", "resume"], terminate: ["ended", "terminate"] };
+for (const button of document.querySelectorAll("#linux-life button[data-action]")) {
+  button.addEventListener("click", async () => {
+    const action = button.dataset.action;
+    try {
+      const { answer, holospace } = await call("machine-life", { action });
+      let note = "";
+      if (answer === STEP[action][0]) {
+        const done = await machineCall(STEP[action][1], { number: holospace.saved });
+        if (action === "suspend") note = `, ${Math.round(done.packed / 1e5) / 10} MB kept`;
+        if (action === "terminate") { machine.terminate(); machine = null; }
+      }
+      say("linux-answer", `${action}: ${answer}`);
+      showLinux(holospace, note);
+    } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
+  });
+}
+
 try {
   window.holospace.kernels = await call("kernels");
+  $("linux-open").disabled = false;
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");
 } catch (error) {

@@ -18,6 +18,8 @@ jobs:
         run: npm run collect
       - name: Kernels, open path, host and compatibility
         run: npm test
+      - name: Build the Linux machine's snapshot, which must be the pinned one
+        run: npm run machine
       - name: Install browsers
         run: |
           npm install -g playwright@1.56.1

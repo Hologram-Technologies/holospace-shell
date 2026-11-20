@@ -265,6 +265,61 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// The Linux machine: resumed from the published snapshot, never booted here, with a life the kernel decides.
+// Needs machine/dist, which `npm run machine` builds.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: Linux resumes from the published snapshot, shares files both ways, and suspends and resumes with its state`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 180_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction((a) => document.getElementById("linux-answer").textContent.startsWith(a + ":") || document.getElementById("linux-answer").textContent.startsWith("refused"), action, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-open");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const linux = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings }));
+      assert.deepEqual([linux.space.arch, linux.space.phase, linux.space.saved], ["riscv64", "running", 0]);
+      assert.deepEqual(linux.timings.trail.map((t) => t.answer), ["accept"], "the snapshot came in by name, through admission");
+      console.log(`# ${name}: Linux resumed in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs})`);
+
+      // It is a real shell, already at its prompt.
+      await type("echo hi-$((2+3)); KEEP=kept-$((4*4))");
+      await screenHas("hi-5");
+
+      // The shared workspace, both ways.
+      await page.evaluate(() => window.holospace.linux.write("note.txt", "from the page\n"));
+      // The marker is computed by the shell, so it appears only once the command has run, not when it is echoed.
+      await type("cat /workspace/note.txt; echo from-the-guest > /workspace/guest.txt; echo wrote-$((1+1))");
+      await screenHas("from the page");
+      await screenHas("wrote-2");
+      assert.equal(await page.evaluate(() => window.holospace.linux.read("guest.txt")), "from-the-guest\n");
+
+      // Suspend and resume are the kernel's to allow; the shell's variable shows the state came back.
+      assert.equal(await life("suspend"), "paused");
+      assert.equal(await page.isDisabled("#term-in"), true);
+      assert.equal(await life("suspend"), "refused");
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP");
+      await screenHas("back-kept-16");
+
+      assert.equal(await life("terminate"), "ended");
+      for (const action of ["resume", "suspend", "terminate"]) assert.equal(await life(action), "refused");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

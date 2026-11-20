@@ -1,0 +1,29 @@
+{
+  "comment": "What the Linux machine is made from. The emulator, kernel and root layer are Hologram's, fetched from its published holospaces site and used only when each file has the SHA-256 recorded here. The snapshot is what booting them to a shell prompt gives; it is the same bytes on every build, and the build refuses any other.",
+  "source": "https://hologram-technologies.github.io/holospaces/",
+  "arch": "riscv64",
+  "files": {
+    "emulator.mjs": {
+      "path": "pkg/holospaces_web.js",
+      "sha256": "5917a7f674b0d3cc3a0b5c817fdf48df9accad856784a833dcb5cd0446dc1e42"
+    },
+    "emulator.wasm": {
+      "path": "pkg/holospaces_web_bg.wasm",
+      "sha256": "7a25a77c7344c778c9a9da7177b399c6edc8a4ddc64b1cdad0f7e328d1e2b540"
+    },
+    "kernel.gz": {
+      "path": "devcontainer-kernel.gz",
+      "sha256": "a7bb1f02a5ac96371ecb402645d25e1cc7cda18c5280f0828f0e31c4fb16162e"
+    },
+    "layer.tar.gz": {
+      "path": "devcontainer-lsp-layer.tar.gz",
+      "sha256": "72b381733e90c02cfff259c4e13bed01739c135f6b584f7f314baaaab6d3130d"
+    }
+  },
+  "disk_bytes": 134217728,
+  "snapshot": {
+    "sha256": "4fe0a9da3fdb853587aa5bf066729590e016cdbe51248121ae90266a9397d166",
+    "bytes": 539802287,
+    "instructions": 158000000
+  }
+}

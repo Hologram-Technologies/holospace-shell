@@ -1,6 +1,6 @@
 // The shell's worker: the kernels and every guest live here. Only facts,
 // verdicts and answers cross to the page; no guest bytes are trusted from it.
-import { openKernels } from "./kernel.mjs";
+import { openKernels, sha256 } from "./kernel.mjs";
 import { openApp, fetchByName, nameOf } from "./open.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
 
@@ -46,6 +46,57 @@ let app = null;
 let host = null;
 let space = null;
 let appName = null;
+// The Linux machine is a holospace too: its identity comes from the snapshot and emulator it is made of.
+let machineSpace = null;
+const stateOf = (s) => (s ? { id: s.id, arch: s.arch, ...s.life.state } : null);
+// Unpack into a buffer of the size the pin states, so the snapshot is held once, not once per chunk.
+async function gunzipInto(packed, size) {
+  const out = new Uint8Array(size);
+  let at = 0;
+  const reader = new Response(packed).body.pipeThrough(new DecompressionStream("gzip")).getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (at + value.length > size) refuse("machine.snapshot", "the snapshot unpacks to more than its pinned size");
+    out.set(value, at);
+    at += value.length;
+  }
+  if (at !== size) refuse("machine.snapshot", "the snapshot unpacks to less than its pinned size");
+  return out;
+}
+/**
+ * Open the Linux machine. The lifecycle kernel is asked to start its holospace; only on "started" is
+ * the published snapshot fetched, by name through admission, unpacked and checked against the pin
+ * this shell was released with. The emulator's bytes are checked against their pin the same way.
+ */
+async function openMachine() {
+  const base = await json("./machine/base.json");
+  const manifest = await json("./machine/dist/machine.json");
+  machineSpace = host.provision({ machine: base.snapshot.sha256, emulator: base.files["emulator.wasm"].sha256 }, base.arch);
+  if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
+  const answer = await host.lifecycle(machineSpace, "start");
+  if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
+  const started = performance.now();
+  const wasm = await bytesOf(`./machine/dist/${manifest.emulator.wasm}`);
+  if ((await sha256(wasm)) !== `sha256:${base.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
+  const admitted = await fetchByName(manifest.snapshot.name, [`./machine/dist/${manifest.snapshot.file}`], kernels, { stage: "import", fetchBytes: bytesOf });
+  const fetched = performance.now();
+  const snapshot = await gunzipInto(admitted.bytes, base.snapshot.bytes);
+  if ((await sha256(snapshot)) !== `sha256:${base.snapshot.sha256}`) refuse("machine.snapshot", "the snapshot is not the pinned one");
+  return {
+    answer,
+    holospace: stateOf(machineSpace),
+    module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href,
+    wasm: wasm.buffer,
+    snapshot: snapshot.buffer,
+    name: manifest.snapshot.name,
+    trail: admitted.trail,
+    fetchMs: Math.round(fetched - started),
+    checkMs: Math.round(performance.now() - fetched),
+    transfer: [wasm.buffer, snapshot.buffer],
+  };
+}
+
 const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.life.state, journal: host.journalOf(space).length } : null);
 const ready = (async () => {
   const pinned = await json("./kernels/kernel.json");
@@ -121,12 +172,20 @@ self.onmessage = async ({ data }) => {
       space = host.provision({ app: appName }, ARCHITECTURES.includes(data.arch) ? data.arch : refuse("identity.arch", `${data.arch} is not an architecture`));
       if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
       value = { holospace: spaceState() };
+    } else if (kind === "machine-open") {
+      value = await openMachine();
+    } else if (kind === "machine-life") {
+      if (!machineSpace) refuse("machine.closed", "the machine has not been opened");
+      value = { answer: await host.lifecycle(machineSpace, data.action), holospace: stateOf(machineSpace) };
     } else if (kind === "holospace") {
       value = { holospace: spaceState(), journal: space ? host.journalOf(space) : [] };
     } else {
       refuse("shell.request", `unknown request ${kind}`);
     }
-    self.postMessage({ id, ok: true, value });
+    // Large buffers are handed over, not copied.
+    const transfer = value?.transfer ?? [];
+    if (value?.transfer) delete value.transfer;
+    self.postMessage({ id, ok: true, value }, transfer);
   } catch (error) {
     self.postMessage({ id, ok: false, error: error?.message ?? String(error), code: error?.code });
   }
