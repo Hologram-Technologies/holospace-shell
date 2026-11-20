@@ -19,6 +19,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
 - `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. The page runs every verified app in a holospace: its identity comes from the app and an architecture, the lifecycle kernel decides each start, suspend, resume and terminate, and each answer goes into a journal kept under that identity. State is in memory only, so it is lost on reload.
 - `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
+- `spike/machine/` is a measurement spike, not product code: it boots the RISC-V emulator Hologram already publishes in a worker and times boot, suspend and resume (`node spike/machine/run.mjs chromium`). It is not part of the published page. Results are in the kernel repository's `docs/ARCHITECTURE.md`.
 - `test/` compares the kernel with a second reading of each rule set on every request, checks the shell against the kernel, and opens every app in the Prism registry.
 
 ## Run it

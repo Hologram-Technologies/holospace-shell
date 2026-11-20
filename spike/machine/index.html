@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>machine spike</title>
+<script type="module">
+const worker = new Worker("./worker.mjs", { type: "module" });
+window.spike = { events: [], done: false };
+worker.onmessage = ({ data }) => { window.spike.events.push(data); if (data.kind === "done" || data.kind === "error") window.spike.done = true; };
+window.runSpike = (options) => worker.postMessage(options);
+</script>
