@@ -208,3 +208,30 @@ test("capability gate in the host: nothing happens without a grant, a deny wins,
   await assert.rejects(host.write(bare, "a", 1), { code: "host.gate.deny" });
   assert.equal((await host.connect(bare, "https://example.org/")).open, false);
 });
+
+test("the journal is kept under the holospace's identity, follows its snapshots, and ends with it", async () => {
+  // No grants at all: the journal is the runtime's record, so isolation is asked and the capability gate is not.
+  const host = createHost(kernels);
+  const a = host.provision({ app: "blake3:aa" }, "riscv64");
+  const b = host.provision({ app: "blake3:aa" }, "aarch64");
+  assert.notEqual(a.id, b.id);
+  await assert.rejects(host.record(a, { request: "x", answer: "y" }), { code: "host.not-running" });
+  for (const space of [a, b]) await host.lifecycle(space, "start");
+  assert.equal(await host.record(a, { request: "1", answer: "one" }), 1);
+  assert.equal(await host.record(a, { request: "2", answer: "two" }), 2);
+  assert.equal(await host.record(b, { request: "other", answer: "b" }), 1);
+  assert.deepEqual(host.journalOf(a).map((e) => e.answer), ["one", "two"]);
+  assert.deepEqual(host.journalOf(b).map((e) => e.answer), ["b"], "one holospace's journal never holds another's entries");
+
+  await host.lifecycle(a, "suspend");
+  assert.deepEqual(host.journalOf(a), [], "a suspended holospace shows nothing");
+  await assert.rejects(host.record(a, { request: "3", answer: "three" }), { code: "host.not-running" });
+  await host.lifecycle(a, "resume");
+  assert.deepEqual(host.journalOf(a).map((e) => e.answer), ["one", "two"], "resume restores what the suspend saved");
+  await host.record(a, { request: "3", answer: "three" });
+  await host.lifecycle(a, "terminate");
+  assert.deepEqual(host.journalOf(a), []);
+  await assert.rejects(host.record(a, { request: "4", answer: "four" }), { code: "host.not-running" });
+  assert.deepEqual(host.journalOf(b).map((e) => e.answer), ["b"], "ending one holospace leaves the other untouched");
+  assert.ok(host.log.every((entry) => entry.kernel !== "capabilityGate"));
+});

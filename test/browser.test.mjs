@@ -164,6 +164,71 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// The host in the page: a verified app runs in a holospace whose identity, life and journal the kernel governs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a verified app runs in a holospace: identity by architecture, a life the kernel decides, a journal that follows it`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const space = () => page.evaluate(() => window.holospace.space);
+      const settle = (check, arg) => page.waitForFunction(check, arg);
+      const askRaw = async () => {
+        const before = await page.evaluate(() => window.holospace.answers.length);
+        await page.click("#ask button");
+        await settle((n) => window.holospace.answers.length > n, before);
+        return page.textContent("#answer");
+      };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("life-answer").textContent = ""; });
+        await page.click(`#life button[data-action="${action}"]`);
+        await settle((a) => document.getElementById("life-answer").textContent.startsWith(a + ":"), action);
+        return (await page.textContent("#life-answer")).split(": ")[1];
+      };
+
+      await open(page, "./fixtures/Calculator.holo");
+      const first = await space();
+      assert.match(first.id, /^blake3:[0-9a-f]{64}$/);
+      assert.deepEqual([first.arch, first.phase, first.saved, first.journal], ["riscv64", "running", 0, 0]);
+
+      assert.match(await askRaw(), /ok/);
+      await settle(() => window.holospace.space.journal === 1);
+
+      // Suspended: the app does not answer, and nothing is journaled.
+      assert.equal(await life("suspend"), "paused");
+      assert.deepEqual([(await space()).phase, (await space()).saved], ["suspended", 1]);
+      assert.match(await askRaw(), /refused: holospace\.not-running/);
+      assert.equal(await life("suspend"), "refused");
+      assert.equal(await life("resume"), "resumed");
+      await settle(() => window.holospace.space.journal === 1);
+      assert.match(await askRaw(), /ok/);
+      await settle(() => window.holospace.space.journal === 2);
+
+      // Another architecture is another holospace: its own identity, its own empty journal.
+      await page.selectOption("#arch", "aarch64");
+      await settle(() => window.holospace.space.arch === "aarch64");
+      const second = await space();
+      assert.notEqual(second.id, first.id);
+      assert.deepEqual([second.phase, second.saved, second.journal], ["running", 0, 0]);
+      // Back to the first: the same identity, and everything it had.
+      await page.selectOption("#arch", "riscv64");
+      await settle(() => window.holospace.space.arch === "riscv64");
+      const again = await space();
+      assert.deepEqual([again.id, again.phase, again.saved, again.journal], [first.id, "running", 1, 2]);
+
+      // Terminated is final: nothing restarts it and the app no longer answers.
+      assert.equal(await life("terminate"), "ended");
+      for (const action of ["start", "resume", "suspend", "terminate"]) assert.equal(await life(action), "refused");
+      assert.match(await askRaw(), /refused: holospace\.not-running/);
+      assert.equal((await space()).journal, 0);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

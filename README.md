@@ -16,7 +16,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
 
 - `kernel.mjs` opens the pinned kernel holo and exposes one `decide` per kernel: launch verdict, admission, isolation, capability gate, lifecycle.
 - `open.mjs` reads four facts from an app's bytes, asks the launch verdict, and hands out the app only on "verified". Fetching by name asks admission what to do with each response.
-- `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. It keeps state in memory only, and the page does not use it yet.
+- `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. The page runs every verified app in a holospace: its identity comes from the app and an architecture, the lifecycle kernel decides each start, suspend, resume and terminate, and each answer goes into a journal kept under that identity. State is in memory only, so it is lost on reload.
 - `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
 - `test/` compares the kernel with a second reading of each rule set on every request, checks the shell against the kernel, and opens every app in the Prism registry.

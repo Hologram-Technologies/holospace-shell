@@ -129,8 +129,26 @@ export function createHost(kernels, { grants = { granted: () => false, denied: (
   // Every durable key of private state is derived from the owner's identity.
   const keyOf = (owner, key) => `${owner.id}/${key}`;
 
+  const JOURNAL = "journal";
+  /**
+   * The runtime's record of what a holospace's app was asked and answered: part
+   * of the holospace's private state, so it is kept under its identity, taken
+   * into each snapshot and discarded at terminate. Writing it is the runtime's
+   * act, not the guest's, so isolation is asked and the capability gate is not.
+   */
+  async function record(space, entry) {
+    known(space); running(space);
+    const request = `${space.index} ${space.index} private write`;
+    if (say("isolation", request, await kernels.isolation.decide(request)) !== "allow") refuse("host.isolated", "isolation refused the journal");
+    const next = [...(privateState.get(keyOf(space, JOURNAL)) ?? []), entry];
+    privateState.set(keyOf(space, JOURNAL), next);
+    return next.length;
+  }
+  /** The journal as it stands: empty for a holospace that is not running. */
+  const journalOf = (space) => (known(space).life.state.phase === "running" ? [...(privateState.get(keyOf(space, JOURNAL)) ?? [])] : []);
+
   return Object.freeze({
-    provision, gate, lifecycle, log,
+    provision, gate, lifecycle, log, record, journalOf,
     /** Read one item of a holospace's private state. `owner` defaults to the reader. */
     async read(space, key, owner = space) { await access(space, owner, "private", "read", key); return privateState.get(keyOf(owner, key)); },
     async write(space, key, value, owner = space) { await access(space, owner, "private", "write", key); privateState.set(keyOf(owner, key), value); },

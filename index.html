@@ -21,6 +21,22 @@
     <ul id="facts"></ul>
     <p id="verdict-line"></p>
   </section>
+  <section id="space" hidden>
+    <h2>Holospace</h2>
+    <p id="space-id"></p>
+    <p id="space-state" data-state="wait"></p>
+    <p>
+      <label for="arch">Architecture</label>
+      <select id="arch"><option>riscv64</option><option>aarch64</option><option>x86_64</option></select>
+    </p>
+    <p id="life">
+      <button type="button" data-action="start">Start</button>
+      <button type="button" data-action="suspend">Suspend</button>
+      <button type="button" data-action="resume">Resume</button>
+      <button type="button" data-action="terminate">Terminate</button>
+    </p>
+    <output id="life-answer" aria-live="polite"></output>
+  </section>
   <section id="mount" hidden>
     <h2 id="view-title">The app's own View</h2>
     <iframe id="view" sandbox="allow-scripts allow-forms" title="The opened app" referrerpolicy="no-referrer"></iframe>

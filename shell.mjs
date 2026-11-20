@@ -36,10 +36,23 @@ const FACTS = {
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
 };
 let stopServing = null;
+// The holospace the open app runs in: its identity, its phase and how much it has journaled.
+function showSpace(holospace) {
+  window.holospace.space = holospace;
+  $("space").hidden = !holospace;
+  if (!holospace) return;
+  $("space-id").textContent = holospace.id;
+  $("arch").value = holospace.arch;
+  const snapshot = holospace.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
+  say("space-state", `${holospace.phase}${snapshot}, ${holospace.journal} answered in this holospace`, holospace.phase === "running" ? "good" : "wait");
+}
+const refreshSpace = async () => showSpace((await call("holospace")).holospace);
 window.holospace = { ready: false, kernels: null, opened: null, answers: [], intents: 0, mounted: false, decide: (kernel, line) => call("decide", { kernel, line }) };
 
 async function open(source) {
   $("ask").hidden = true;
+  showSpace(null);
+  say("life-answer", "");
   $("mount").hidden = true;
   window.holospace.mounted = false;
   if (stopServing) stopServing();
@@ -49,7 +62,7 @@ async function open(source) {
   say("answer", "");
   say("status", "Opening", "wait");
   const started = performance.now();
-  const opened = await call("open", source);
+  const opened = await call("open", { ...source, arch: $("arch").value });
   window.holospace.opened = { ...opened, ms: Math.round(performance.now() - started) };
   $("facts").replaceChildren(...Object.entries(FACTS).map(([key, [good, yes, no]]) => {
     const li = document.createElement("li");
@@ -63,11 +76,15 @@ async function open(source) {
   say("verdict-line", verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It may run.` : "Unverified. It does not run.", verified ? "good" : "bad");
   $("verdict").hidden = false;
   $("ask").hidden = !verified;
+  showSpace(opened.holospace);
   if (verified && opened.view) {
     // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
     try {
       const frame = $("view");
-      stopServing = serveIntents(frame, async (payload) => { window.holospace.intents += 1; return call("dispatch", { request: payload }); });
+      stopServing = serveIntents(frame, async (payload) => {
+        window.holospace.intents += 1;
+        try { return await call("dispatch", { request: payload }); } finally { refreshSpace(); }
+      });
       frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
       frame.srcdoc = viewDocument(opened.view);
       $("mount").hidden = false;
@@ -100,6 +117,22 @@ $("ask").addEventListener("submit", async (event) => {
     window.holospace.answers.push(null);
     say("answer", `refused: ${error.code ?? error.message}`);
   }
+  refreshSpace();
+});
+
+for (const button of document.querySelectorAll("#life button")) {
+  button.addEventListener("click", async () => {
+    try {
+      const { answer, holospace } = await call("lifecycle", { action: button.dataset.action });
+      say("life-answer", `${button.dataset.action}: ${answer}`);
+      showSpace(holospace);
+    } catch (error) { say("life-answer", `refused: ${error.code ?? error.message}`); }
+  });
+}
+$("arch").addEventListener("change", async () => {
+  if (!window.holospace.space) return;
+  try { showSpace((await call("arch", { arch: $("arch").value })).holospace); say("life-answer", ""); }
+  catch (error) { say("life-answer", `refused: ${error.code ?? error.message}`); }
 });
 
 try {

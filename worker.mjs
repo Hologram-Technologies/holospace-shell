@@ -1,7 +1,8 @@
 // The shell's worker: the kernels and every guest live here. Only facts,
 // verdicts and answers cross to the page; no guest bytes are trusted from it.
 import { openKernels } from "./kernel.mjs";
-import { openApp, fetchByName } from "./open.mjs";
+import { openApp, fetchByName, nameOf } from "./open.mjs";
+import { ARCHITECTURES, createHost } from "./host.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -40,13 +41,21 @@ function viewText(view) {
 
 let kernels = null;
 let app = null;
+// Each verified app runs in a holospace: an identity from the app and an architecture, a life the
+// lifecycle kernel decides, and a journal kept under that identity. State is in memory for now.
+let host = null;
+let space = null;
+let appName = null;
+const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.life.state, journal: host.journalOf(space).length } : null);
 const ready = (async () => {
   const pinned = await json("./kernels/kernel.json");
   kernels = await openKernels({ holoBytes: await bytesOf(`./${pinned.holo}`), pin: pinned.sha256 });
+  host = createHost(kernels);
 })();
 
 async function open(data) {
   app = null;
+  space = null;
   // "name source source…" opens by name through admission; a bare URL is fetched as it is.
   let bytes = data.bytes;
   let admitted = null;
@@ -61,6 +70,12 @@ async function open(data) {
   }
   const opened = await openApp(bytes, kernels);
   app = opened.dispatch ? opened : null;
+  if (app) {
+    // The same app and architecture always name the same holospace; a fresh one is started.
+    appName = await nameOf(bytes, "blake3");
+    space = host.provision({ app: appName }, ARCHITECTURES.includes(data.arch) ? data.arch : ARCHITECTURES[0]);
+    if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
+  }
   return {
     facts: opened.facts,
     verdict: opened.verdict,
@@ -71,6 +86,7 @@ async function open(data) {
     error: opened.error,
     example: app && app.vectors[0] ? dec.decode(app.vectors[0].request) : null,
     view: app ? viewText(app.view) : null,
+    holospace: spaceState(),
     admitted: admitted && { key: admitted.key, checked: admitted.checked, trail: admitted.trail },
   };
 }
@@ -90,7 +106,20 @@ self.onmessage = async ({ data }) => {
       value = await open(data);
     } else if (kind === "dispatch") {
       if (!app) refuse("shell.not-verified", "no verified app is open");
+      // An app answers only while its holospace is running; each answer goes into the holospace's journal.
+      if (space.life.state.phase !== "running") refuse("holospace.not-running", `the holospace is ${space.life.state.phase}`);
       value = dec.decode(await app.dispatch(enc.encode(data.request)));
+      await host.record(space, { request: data.request, answer: value });
+    } else if (kind === "lifecycle") {
+      if (!space) refuse("shell.not-verified", "no holospace is open");
+      value = { answer: await host.lifecycle(space, data.action), holospace: spaceState() };
+    } else if (kind === "arch") {
+      if (!app) refuse("shell.not-verified", "no verified app is open");
+      space = host.provision({ app: appName }, ARCHITECTURES.includes(data.arch) ? data.arch : refuse("identity.arch", `${data.arch} is not an architecture`));
+      if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
+      value = { holospace: spaceState() };
+    } else if (kind === "holospace") {
+      value = { holospace: spaceState(), journal: space ? host.journalOf(space) : [] };
     } else {
       refuse("shell.request", `unknown request ${kind}`);
     }
