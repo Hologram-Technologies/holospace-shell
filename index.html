@@ -21,8 +21,12 @@
     <ul id="facts"></ul>
     <p id="verdict-line"></p>
   </section>
+  <section id="mount" hidden>
+    <h2 id="view-title">The app's own View</h2>
+    <iframe id="view" sandbox="allow-scripts allow-forms" title="The opened app" referrerpolicy="no-referrer"></iframe>
+  </section>
   <form id="ask" hidden>
-    <label for="request">Request</label>
+    <label for="request">Raw request</label>
     <input id="request" autocomplete="off" spellcheck="false">
     <button type="submit">Ask</button>
     <output id="answer" aria-live="polite"></output>

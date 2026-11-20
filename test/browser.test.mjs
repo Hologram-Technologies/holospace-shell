@@ -101,6 +101,69 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// The View mount: a verified app's own page runs in a sandboxed frame, asks the
+// app through the shell, and can reach nothing else.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a verified app is used through its own View, which is sealed off from the shell and the network`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+
+      const opened = await open(page, "./kernels/holospace-kernel.holo");
+      assert.equal(opened.verdict, "verified");
+      await page.waitForFunction(() => window.holospace.mounted === true);
+      assert.equal(await page.getAttribute("#view", "sandbox"), "allow-scripts allow-forms");
+      const view = page.frameLocator("#view");
+      await view.locator("#submit:not([disabled])").waitFor();
+      // Typed key by key. The field is focused directly: in Firefox, Playwright's click and fill() do not reach
+      // a field of a sandboxed frame that sits below the visible page, though a visitor's own typing does.
+      const ask = async (request, answer) => {
+        await page.locator("#view").scrollIntoViewIfNeeded();
+        await view.locator("#request").focus();
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type(request);
+        await view.locator("#submit").click();
+        await view.locator("#result", { hasText: answer }).waitFor();
+      };
+      await ask("gate network yes no yes yes yes node", "relayed");
+      await ask("lifecycle suspended 2 1 resume", "refused");
+      assert.equal(await page.evaluate(() => window.holospace.intents), 2, "both answers came through the shell, from the verified app");
+
+      // From inside the frame: no network, no way to the shell, no storage of the shell's origin.
+      const frame = page.frames().find((f) => f !== page.mainFrame());
+      const inside = await frame.evaluate(async () => {
+        const attempt = async (run) => { try { await run(); return "reached"; } catch (error) { return "refused"; } };
+        return {
+          origin: self.origin,
+          fetch: await attempt(() => fetch("https://example.org/")),
+          image: await new Promise((done) => { const i = new Image(); i.onload = () => done("reached"); i.onerror = () => done("refused"); i.src = location.origin === "null" ? "/shell.css" : "/shell.css"; }),
+          parent: await attempt(() => parent.document.title),
+          caches: await attempt(() => caches.keys()),
+          storage: await attempt(() => localStorage.length),
+          worker: await attempt(() => navigator.serviceWorker.register("/sw.js")),
+        };
+      });
+      assert.deepEqual(inside, { origin: "null", fetch: "refused", image: "refused", parent: "refused", caches: "refused", storage: "refused", worker: "refused" });
+
+      // An altered app gets no View at all, and opening another app unmounts the previous one.
+      const altered = await open(page, "./fixtures/altered.holo");
+      assert.equal(altered.verdict, "blocked");
+      assert.equal(await page.isVisible("#mount"), false);
+      assert.equal(await page.getAttribute("#view", "srcdoc"), null);
+
+      const calculator = await open(page, "./fixtures/Calculator.holo");
+      assert.equal(calculator.verdict, "verified");
+      await page.waitForFunction(() => window.holospace.mounted === true);
+      assert.equal(await page.frameLocator("#view").locator("h1").textContent(), "Calculator");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

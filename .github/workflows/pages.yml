@@ -26,7 +26,7 @@ jobs:
         run: |
           npm run precache
           mkdir _site
-          cp -r index.html shell.css shell.mjs worker.mjs kernel.mjs open.mjs host.mjs sw.js precache.json kernels vendor fixtures _site/
+          cp -r index.html shell.css shell.mjs worker.mjs kernel.mjs open.mjs host.mjs view.mjs sw.js precache.json kernels vendor fixtures _site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

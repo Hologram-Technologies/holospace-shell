@@ -17,6 +17,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
 - `kernel.mjs` opens the pinned kernel holo and exposes one `decide` per kernel: launch verdict, admission, isolation, capability gate, lifecycle.
 - `open.mjs` reads four facts from an app's bytes, asks the launch verdict, and hands out the app only on "verified". Fetching by name asks admission what to do with each response.
 - `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. It keeps state in memory only, and the page does not use it yet.
+- `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
 - `test/` compares the kernel with a second reading of each rule set on every request, checks the shell against the kernel, and opens every app in the Prism registry.
 
@@ -34,7 +35,8 @@ npm run precache       # write precache.json, then serve this folder with any st
 ## Known limits
 
 - Every registered Prism app is a stateless holo v4; holo v5, stateful apps and Hologram-format archives are untested.
-- A verified app gets a plain request box, not its own generated View.
+- A View's images and other files beyond its HTML, stylesheet and script are not carried into the mount.
+- In Firefox the View was checked with typed input after focusing the field in the test; a click from the test tool did not reach it. Worth a manual check in a real Firefox.
 - WebKit here is Playwright's build, not Safari on a Mac or phone.
 - Updating the kernel means replacing `kernels/holospace-kernel.holo` and its pin together.
 

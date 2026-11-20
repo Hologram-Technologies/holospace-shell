@@ -1,6 +1,8 @@
 // The Holospace shell page. It opens the kernels, then opens any .holo the
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
+import { serveIntents, viewDocument } from "./view.mjs";
+
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
 
@@ -33,10 +35,16 @@ const FACTS = {
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
 };
-window.holospace = { ready: false, kernels: null, opened: null, answers: [], decide: (kernel, line) => call("decide", { kernel, line }) };
+let stopServing = null;
+window.holospace = { ready: false, kernels: null, opened: null, answers: [], intents: 0, mounted: false, decide: (kernel, line) => call("decide", { kernel, line }) };
 
 async function open(source) {
   $("ask").hidden = true;
+  $("mount").hidden = true;
+  window.holospace.mounted = false;
+  if (stopServing) stopServing();
+  stopServing = null;
+  $("view").removeAttribute("srcdoc");
   $("verdict").hidden = true;
   say("answer", "");
   say("status", "Opening", "wait");
@@ -55,6 +63,18 @@ async function open(source) {
   say("verdict-line", verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It may run.` : "Unverified. It does not run.", verified ? "good" : "bad");
   $("verdict").hidden = false;
   $("ask").hidden = !verified;
+  if (verified && opened.view) {
+    // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
+    try {
+      const frame = $("view");
+      stopServing = serveIntents(frame, async (payload) => { window.holospace.intents += 1; return call("dispatch", { request: payload }); });
+      frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
+      frame.srcdoc = viewDocument(opened.view);
+      $("mount").hidden = false;
+    } catch (error) {
+      window.holospace.viewError = error.code ?? error.message;
+    }
+  }
   if (verified && opened.example) $("request").value = opened.example;
   say("status", verified ? "Open" : "Blocked", verified ? "good" : "bad");
 }

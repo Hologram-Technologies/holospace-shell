@@ -56,6 +56,8 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     world: app?.world?.contract ?? null,
     name: run ? app.name : null,
     vectors: run ? app.vectors : [],
+    // The app's own View, a small site carried in the holo; handed out only with the app.
+    view: run ? app.view ?? null : null,
     dispatch: run ? (request) => app.dispatch(request) : null,
   });
 }

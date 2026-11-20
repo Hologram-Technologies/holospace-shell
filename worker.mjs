@@ -28,6 +28,16 @@ const bytesOf = async (url) => {
 };
 const json = async (url) => JSON.parse(dec.decode(await bytesOf(url)));
 
+// A View's files as text, for the page to assemble. Files that are not UTF-8 text are left out.
+function viewText(view) {
+  if (!view || typeof view.entry !== "string" || !(view.files instanceof Map)) return null;
+  const files = {};
+  for (const [name, bytes] of view.files) {
+    try { files[name] = new TextDecoder("utf-8", { fatal: true }).decode(bytes?.content ?? bytes); } catch { /* not text */ }
+  }
+  return { entry: view.entry, files };
+}
+
 let kernels = null;
 let app = null;
 const ready = (async () => {
@@ -60,6 +70,7 @@ async function open(data) {
     format: opened.format,
     error: opened.error,
     example: app && app.vectors[0] ? dec.decode(app.vectors[0].request) : null,
+    view: app ? viewText(app.view) : null,
     admitted: admitted && { key: admitted.key, checked: admitted.checked, trail: admitted.trail },
   };
 }
