@@ -1,0 +1,74 @@
+// Formats beyond the registry's: what the shell does with each kind of archive.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { kindOf, openApp } from "../open.mjs";
+import { bytes, kernels } from "./helpers.mjs";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+for (const [fixture, name] of [["../fixtures/Calculator.v5.holo", "Calculator"], ["../fixtures/PaymentApproval.v5.holo", "Payment approval"]]) {
+  test(`${fixture}: a holo v5 opens verified, answers, carries a View, and is blocked after any single-byte change`, async () => {
+    const good = await bytes(fixture);
+    assert.equal(kindOf(good), "prism-v5");
+    const opened = await openApp(good, kernels);
+    assert.equal(opened.verdict, "verified");
+    assert.equal(opened.format, 5);
+    assert.equal(opened.error, null);
+    assert.ok(opened.replay.total > 0 && opened.replay.passed === opened.replay.total);
+    assert.ok(opened.view && opened.view.files.has(opened.view.entry));
+    for (const vector of opened.vectors.slice(0, 5)) assert.equal(dec.decode(await opened.dispatch(vector.request)), dec.decode(vector.response));
+    const places = [0, 5, 6, good.length - 1, ...Array.from({ length: 40 }, (_, i) => Math.floor(((i + 1) * good.length) / 41))];
+    for (const place of places) {
+      const altered = good.slice();
+      altered[place] ^= 1;
+      const blocked = await openApp(altered, kernels);
+      assert.equal(blocked.verdict, "blocked", `byte ${place}`);
+      assert.equal(blocked.dispatch, null, `byte ${place}`);
+    }
+  });
+}
+
+test("the same app as v4 and as v5 gives the same answers", async () => {
+  const v4 = await openApp(await bytes("../fixtures/Calculator.holo"), kernels);
+  const v5 = await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels);
+  assert.equal(kindOf(await bytes("../fixtures/Calculator.holo")), "prism-v4");
+  assert.deepEqual([v4.format, v5.format], [4, 5]);
+  for (const vector of v4.vectors) assert.equal(dec.decode(await v5.dispatch(vector.request)), dec.decode(vector.response));
+});
+
+test("a Hologram archive is named as one and never opened", async () => {
+  // The shape of a published "holo-game": a JSON record that carries a ROM. Made here; none is kept in this repository.
+  const game = enc.encode(JSON.stringify({ format: "holo-game", v: 1, title: "A test ROM", system: "gb", rom: "AAAA" }));
+  assert.equal(kindOf(game), "hologram");
+  const opened = await openApp(game, kernels);
+  assert.equal(opened.verdict, "blocked");
+  assert.equal(opened.error, "format.hologram");
+  assert.equal(opened.dispatch, null);
+  assert.equal(opened.view, null);
+});
+
+test("a stateful app is not handed out, even when it is verified", async () => {
+  // No stateful holo is published anywhere to test with, so the app is a stand-in with the one property that matters.
+  const stub = { name: "stateful", vectors: [], world: { session: true, contract: "hologram:guest/session@1" }, dispatch: async () => enc.encode("ran"), view: null };
+  const facts = { seal: "intact", members: "match", provenance: "consistent", vectors: "passed" };
+  const opened = await openApp(enc.encode("HOLO"), kernels, { inspector: async () => ({ facts, app: stub, replay: { total: 1, passed: 1 }, error: null }) });
+  assert.equal(opened.verdict, "verified");
+  assert.equal(opened.stateful, true);
+  assert.equal(opened.error, "app.stateful");
+  assert.equal(opened.dispatch, null);
+});
+
+test("bytes of no known kind are unknown, and blocked", async () => {
+  for (const junk of [new Uint8Array(), enc.encode("PK\u0003\u0004"), enc.encode('{"format":"other"}')]) {
+    assert.equal(kindOf(junk), "unknown");
+    assert.equal((await openApp(junk, kernels)).verdict, "blocked");
+  }
+});
+
+test("signed statements a holo carries are counted and not relied on", async () => {
+  const signed = await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels);
+  assert.equal(signed.verdict, "verified");
+  assert.ok(signed.attestations > 0);
+  assert.equal((await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels)).attestations, 0);
+});

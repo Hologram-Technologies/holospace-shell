@@ -21,6 +21,11 @@ const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, "http://localhost").pathname.replace(/\/$/, "/index.html");
     // An altered copy of a real app, made here so no altered file is kept on disk.
+    // The shape of a published Hologram "holo-game": a JSON record that carries a ROM.
+    if (pathname === "/fixtures/game.holo") {
+      response.setHeader("content-type", types[".holo"]);
+      return response.end(JSON.stringify({ format: "holo-game", v: 1, title: "A test ROM", system: "gb", rom: "AAAA" }));
+    }
     if (pathname === "/fixtures/altered.holo") {
       const altered = new Uint8Array(await readFile(join(root, "fixtures/Calculator.holo")));
       altered[altered.length >> 1] ^= 1;
@@ -224,6 +229,37 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       for (const action of ["start", "resume", "suspend", "terminate"]) assert.equal(await life(action), "refused");
       assert.match(await askRaw(), /refused: holospace\.not-running/);
       assert.equal((await space()).journal, 0);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Formats beyond the registry's: holo v5 opens like v4; a Hologram archive is named and never opened.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a holo v5 opens verified with its View, and a Hologram archive is refused by name`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+
+      for (const fixture of ["./fixtures/Calculator.v5.holo", "./fixtures/PaymentApproval.v5.holo", "./fixtures/Calculator.v5.signed.holo"]) {
+        const opened = await open(page, fixture);
+        assert.deepEqual([opened.verdict, opened.format, opened.kind, opened.error], ["verified", 5, "prism-v5", null], fixture);
+        assert.equal(opened.replay.passed, opened.replay.total, fixture);
+        await page.waitForFunction(() => window.holospace.mounted === true);
+        assert.equal(await page.isVisible("#ask"), true);
+      }
+      assert.match(await page.textContent("#verdict-line"), /signed statement.*does not check/);
+
+      const game = await open(page, "./fixtures/game.holo");
+      assert.deepEqual([game.verdict, game.kind, game.error], ["blocked", "hologram", "format.hologram"]);
+      assert.match(await page.textContent("#verdict-line"), /Hologram archive, not a Prism app/);
+      assert.equal(await page.isVisible("#ask"), false);
+      assert.equal(await page.isVisible("#mount"), false);
+      assert.equal(await page.isVisible("#space"), false);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

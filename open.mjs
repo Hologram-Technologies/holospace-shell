@@ -7,6 +7,24 @@ import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
 import { sha256 } from "./kernel.mjs";
 
 /**
+ * What kind of archive the bytes are, from their first bytes alone:
+ *   prism-v4   a Prism holo, format 4 ("HOLO"): a BLAKE3 footer over its sections
+ *   prism-v5   a Prism holo, format 5 ("UORC"): sealed by a SHA-256 chain
+ *   hologram   a Hologram archive that is not a Prism app, such as a "holo-game":
+ *              a JSON record that carries a ROM. It has no guest, vectors or View
+ *              for this shell to verify, so it is never opened here.
+ *   unknown    anything else
+ * The kind decides nothing: the launch verdict is asked for every one of them.
+ */
+export function kindOf(bytes) {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 64));
+  if (head.startsWith("HOLO")) return "prism-v4";
+  if (head.startsWith("UORC")) return "prism-v5";
+  if (/^\s*\{\s*"format"\s*:\s*"holo-/.test(head)) return "hologram";
+  return "unknown";
+}
+
+/**
  * The four facts, read from the bytes. A holo whose bytes fail any integrity
  * check is never run, so its vectors are "skipped", not replayed.
  */
@@ -46,10 +64,20 @@ export async function inspect(bytes) {
  */
 export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
   const { facts, app, replay, error } = await inspector(bytes);
+  const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors}`);
-  const run = verdict === "verified" && app !== null;
+  // A stateful app keeps state across steps and needs a session, which this shell does not run yet:
+  // it may be verified, and is still not handed out.
+  const stateful = app?.world?.session === true;
+  const run = verdict === "verified" && app !== null && !stateful;
+  let attestations = 0;
+  try { attestations = app?.attestations ? app.attestations().length : 0; } catch { attestations = 0; }
   return Object.freeze({
-    facts, verdict, replay, error,
+    facts, verdict, replay, kind, stateful,
+    // Why nothing runs, when the verdict alone does not say: a Hologram archive, or a stateful app.
+    error: kind === "hologram" ? "format.hologram" : verdict === "verified" && stateful ? "app.stateful" : error,
+    // Signed statements the holo carries about who built it. They are counted, not checked.
+    attestations,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
     fingerprint: app?.identities?.archiveFingerprint ?? null,
     format: app?.archive?.format ?? app?.archive?.version ?? null,

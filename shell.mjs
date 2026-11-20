@@ -73,9 +73,17 @@ async function open(source) {
   }));
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
-  say("verdict-line", verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It may run.` : "Unverified. It does not run.", verified ? "good" : "bad");
+  window.holospace.runs = false;
+  const signed = opened.attestations > 0 ? ` It carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, which this shell does not check.` : "";
+  const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
+    : opened.error === "app.stateful" ? "Verified, but it keeps state between steps, which this shell does not run yet. It does not run."
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It may run.${signed}`
+    : "Unverified. It does not run.";
+  const runs = verified && !opened.error;
+  window.holospace.runs = runs;
+  say("verdict-line", line, runs ? "good" : "bad");
   $("verdict").hidden = false;
-  $("ask").hidden = !verified;
+  $("ask").hidden = !runs;
   showSpace(opened.holospace);
   if (verified && opened.view) {
     // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
@@ -93,7 +101,7 @@ async function open(source) {
     }
   }
   if (verified && opened.example) $("request").value = opened.example;
-  say("status", verified ? "Open" : "Blocked", verified ? "good" : "bad");
+  say("status", runs ? "Open" : "Blocked", runs ? "good" : "bad");
 }
 
 $("open").addEventListener("submit", async (event) => {

@@ -34,7 +34,9 @@ npm run precache       # write precache.json, then serve this folder with any st
 
 ## Known limits
 
-- Every registered Prism app is a stateless holo v4; holo v5, stateful apps and Hologram-format archives are untested.
+- Formats. Prism holo v4 and v5 both open, verify and mount their View; v5 is tested with PrismPM's own sample holos, since no registered app uses it yet. A Hologram archive that is not a Prism app, such as a "holo-game" carrying a ROM, is named as one and never opened. A stateful app is refused even when verified; no stateful holo is published anywhere, so that path is tested with a stand-in only.
+- Signed statements a holo carries about its build are counted and shown, not checked.
+- `fixtures/*.v5*.holo` are sample holos from the PrismPM repository (UOR Foundation, MIT or Apache-2.0).
 - A View's images and other files beyond its HTML, stylesheet and script are not carried into the mount.
 - In Firefox the View was checked with typed input after focusing the field in the test; a click from the test tool did not reach it. Worth a manual check in a real Firefox.
 - WebKit here is Playwright's build, not Safari on a Mac or phone.
