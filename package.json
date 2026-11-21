@@ -7,6 +7,7 @@
     "test:browser": "node precache.mjs && node --test test/browser.test.mjs",
     "precache": "node precache.mjs",
     "collect": "node collect.mjs",
-    "machine": "node machine/build.mjs"
+    "machine": "node machine/build.mjs",
+    "pin": "node pin.mjs"
   }
 }

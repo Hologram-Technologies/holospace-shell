@@ -1,0 +1,95 @@
+name: pin
+# Proposes the kernel pin. When the published Holospace kernel is not the pinned one, this checks the
+# new bytes, runs the shell's tests against them, and opens a pull request that says what passed.
+# It never merges: a new kernel can carry new rules, and taking it is a person's decision.
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: pin
+  cancel-in-progress: false
+jobs:
+  propose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Is the published kernel the pinned one?
+        id: pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node pin.mjs
+      - name: Is this kernel already proposed?
+        id: open
+        if: steps.pin.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code --heads origin "pin/${{ steps.pin.outputs.short }}" >/dev/null; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Collect the compatibility corpus
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        run: npm run collect
+      - name: Kernels, open path, host and compatibility, on the new kernel
+        id: node
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        continue-on-error: true
+        run: npm test
+      - name: Install browsers
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        run: |
+          npm install -g playwright@1.56.1
+          npx playwright install --with-deps chromium firefox webkit
+      - name: Build the Linux machine's snapshot, which must be the pinned one
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        run: npm run machine
+      - name: Chromium, Firefox and WebKit, on the new kernel
+        id: browser
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        continue-on-error: true
+        run: npm run test:browser
+      - name: Propose the pin
+        if: steps.pin.outputs.changed == 'true' && steps.open.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_TESTS: ${{ steps.node.outcome }}
+          BROWSER_TESTS: ${{ steps.browser.outcome }}
+          SHA256: ${{ steps.pin.outputs.sha256 }}
+          SHORT: ${{ steps.pin.outputs.short }}
+          PREVIOUS: ${{ steps.pin.outputs.previous }}
+          COMMIT: ${{ steps.pin.outputs.commit }}
+          VECTORS: ${{ steps.pin.outputs.vectors }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "pin/$SHORT"
+          git add kernels/kernel.json kernels/holospace-kernel.holo precache.json
+          git commit -m "Pin the kernel at sha256:$SHORT (kernel commit $COMMIT)"
+          git push origin "pin/$SHORT"
+          if [ "$NODE_TESTS" = success ] && [ "$BROWSER_TESTS" = success ]; then verdict="The shell's tests pass on it."; draft=""; else verdict="The shell's tests do NOT all pass on it. The kernel's rules probably changed; the shell and test/specs need to follow before this can be taken."; draft="--draft"; fi
+          {
+            echo "The published Holospace kernel is no longer the pinned one."
+            echo
+            echo "- Published: \`sha256:$SHA256\`, kernel commit \`$COMMIT\`"
+            echo "- Pinned: \`sha256:$PREVIOUS\`"
+            echo "- The new bytes verify as a holo and pass all $VECTORS of their own acceptance vectors (tested)."
+            echo "- Node tests: $NODE_TESTS. Browser tests in three engines: $BROWSER_TESTS."
+            echo
+            echo "$verdict"
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "This pull request was opened by the pin workflow and is never merged by it. A pull request opened by a workflow does not start the test workflow by itself; the results above are from the run linked here."
+          } > /tmp/body.md
+          # Opening the pull request needs the repository setting "Allow GitHub Actions to create and approve
+          # pull requests". Without it the branch is still pushed, and this run fails with the link to open one.
+          if ! gh pr create $draft --base main --head "pin/$SHORT" --title "Pin the kernel at sha256:$SHORT" --body-file /tmp/body.md; then
+            cat /tmp/body.md >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::The branch pin/$SHORT is pushed, but this workflow may not open pull requests. Open it at ${{ github.server_url }}/${{ github.repository }}/compare/main...pin/$SHORT"
+            exit 1
+          fi
