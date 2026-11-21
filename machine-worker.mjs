@@ -3,6 +3,8 @@
 // shell fetched or took from its store and checked, and it suspends and resumes only when told to.
 // Whether a suspend or resume is allowed is decided before a message reaches this worker, by the
 // lifecycle kernel. A snapshot it takes is handed to the shell to keep; nothing is kept here.
+import { checkPath } from "./workspace.mjs";
+
 const enc = new TextEncoder();
 const CURSOR_QUERY = "\u001b[6n";
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -90,6 +92,28 @@ const handlers = {
   read({ name }) {
     if (!machine) refuse("machine.not-running", "the machine is not running");
     return new TextDecoder().decode(machine.ws_read(name));
+  },
+  /**
+   * The workspace by path, for an editor: workspace.mjs is the provider that calls this. Paths arrive
+   * already checked there and are checked again here, because this worker is what touches the guest.
+   */
+  fs({ op, path, to, data }) {
+    if (!machine) refuse("machine.not-running", "the machine is not running");
+    // checkPath refuses anything that could name a place outside the folder.
+    const inside = (value) => checkPath(value) || refuse("fs.path", "not a path inside the workspace");
+    const at = path === "" ? "" : inside(path);
+    if (op === "stat") return at === "" ? { dir: true, size: 0 } : JSON.parse(machine.ws_stat_path(at) ?? "null");
+    if (op === "list") return JSON.parse((at === "" ? machine.ws_list() : machine.ws_list_path(at)) ?? "null");
+    if (op === "read") {
+      const bytes = at === "" ? undefined : machine.ws_read_path(at);
+      return bytes === undefined ? null : { bytes: bytes.buffer, transfer: [bytes.buffer] };
+    }
+    if (at === "") refuse("fs.path", "the workspace itself is not changed");
+    if (op === "write") return machine.ws_write_path(at, new Uint8Array(data)), true;
+    if (op === "mkdir") return machine.ws_mkdir_path(at), true;
+    if (op === "delete") return machine.ws_delete_path(at);
+    if (op === "rename") return machine.ws_rename_path(at, inside(to));
+    refuse("fs.request", `unknown file request ${op}`);
   },
 };
 

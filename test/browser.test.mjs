@@ -483,6 +483,82 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// Gate 4's primitive: a tree edited through the provider is read in the guest, and the reverse.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a tree edited through the provider is read in the machine, and the reverse, and survives a suspend and a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 180_000 };
+      await page.click("#linux-open");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      // The provider, driven as a workbench drives it: bytes in, bytes out, refusals by code.
+      const fs = (method, ...args) => page.evaluate(async ([method, args]) => {
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const given = args.map((arg) => (arg && typeof arg === "object" && "text" in arg ? enc.encode(arg.text) : arg));
+        try {
+          const value = await window.holospace.linux.fs[method](...given);
+          return { value: value instanceof Uint8Array ? dec.decode(value) : value ?? null };
+        } catch (error) { return { code: error.code ?? error.message }; }
+      }, [method, args]);
+      const click = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => document.getElementById("linux-answer").textContent !== "", null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      // Edited here, read there: nested folders are made by the write.
+      assert.deepEqual(await fs("writeFile", "project/src/main.txt", { text: "from the editor\n" }), { value: null });
+      assert.deepEqual(await fs("writeFile", "project/README.md", { text: "# readme\n" }), { value: null });
+      await type("cat /workspace/project/src/main.txt; ls /workspace/project | tr '\\n' ' '; echo listed-$((1+1))");
+      await screenHas("from the editor");
+      await screenHas("README.md src listed-2");
+
+      // Written there, read here: a tree, not one file.
+      await type("mkdir -p /workspace/built/deep && echo made-in-guest > /workspace/built/deep/out.txt && echo appended >> /workspace/project/src/main.txt && echo wrote-$((2+2))");
+      await screenHas("wrote-4");
+      assert.deepEqual(await fs("readFile", "built/deep/out.txt"), { value: "made-in-guest\n" });
+      assert.deepEqual(await fs("readFile", "project/src/main.txt"), { value: "from the editor\nappended\n" });
+      assert.deepEqual(await fs("stat", "built/deep"), { value: { dir: true, size: 0 } });
+      assert.deepEqual((await fs("readDirectory", "project")).value.map((entry) => [entry.name, entry.dir]), [["README.md", false], ["src", true]]);
+
+      // Rename and delete here are seen there.
+      assert.deepEqual(await fs("rename", "project/README.md", "project/NOTES.md"), { value: null });
+      assert.deepEqual(await fs("delete", "built"), { value: null });
+      await type("ls /workspace/project | tr '\\n' ' '; ls /workspace | tr '\\n' ' '; echo seen-$((3+3))");
+      await screenHas("NOTES.md src");
+      await screenHas("seen-6");
+      assert.equal(await page.evaluate(() => /built[^-]/.test(window.holospace.linux.screen.split("seen-$((3+3))").pop())), false);
+
+      // Refusals: what is absent, what exists, and what would leave the folder.
+      assert.deepEqual(await fs("readFile", "nope.txt"), { code: "fs.absent" });
+      assert.deepEqual(await fs("rename", "project/NOTES.md", "project/src"), { code: "fs.exists" });
+      assert.deepEqual(await fs("readFile", "../etc/passwd"), { code: "fs.path" });
+      assert.deepEqual(await fs("writeFile", "project/../../escape.txt", { text: "x" }), { code: "fs.path" });
+
+      // The files are the machine's state: unreachable while it is suspended, and back after a reload.
+      assert.equal(await click("suspend"), "paused");
+      assert.deepEqual(await fs("readFile", "project/src/main.txt"), { code: "machine.not-running" });
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      assert.equal(await click("resume"), "resumed");
+      assert.deepEqual(await fs("readFile", "project/src/main.txt"), { value: "from the editor\nappended\n" });
+      assert.deepEqual((await fs("readDirectory", "project")).value.map((entry) => entry.name), ["NOTES.md", "src"]);
+      assert.equal(await click("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

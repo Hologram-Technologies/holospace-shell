@@ -1,6 +1,7 @@
 // The Holospace shell page. It opens the kernels, then opens any .holo the
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
+import { workspaceProvider } from "./workspace.mjs";
 import { serveIntents, viewDocument } from "./view.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -204,7 +205,8 @@ function showLinux(holospace, note = "") {
   $("term-in").disabled = !running;
   $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
-window.holospace.linux = { space: null, screen: "", timings: null, write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+// The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
+window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
 
 // Start the machine's worker and give it and the shell's worker the two ends of one channel.
 async function startMachineWorker() {
