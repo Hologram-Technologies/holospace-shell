@@ -675,6 +675,34 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// Holos built with nothing compiled open, verify and are used through their own View.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a holo built with nothing compiled is verified, says how it was built, and answers through its View`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      for (const [fixture, title] of [["./fixtures/evaluator-loan.holo", "Loan approval"], ["./fixtures/evaluator-seat.holo", "Seat booking"]]) {
+        await page.evaluate(() => { window.holospace.mounted = false; });
+        const opened = await open(page, fixture);
+        assert.deepEqual([opened.verdict, opened.name, opened.format, opened.error, opened.build.route], ["verified", title, 5, null, "evaluator"], fixture);
+        assert.equal(opened.replay.passed, opened.replay.total, fixture);
+        assert.match(await page.textContent("#built"), /prism-code\/evaluator-guest\/1 built it.*nothing was compiled.*not proved/);
+        await page.waitForFunction(() => window.holospace.mounted === true);
+        // The raw request box gives the app's first example the answer its vectors state.
+        const before = await page.evaluate(() => window.holospace.answers.length);
+        await page.click("#ask button");
+        await page.waitForFunction((n) => window.holospace.answers.length > n, before);
+        assert.equal(await page.evaluate(() => window.holospace.answers.at(-1)), opened.exampleAnswer, fixture);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

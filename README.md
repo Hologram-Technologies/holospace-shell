@@ -72,6 +72,7 @@ Every median is within its budget. The worst single run is not: in each engine t
 - A session's journal is replayed in full to rebuild it. It is bounded at 10,000 steps, past which the session takes no more; nothing compacts it.
 - The file providers have not been mounted in Prism IDE yet, the capability gate is not asked on file requests, and a machine does not announce changes its programs make to files.
 - `fixtures/*.v5*.holo` are sample holos from the PrismPM repository (UOR Foundation, MIT or Apache-2.0).
+- `fixtures/evaluator-*.holo` are holos built with nothing compiled, by prism-code's evaluator-guest path at UOR-Foundation/prismpm `705a5c3`, from the sample snapshots that repository carries. They open, verify and run here unchanged. That path is not in a published prism-code yet, and PrismPM's own Rust reader refuses their provenance record for its `builder` field; this shell's reader accepts it.
 - A View's images are carried into the mount as data: URLs (tested on the assembled document; no published app carries one to test in a browser). Fonts and other files are not. A View over 4 MB is refused.
 - In Firefox the View was checked with typed input after focusing the field in the test; a click from the test tool did not reach it. Worth a manual check in a real Firefox.
 - WebKit here is Playwright's build, not Safari on a Mac or phone.

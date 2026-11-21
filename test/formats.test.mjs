@@ -96,3 +96,25 @@ test("how a holo says it was built is read from its record, and an unreadable re
   assert.equal(buildOf(null), null);
   assert.equal((await openApp(enc.encode("not a holo"), kernels)).build, null);
 });
+
+// Holos built with nothing compiled: prism-code's evaluator guest with the model's program as data
+// (UOR-Foundation/prismpm main at 705a5c3, from the sample snapshots it carries). Test inputs.
+for (const [fixture, name, total] of [["../fixtures/evaluator-loan.holo", "Loan approval", 27], ["../fixtures/evaluator-seat.holo", "Seat booking", 37]]) {
+  test(`${fixture}: a holo built with nothing compiled opens verified, answers its vectors, and says how it was built`, async () => {
+    const good = await bytes(fixture);
+    const opened = await openApp(good, kernels);
+    assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" });
+    assert.deepEqual([opened.verdict, opened.name, opened.kind, opened.format, opened.stateful, opened.error], ["verified", name, "prism-v5", 5, false, null]);
+    assert.deepEqual(opened.replay, { total, passed: total });
+    assert.deepEqual([opened.build.route, opened.build.builder, opened.build.lean], ["evaluator", "prism-code/evaluator-guest/1", false]);
+    for (const vector of opened.vectors) assert.deepEqual([...(await opened.dispatch(vector.request))], [...vector.response]);
+    assert.ok(opened.view, "it hands out its View");
+    // One changed byte anywhere blocks it.
+    for (const at of [9, 300, good.length >> 2, good.length >> 1, good.length - 40, good.length - 1]) {
+      const altered = good.slice();
+      altered[at] ^= 1;
+      const blocked = await openApp(altered, kernels);
+      assert.deepEqual([blocked.verdict, blocked.dispatch, blocked.view], ["blocked", null, null], `byte ${at}`);
+    }
+  });
+}
