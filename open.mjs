@@ -92,6 +92,7 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     fingerprint: app?.identities?.archiveFingerprint ?? null,
     format: app?.archive?.format ?? app?.archive?.version ?? null,
     world: app?.world?.contract ?? null,
+    build: buildOf(app?.provenance?.model ?? null),
     name: run ? app.name : null,
     vectors: run ? app.vectors : [],
     // A stateful app's acceptance: ordered sessions of steps, each a request and its responses.
@@ -101,6 +102,29 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     view: run && !stateful ? app.view ?? null : null,
     dispatch: run && !stateful ? (request) => app.dispatch(request) : null,
     open: run && stateful ? () => app.open() : null,
+  });
+}
+
+/**
+ * How a holo says it was built, from its provenance record. The launch verdict checks that this record
+ * agrees with the manifest; nothing here checks that the build happened as stated.
+ *   route   "sdk": the Prism SDK image, Lean's export compiled to the guest by Rust
+ *           "evaluator": prism-code in a browser or Node, the model's program run by one pinned evaluator guest
+ *           "unknown": a record that names neither
+ */
+export function buildOf(provenance) {
+  if (provenance === null || typeof provenance !== "object") return null;
+  const text = (value) => (typeof value === "string" && value.length <= 200 ? value : null);
+  const builder = text(provenance.builder?.name);
+  const route = builder !== null && builder.startsWith("prism-code/evaluator-guest/") ? "evaluator" : text(provenance.cargo_crate_sha256) !== null ? "sdk" : "unknown";
+  return Object.freeze({
+    route,
+    builder: builder ?? (route === "sdk" ? "prismpm" : null),
+    schema: text(provenance.schema),
+    model: text(provenance.model_id) ?? text(provenance.builder?.model),
+    lexlean: text(provenance.lexlean_commit),
+    // The record names Lean's own manifest only when Lean elaborated the model during the build.
+    lean: text(provenance.lean_manifest_sha256) !== null,
   });
 }
 

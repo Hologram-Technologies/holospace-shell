@@ -1,7 +1,7 @@
 // Formats beyond the registry's: what the shell does with each kind of archive.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { kindOf, openApp } from "../open.mjs";
+import { buildOf, kindOf, openApp } from "../open.mjs";
 import { bytes, kernels } from "./helpers.mjs";
 
 const enc = new TextEncoder();
@@ -80,4 +80,19 @@ test("the body never reports a signature as valid", async () => {
     assert.match((await openApp(await bytes(fixture), kernels)).facts.signature, /^(absent|unjudged)$/, fixture);
   }
   assert.equal((await openApp(enc.encode("not a holo"), kernels)).facts.signature, "unjudged");
+});
+
+test("how a holo says it was built is read from its record, and an unreadable record says nothing", async () => {
+  const sdk = (await openApp(await bytes("../fixtures/Calculator.holo"), kernels)).build;
+  assert.deepEqual([sdk.route, sdk.builder, sdk.lean], ["sdk", "prismpm", true]);
+  assert.match(sdk.lexlean, /^[0-9a-f]{40}$/);
+  assert.equal((await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels)).build.route, "sdk");
+  // The record prism-code writes when it builds without the SDK image.
+  const evaluator = buildOf({ schema: "prismpm/model-provenance/2", builder: { name: "prism-code/evaluator-guest/1", model: "blake3:" + "ab".repeat(32) } });
+  assert.deepEqual([evaluator.route, evaluator.builder, evaluator.lean, evaluator.model], ["evaluator", "prism-code/evaluator-guest/1", false, "blake3:" + "ab".repeat(32)]);
+  assert.equal(buildOf({}).route, "unknown");
+  assert.equal(buildOf({ builder: { name: 7 }, cargo_crate_sha256: {} }).route, "unknown");
+  assert.equal(buildOf({ builder: { name: "x".repeat(201) } }).builder, null);
+  assert.equal(buildOf(null), null);
+  assert.equal((await openApp(enc.encode("not a holo"), kernels)).build, null);
 });

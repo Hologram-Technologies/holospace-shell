@@ -84,6 +84,20 @@ async function open(source) {
   const runs = verified && !opened.error;
   window.holospace.runs = runs;
   say("verdict-line", line, runs ? "good" : "bad");
+  // How the holo says it was built, and what the verdict above does not cover.
+  const build = opened.build;
+  const how = !build ? "" : build.route === "sdk" ? "Its record says the Prism SDK built it: Lean elaborated the model and its export was compiled to the guest."
+    : build.route === "evaluator" ? `Its record says ${build.builder} built it: the model's program is run by one pinned evaluator guest, and nothing was compiled.`
+    : "Its record does not say how it was built.";
+  say("built", verified ? `${how} Verified is about these bytes and the answers they give. That the guest follows its model is tested by its vectors, not proved.` : "");
+  // A link that opens this app again: by its SHA-256 name and source anywhere, or from this browser's store.
+  const named = opened.admitted?.checked && /^https:\/\//.test(opened.admitted.trail?.at(-1)?.source ?? "") ? `${opened.admitted.checked}@${opened.admitted.trail.at(-1).source}` : null;
+  const link = !runs ? null : named ?? opened.label;
+  $("app-link").hidden = link === null;
+  if (link !== null) {
+    $("app-link-a").href = `#${link}`;
+    say("app-link-note", named ? "It names the app by SHA-256, so the bytes are checked wherever it is opened." : "It opens from this browser's store only.");
+  }
   $("verdict").hidden = false;
   $("ask").hidden = !runs;
   showSpace(opened.holospace);
@@ -143,6 +157,23 @@ $("registry-load").addEventListener("click", async () => {
     say("registry-state", `${apps.length} apps, from ${from === "store" ? "the index this browser kept" : "the registry"}`, "good");
   } catch (error) { say("registry-state", `Could not read the registry: ${error.code ?? error.message}`, "bad"); }
 });
+
+// Opening by link. The part after # is a name: "blake3:…" for an app this browser holds, or
+// "sha256:…@https://…" for one fetched by name. Either way the bytes are checked against the name
+// and judged by the launch verdict before anything runs; a link can choose what is opened, never
+// whether it is trusted.
+const LINK = /^(blake3:[0-9a-f]{64}|sha256:[0-9a-f]{64}@https:\/\/[^\s@]{1,2000})$/;
+async function openLink() {
+  let target;
+  try { target = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  if (!LINK.test(target)) return;
+  const [name, source] = target.split("@");
+  $("source").value = source ? `${name} ${source}` : name;
+  $("file").value = "";
+  window.holospace.linked = target;
+  try { await open({ url: $("source").value }); } catch (error) { say("status", `Could not open the linked app: ${error.code ?? error.message}`, "bad"); window.holospace.opened = { error: error.code ?? error.message }; }
+}
+addEventListener("hashchange", openLink);
 
 $("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -302,3 +333,5 @@ try {
   say("status", `The kernels did not open, so nothing can be opened: ${error.code ?? error.message}`, "bad");
 }
 window.holospace.ready = true;
+// A page opened by a link opens what the link names.
+if (window.holospace.kernels) openLink();

@@ -45,6 +45,41 @@ const SHIM = `(() => {
   };
 })();`;
 
+// Images a View may carry, by the ending of the file's name. SVG is shown as an image, where it cannot run script.
+export const IMAGE_TYPES = Object.freeze({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", svg: "image/svg+xml", ico: "image/x-icon" });
+/** All of a View's files together may be this large; a larger View is refused, not trimmed. */
+export const VIEW_MAXIMUM = 4 * 1024 * 1024;
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const base64 = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+const strictText = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * A View's files in the form viewDocument takes: text files as text, and the images it carries as
+ * data: URLs. A file that is neither is left out. `files` maps names to bytes.
+ */
+export function viewFiles(view) {
+  if (!view || typeof view.entry !== "string" || !(view.files instanceof Map)) return null;
+  const files = {};
+  let total = 0;
+  for (const [name, value] of view.files) {
+    const bytes = value?.content ?? value;
+    if (!(bytes instanceof Uint8Array)) continue;
+    total += bytes.length;
+    if (total > VIEW_MAXIMUM) refuse("view.size", `the View is larger than ${VIEW_MAXIMUM} bytes`);
+    const type = IMAGE_TYPES[(/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? "").toLowerCase()];
+    if (type !== undefined) { files[name] = { image: `data:${type};base64,${base64(bytes)}` }; continue; }
+    try { files[name] = strictText.decode(bytes); } catch { /* neither text nor an image this shell shows */ }
+  }
+  return { entry: view.entry, files };
+}
+
+// A file name as a View writes it: "./logo.png" and "logo.png" are the same file; anything with a scheme,
+// a query or a way out of the folder names nothing the View carries.
+const localName = (reference) => {
+  const name = String(reference ?? "").trim().replace(/^\.\//, "");
+  return name === "" || /^[a-z][a-z0-9+.-]*:|^\/|[?#]|(^|\/)\.\.(\/|$)/i.test(name) ? null : name;
+};
+
 const escapeIn = (tag, text) => text.replace(new RegExp(`</(${tag})`, "gi"), "<\\/$1");
 const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tagText) ?? []).slice(1).find((v) => v !== undefined) ?? null;
 
@@ -55,18 +90,27 @@ const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)
  * refuse it. Throws when the entry is missing.
  */
 export function viewDocument({ entry, files }) {
-  const get = (name) => (files instanceof Map ? files.get(name) : files[name]);
+  const get = (name) => (files instanceof Map ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined);
+  const imageOf = (reference) => { const name = localName(reference); const file = name === null ? undefined : get(name); return typeof file?.image === "string" ? file.image : null; };
+  // In a stylesheet, url(…) of an image the View carries becomes that image; the policy refuses the rest.
+  const withImages = (css) => css.replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi, (whole, a, b, c) => { const image = imageOf(a ?? b ?? c); return image === null ? whole : `url("${image}")`; });
   let html = get(entry);
   if (typeof html !== "string") throw Object.assign(new Error(`the View has no ${entry}`), { code: "view.entry" });
   html = html.replace(/<link\b[^>]*>/gi, (tag) => {
     if (!/\bstylesheet\b/i.test(attribute(tag, "rel") ?? "")) return "";
-    const sheet = get(attribute(tag, "href") ?? "");
-    return typeof sheet === "string" ? `<style>${escapeIn("style", sheet)}</style>` : "";
+    const sheet = get(localName(attribute(tag, "href")) ?? "");
+    return typeof sheet === "string" ? `<style>${escapeIn("style", withImages(sheet))}</style>` : "";
+  });
+  html = html.replace(/<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi, (whole, attributes, css) => (css.includes("data:image/") ? whole : `<style${attributes}>${withImages(css)}</style>`));
+  // An <img> whose file the View carries shows it; one that names anything else keeps its name, which the policy refuses.
+  html = html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const image = imageOf(attribute(tag, "src"));
+    return image === null ? tag : tag.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `src="${image}"`);
   });
   html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (whole, attributes, inline) => {
     const src = attribute(attributes, "src");
     if (src === null) return `<script${attributes}>${inline}</script>`;
-    const code = get(src);
+    const code = get(localName(src) ?? "");
     if (typeof code !== "string") return "";
     const type = attribute(attributes, "type");
     return `<script${type ? ` type="${type}"` : ""}>${escapeIn("script", code)}</script>`;

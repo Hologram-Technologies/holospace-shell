@@ -24,6 +24,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
   - `machine-worker.mjs` answers it for a running machine's `/workspace`, shared with the guest over virtio-9p: a file saved by the editor is the file the guest reads, and the reverse, for a whole tree. The files are the machine's state and come back with its snapshot. On the page it is `window.holospace.linux.fs`.
   - `workspace-store.mjs` answers it from the durable store, for editing with no machine: a workspace is a tag naming an OCI manifest whose layers are the files, each a blob under its κ-label. A save moves the tag only if no other tab moved it first.
   - `workbench.mjs` turns either into the provider Prism IDE's workbench takes (`registerFileSystemOverlay` of monaco-vscode-api, files at `file:///workspace/…`), with the workbench's own numbers, error names and change events, and without importing the workbench. It has not been mounted in the IDE yet: the tests hold it to the interface as restated there.
+- An app is opened by link: `#blake3:<label>` for one this browser holds, `#sha256:<hex>@https://…` for one fetched by name. The bytes are checked against the name and judged by the launch verdict before anything runs, so a link chooses what is opened and never whether it is trusted.
 - `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.
 - `machine/` and `machine-worker.mjs` are the Linux machine. `machine/base.json` pins, by SHA-256, the emulator, kernel and root layer (Hologram's, fetched from its published holospaces site) and the snapshot that booting them gives. `npm run machine` rebuilds that snapshot and refuses any other bytes; the boot is deterministic. A visitor never boots: the page asks the lifecycle kernel to start the machine's holospace, fetches the snapshot by name through admission, checks it against the pin and resumes it in its own worker. Suspend and resume are the kernel's to allow. Each suspend is kept in the durable store, so a suspended machine survives a reload.
@@ -51,13 +52,16 @@ npm run precache       # write precache.json, then serve this folder with any st
 - BLAKE3 runs in JavaScript at about 40 MB a second, which is most of the cost of a suspend. Firefox takes 9 to 15 s to suspend where the others take 2 to 4.
 - The Linux machine downloads about 15 MB the first time and holds a 540 MB snapshot in memory while resuming. The terminal is a plain text view: programs that draw with cursor movement will look wrong. The machine has no network.
 - The emulator, kernel and root layer are Hologram's published binaries, redistributed from this page as built files. The kernel and BusyBox are GPL software; their licences and source offers need to be stated before this is more than a preview.
-- Formats. Prism holo v4 and v5 both open, verify and mount their View; v5 is tested with PrismPM's own sample holos, since no registered app uses it yet. A Hologram archive that is not a Prism app, such as a "holo-game" carrying a ROM, is named as one and never opened. A stateful app is refused even when verified; no stateful holo is published anywhere, so that path is tested with a stand-in only.
-- Signed statements a holo carries about its build are counted and shown, not checked.
+- Formats. Prism holo v4 and v5 both open, verify and mount their View; v5 is tested with PrismPM's own sample holos, since no registered app uses it yet. A Hologram archive that is not a Prism app, such as a "holo-game" carrying a ROM, is named as one and never opened. A stateful app runs as a session; no stateful holo is published anywhere, so that path is tested with a fixture made here.
+- Signed statements a holo carries about its build cannot be judged by any reader yet, so an app that carries them is blocked. No signature is ever reported as valid.
+- "Verified" is about the bytes: they are the published ones, they agree with their own record, and they answer their own acceptance vectors. It does not say the guest was proved to follow its model; no build route proves that today. The page says how each holo's record says it was built, which is the holo's own statement.
+- A session's journal is replayed in full to rebuild it; nothing bounds or compacts it yet.
+- The file providers have not been mounted in Prism IDE yet, the capability gate is not asked on file requests, and a machine does not announce changes its programs make to files.
 - `fixtures/*.v5*.holo` are sample holos from the PrismPM repository (UOR Foundation, MIT or Apache-2.0).
-- A View's images and other files beyond its HTML, stylesheet and script are not carried into the mount.
+- A View's images are carried into the mount as data: URLs (tested on the assembled document; no published app carries one to test in a browser). Fonts and other files are not. A View over 4 MB is refused.
 - In Firefox the View was checked with typed input after focusing the field in the test; a click from the test tool did not reach it. Worth a manual check in a real Firefox.
 - WebKit here is Playwright's build, not Safari on a Mac or phone.
-- Updating the kernel means replacing `kernels/holospace-kernel.holo` and its pin together.
+- A new kernel is proposed by the `pin` workflow and taken by merging its pull request; the pull-request path has not run yet.
 
 ## Licence
 

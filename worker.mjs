@@ -2,6 +2,7 @@
 // verdicts and answers cross to the page; no guest bytes are trusted from it.
 import { openKernels, sha256 } from "./kernel.mjs";
 import { openApp, fetchByName, nameOf } from "./open.mjs";
+import { viewFiles } from "./view.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
 import { bestBacking, labelOf, openStore } from "./store.mjs";
 import { asBytes, asText, sessionAt, stepOf } from "./session.mjs";
@@ -41,15 +42,6 @@ const fetchFresh = async (url) => {
 };
 
 // A View's files as text, for the page to assemble. Files that are not UTF-8 text are left out.
-function viewText(view) {
-  if (!view || typeof view.entry !== "string" || !(view.files instanceof Map)) return null;
-  const files = {};
-  for (const [name, bytes] of view.files) {
-    try { files[name] = new TextDecoder("utf-8", { fatal: true }).decode(bytes?.content ?? bytes); } catch { /* not text */ }
-  }
-  return { entry: view.entry, files };
-}
-
 let kernels = null;
 let app = null;
 // Each verified app runs in a holospace: an identity from the app and an architecture, a life the
@@ -264,10 +256,11 @@ async function open(data) {
     format: opened.format,
     kind: opened.kind,
     stateful: opened.stateful,
+    build: opened.build,
     attestations: opened.attestations,
     error: opened.error,
     example: app && app.vectors[0] ? asText(app.vectors[0].request) : app && app.sessions[0]?.[0] ? asText(app.sessions[0][0].request) : null,
-    view: app ? viewText(app.view) : null,
+    view: app ? viewFiles(app.view) : null,
     holospace: spaceState(),
     label,
     exampleAnswer: app && app.vectors[0] ? asText(app.vectors[0].response) : null,

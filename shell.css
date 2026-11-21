@@ -24,5 +24,7 @@ select { font: inherit; padding: 0.4rem 0.6rem; border: 1px solid var(--line); b
 #registry-list li { margin: 0.35rem 0; }
 #registry-list button { text-align: left; }
 #registry-list small { display: block; color: var(--wait); }
+#built { color: var(--wait); font-size: 0.9rem; }
+#app-link { font-size: 0.9rem; overflow-wrap: anywhere; }
 iframe { width: 100%; height: 26rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 [hidden] { display: none !important; }

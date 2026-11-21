@@ -559,6 +559,62 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// Opening by link, and what the page says about how an app was built.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app is opened by a link, from the store or by its SHA-256 name, and a link cannot make anything trusted`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const first = await open(page, "./fixtures/Calculator.holo");
+      assert.match(await page.textContent("#built"), /Prism SDK built it.*not proved/);
+      const href = await page.getAttribute("#app-link-a", "href");
+      assert.equal(href, `#${first.label}`);
+      assert.match(first.label, /^blake3:[0-9a-f]{64}$/);
+
+      // The same browser, a new page, the link alone.
+      const linked = await context.newPage();
+      linked.on("pageerror", (error) => errors.push(String(error)));
+      await linked.goto(`${url}${href}`);
+      await linked.waitForFunction(() => window.holospace?.opened?.verdict !== undefined || window.holospace?.opened?.error !== undefined);
+      const opened = await linked.evaluate(() => window.holospace.opened);
+      assert.deepEqual([opened.verdict, opened.label, opened.admitted.trail[0].source], ["verified", first.label, "store"]);
+      await linked.waitForFunction(() => window.holospace.mounted === true);
+
+      // A link to something this browser does not hold opens nothing.
+      await linked.evaluate(() => { window.holospace.opened = null; location.hash = "#blake3:" + "0".repeat(64); });
+      await linked.waitForFunction(() => window.holospace.opened !== null);
+      assert.equal((await linked.evaluate(() => window.holospace.opened)).error, "admission.unavailable");
+      assert.equal(await linked.isVisible("#ask"), false);
+
+      // A link by SHA-256 name whose source gives other bytes is rejected by admission: here, the name of
+      // one registered app with the source of another.
+      const { apps } = await linked.evaluate(() => { document.getElementById("registry-load").click(); return new Promise((resolve) => { const wait = () => (window.holospace.registry ? resolve(window.holospace.registry) : setTimeout(wait, 100)); wait(); }); });
+      assert.ok(apps.length >= 2);
+      await linked.evaluate(([sha, source]) => { window.holospace.opened = null; location.hash = `#sha256:${sha}@${source}`; }, [apps[0].sha256, apps[1].url]);
+      await linked.waitForFunction(() => window.holospace.opened !== null, null, { timeout: 60_000 });
+      assert.equal((await linked.evaluate(() => window.holospace.opened)).error, "admission.rejected");
+
+      // The honest link opens it, and the page offers that same link.
+      await linked.evaluate(([sha, source]) => { window.holospace.opened = null; location.hash = `#sha256:${sha}@${source}`; }, [apps[0].sha256, apps[0].url]);
+      await linked.waitForFunction(() => window.holospace.opened !== null, null, { timeout: 60_000 });
+      const byName = await linked.evaluate(() => window.holospace.opened);
+      assert.equal(byName.verdict, "verified");
+      assert.equal(await linked.getAttribute("#app-link-a", "href"), `#sha256:${apps[0].sha256}@${apps[0].url}`);
+
+      // What is not a link is ignored.
+      await linked.evaluate(() => { window.holospace.opened = "untouched"; location.hash = "#javascript:alert(1)"; });
+      await linked.waitForTimeout(300);
+      assert.equal(await linked.evaluate(() => window.holospace.opened), "untouched");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.
