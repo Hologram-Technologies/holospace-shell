@@ -46,6 +46,19 @@ npm run test:browser   # Chromium, Firefox, WebKit, online and offline (needs Pl
 npm run precache       # write precache.json, then serve this folder with any static server
 ```
 
+## Latency budgets, measured
+
+`npm run measure` on the published page, 2026-11-21, one Windows desktop, headless, five runs each: the median, with the least and most in brackets. These are measurements on one machine, not benchmarks.
+
+| | Budget | Chromium 141 | Firefox 142 | WebKit 26 (Playwright's) |
+|---|---|---|---|---|
+| Shell, returning visit | 300 ms | 74 ms (72 to 90) | 217 ms (194 to 232) | 167 ms (152 to 182) |
+| Prism app, never held | 1000 ms | 330 ms (189 to 602) | 448 ms (285 to 1478) | 216 ms (86 to 570) |
+| Prism app, from the store | 100 ms | 25 ms (16 to 402) | 87 ms (69 to 1277) | 42 ms (36 to 414) |
+| Shell, first visit | none set | 4200 ms | 1081 ms | 812 ms |
+
+Every median is within its budget. The worst single run is not: in each engine the first app opened after a start took 0.4 to 1.5 s, the cost of the first guest compiled in a new worker. Before the worker was bundled and the service worker stopped waiting on the network, the returning visit took 237, 378 and 444 ms. Not measured: memory, any phone, Safari itself.
+
 ## Known limits
 
 - Storage compatibility with kappa-registry covers labels, the blob path layout, manifests and tags. It has not been exercised against a live registry: nothing here pushes or pulls, and a registry's database, identities and capabilities are not modelled. The live registry at registry.uor.foundation did not serve a blob by its BLAKE3 label when it had been pushed under SHA-256.
