@@ -1,14 +1,13 @@
 // Proposes the kernel pin. Fetches the kernel holo from where kernels/kernel.json says it is published
 // and, when its bytes are not the pinned ones, checks them by the same fixed rule the shell opens its
 // kernel with (they verify as a holo and pass every one of their own acceptance vectors), then writes
-// the holo, the pin and the precache list. Nothing else is decided here: whether the shell still
+// the holo and the pin. Nothing else is decided here: whether the shell still
 // agrees with the new kernel is what the tests say, and whether to take it is a person's call.
 //   node pin.mjs           write the new pin, if there is one
 //   node pin.mjs --check   only say whether the published kernel is the pinned one
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { openKernels, sha256 } from "./kernel.mjs";
-import { precache } from "./precache.mjs";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const checkOnly = process.argv.includes("--check");
@@ -46,5 +45,4 @@ if (checkOnly) process.exit(0);
 
 await writeFile(at(`./${pinned.holo}`), bytes);
 await writeFile(at("./kernels/kernel.json"), JSON.stringify({ ...pinned, sha256: address, commit }, null, 2) + "\n");
-await writeFile(at("./precache.json"), JSON.stringify(await precache(), null, 1) + "\n");
 console.log(`pinned ${address}${commit ? ` (kernel commit ${commit})` : ""}. Run the tests before taking it.`);

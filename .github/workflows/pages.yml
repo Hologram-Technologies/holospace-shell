@@ -1,6 +1,6 @@
 name: pages
 # Publishes the shell as a static site, after the same tests the test workflow runs.
-# Nothing is built: the site is the files of this repository plus precache.json.
+# The site is the files of this repository, plus the worker bundled into one file and precache.json.
 on:
   push:
     branches: [main]
@@ -27,7 +27,7 @@ jobs:
           npm run precache
           npm run machine
           mkdir _site
-          cp -r index.html shell.css shell.mjs worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs sw.js precache.json kernels vendor fixtures _site/
+          cp -r index.html shell.css shell.mjs worker.bundle.mjs worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs sw.js precache.json kernels vendor fixtures _site/
           mkdir -p _site/machine && cp -r machine/base.json machine/dist _site/machine/
       - uses: actions/upload-pages-artifact@v3
         with:

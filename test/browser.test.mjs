@@ -16,6 +16,8 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
 let down = false;
+// A later release: the same files under another version, as precache.json would say after a deploy.
+let later = false;
 const server = createServer(async (request, response) => {
   if (down) return request.socket.destroy();
   try {
@@ -31,6 +33,11 @@ const server = createServer(async (request, response) => {
       altered[altered.length >> 1] ^= 1;
       response.setHeader("content-type", types[".holo"]);
       return response.end(altered);
+    }
+    if (pathname === "/precache.json" && later) {
+      const manifest = JSON.parse(await readFile(join(root, "precache.json"), "utf8"));
+      response.setHeader("content-type", types[".json"]);
+      return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later` }));
     }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
@@ -612,6 +619,59 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(await linked.evaluate(() => window.holospace.opened), "untouched");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
+  });
+}
+
+// Releases: a returning visit is answered from the release held, and a newer one is taken in the background.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a returning visit needs no network, and a newer release is kept beside the one in use until the next visit`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await (await browser.newContext()).newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      await page.evaluate(() => navigator.serviceWorker.ready);
+      await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+      const releases = () => page.evaluate(async () => (await caches.keys()).filter((key) => key.startsWith("holospace-shell-")));
+      const first = await releases();
+      assert.equal(first.length, 1);
+
+      // The same release: nothing is announced.
+      await page.reload();
+      await ready(page);
+      await page.waitForTimeout(500);
+      assert.equal(await page.isVisible("#release"), false);
+
+      // A later release appears. This visit still runs the one it started with, and is told.
+      later = true;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => typeof window.holospace.release === "string", null, { timeout: 60_000 });
+      assert.equal(await page.isVisible("#release"), true);
+      assert.deepEqual(await releases(), [first[0], `${first[0]}-later`]);
+      // Driven from the page's own script: after a reload answered by the service worker, Firefox under
+      // this test tool does not always deliver a synthetic click.
+      await page.evaluate(() => { window.holospace.opened = null; document.getElementById("source").value = "./fixtures/Calculator.holo"; document.getElementById("open").requestSubmit(); });
+      await page.waitForFunction(() => window.holospace.opened !== null);
+      assert.equal(await page.evaluate(() => window.holospace.opened.verdict), "verified");
+
+      // The next visit is the later release, and the earlier one is gone.
+      await page.evaluate(() => document.getElementById("release-reload").click());
+      await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.release === undefined);
+      await page.waitForFunction(async (expected) => { const held = (await caches.keys()).filter((key) => key.startsWith("holospace-shell-")); return held.length === 1 && held[0] === expected; }, `${first[0]}-later`);
+      assert.equal(await page.isVisible("#release"), false);
+
+      // With no network at all, the visit still opens and still verifies an app it holds.
+      down = true;
+      try {
+        await page.reload();
+        await ready(page);
+        assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
+      } finally { down = false; later = false; }
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); later = false; down = false; }
   });
 }
 

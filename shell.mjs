@@ -7,13 +7,22 @@ import { serveIntents, viewDocument } from "./view.mjs";
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  // A newer release was kept while this page was open. This page keeps the one it started with.
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (typeof data?.holospaceRelease !== "string") return;
+    window.holospace.release = data.holospaceRelease;
+    document.getElementById("release").hidden = false;
+  });
+  document.getElementById("release-reload").addEventListener("click", () => location.reload());
+}
 const showOffline = () => { $("offline").hidden = navigator.onLine; };
 addEventListener("online", showOffline);
 addEventListener("offline", showOffline);
 showOffline();
 
-const worker = new Worker("./worker.mjs", { type: "module" });
+const worker = new Worker("./worker.bundle.mjs", { type: "module" });
 let next = 0;
 const waiting = new Map();
 worker.onmessage = ({ data }) => {

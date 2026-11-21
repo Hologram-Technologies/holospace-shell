@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.mjs", "kernel.mjs", "open.mjs", "host.mjs", "view.mjs", "machine-worker.mjs", "store.mjs", "session.mjs", "workspace.mjs", "workspace-store.mjs", "workbench.mjs"];
-const TREES = ["kernels", "vendor"];
+// What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
+// the page's own modules and the machine's worker are few and stay as they are.
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs"];
+const TREES = ["kernels"];
 
 async function walk(dir) {
   const out = [];

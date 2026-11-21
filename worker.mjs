@@ -5,7 +5,7 @@ import { openApp, fetchByName, nameOf } from "./open.mjs";
 import { viewFiles } from "./view.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
 import { bestBacking, labelOf, openStore } from "./store.mjs";
-import { asBytes, asText, sessionAt, stepOf } from "./session.mjs";
+import { asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -167,11 +167,18 @@ async function openMachine() {
 }
 
 const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.life.state, journal: host.journalOf(space).length } : null);
+// Where a start's time goes, in ms from this worker's own beginning: its modules loaded, the kernel's
+// bytes fetched, the kernel checked and open, the store open.
+const timings = { modules: Math.round(performance.now()) };
 const ready = (async () => {
   const pinned = await json("./kernels/kernel.json");
-  kernels = await openKernels({ holoBytes: await bytesOf(`./${pinned.holo}`), pin: pinned.sha256 });
+  const holoBytes = await bytesOf(`./${pinned.holo}`);
+  timings.fetched = Math.round(performance.now());
+  kernels = await openKernels({ holoBytes, pin: pinned.sha256 });
+  timings.kernels = Math.round(performance.now());
   store = openStore(await bestBacking(), kernels);
   host = createHost(kernels, { store });
+  timings.store = Math.round(performance.now());
 })();
 
 // An app the store holds under a name: a κ-label directly, or a SHA-256 name through its alias. The
@@ -275,7 +282,7 @@ self.onmessage = async ({ data }) => {
     let value;
     if (kind === "kernels") {
       const { address, fingerprint, vectors, ...rest } = kernels;
-      value = { address, fingerprint, vectors, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
+      value = { address, fingerprint, vectors, timings, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
     } else if (kind === "registry") {
       value = await registryApps();
     } else if (kind === "decide") {
@@ -290,6 +297,7 @@ self.onmessage = async ({ data }) => {
       if (app.open) {
         // A stateful app: one step of its session. The session is the journal's requests, in order, given
         // to a fresh instance; the step's answers, or the failure that ended the session, are journaled.
+        roomIn(host.journalOf(space));
         session ??= await sessionAt(app.open, host.journalOf(space), { asBytes, asText });
         const entry = await stepOf(session, data.request, { asBytes, asText });
         await host.record(space, entry);

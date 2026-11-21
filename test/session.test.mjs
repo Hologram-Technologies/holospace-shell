@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openApp } from "../open.mjs";
 import { createHost } from "../host.mjs";
-import { asBytes, asText, sessionAt, stepOf } from "../session.mjs";
+import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "../session.mjs";
 import { bytes, kernels } from "./helpers.mjs";
 
 const form = { asBytes, asText };
@@ -95,4 +95,9 @@ test("the text form: control characters and bytes that are not text are shown as
   assert.equal(asText(Uint8Array.of(0xff)), "hex:ff");
   assert.equal(asText(asBytes("1\tok\t0")), "1\tok\t0");
   assert.deepEqual([...asBytes("hex:00ff")], [0, 255]);
+});
+
+test("a journal at its bound takes no more steps, and says why", () => {
+  roomIn(new Array(STEPS_MAXIMUM - 1));
+  assert.throws(() => roomIn(new Array(STEPS_MAXIMUM)), (e) => e.code === "session.full");
 });

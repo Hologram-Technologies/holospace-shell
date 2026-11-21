@@ -68,7 +68,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "pin/$SHORT"
-          git add kernels/kernel.json kernels/holospace-kernel.holo precache.json
+          git add kernels/kernel.json kernels/holospace-kernel.holo
           git commit -m "Pin the kernel at sha256:$SHORT (kernel commit $COMMIT)"
           git push origin "pin/$SHORT"
           if [ "$NODE_TESTS" = success ] && [ "$BROWSER_TESTS" = success ]; then verdict="The shell's tests pass on it."; draft=""; else verdict="The shell's tests do NOT all pass on it. The kernel's rules probably changed; the shell and test/specs need to follow before this can be taken."; draft="--draft"; fi
