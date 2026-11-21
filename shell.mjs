@@ -76,8 +76,8 @@ async function open(source) {
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
-    : opened.error === "app.stateful" ? "Verified, but it keeps state between steps, which this shell does not run yet. It does not run."
     : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
+    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. It claims no signer. It keeps state between steps, and runs as a session.`
     : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
@@ -148,7 +148,8 @@ $("ask").addEventListener("submit", async (event) => {
   try {
     const answer = await call("dispatch", { request: $("request").value });
     window.holospace.answers.push(answer);
-    say("answer", answer);
+    // A stateful app answers a step with zero or more responses.
+    say("answer", Array.isArray(answer) ? (answer.length ? answer.join("\n") : "(no response)") : answer);
   } catch (error) {
     window.holospace.answers.push(null);
     say("answer", `refused: ${error.code ?? error.message}`);

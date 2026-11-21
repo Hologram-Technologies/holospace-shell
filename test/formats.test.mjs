@@ -48,15 +48,14 @@ test("a Hologram archive is named as one and never opened", async () => {
   assert.equal(opened.view, null);
 });
 
-test("a stateful app is not handed out, even when it is verified", async () => {
-  // No stateful holo is published anywhere to test with, so the app is a stand-in with the one property that matters.
-  const stub = { name: "stateful", vectors: [], world: { session: true, contract: "hologram:guest/session@1" }, dispatch: async () => enc.encode("ran"), view: null };
+test("a stateful app is handed out as a session and never as a single dispatch", async () => {
+  const stub = { name: "stateful", vectors: [], sessions: [], world: { session: true, contract: "hologram:guest/core-wasm@2" }, dispatch: async () => enc.encode("ran"), open: async () => ({}), view: { files: [] } };
   const facts = { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" };
   const opened = await openApp(enc.encode("HOLO"), kernels, { inspector: async () => ({ facts, app: stub, replay: { total: 1, passed: 1 }, error: null }) });
-  assert.equal(opened.verdict, "verified");
-  assert.equal(opened.stateful, true);
-  assert.equal(opened.error, "app.stateful");
-  assert.equal(opened.dispatch, null);
+  assert.deepEqual([opened.verdict, opened.stateful, opened.error, opened.dispatch, opened.view], ["verified", true, null, null, null]);
+  assert.equal(typeof opened.open, "function");
+  const blocked = await openApp(enc.encode("HOLO"), kernels, { inspector: async () => ({ facts: { ...facts, vectors: "failed" }, app: stub, replay: null, error: null }) });
+  assert.deepEqual([blocked.verdict, blocked.open, blocked.dispatch], ["blocked", null, null]);
 });
 
 test("bytes of no known kind are unknown, and blocked", async () => {

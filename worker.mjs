@@ -4,6 +4,7 @@ import { openKernels, sha256 } from "./kernel.mjs";
 import { openApp, fetchByName, nameOf } from "./open.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
 import { bestBacking, labelOf, openStore } from "./store.mjs";
+import { asBytes, asText, sessionAt, stepOf } from "./session.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -32,8 +33,6 @@ const json = async (url) => JSON.parse(dec.decode(await bytesOf(url)));
 // Requests and answers as text, by the Prism app page's own convention: text that starts with "hex:"
 // stands for those raw bytes, and bytes that are not UTF-8 are shown the same way. Anything else is UTF-8.
 const strict = new TextDecoder("utf-8", { fatal: true });
-const asText = (bytes) => { try { return strict.decode(bytes); } catch { return "hex:" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""); } };
-const asBytes = (text) => (/^hex:(?:[0-9a-f]{2})*$/.test(text) ? Uint8Array.from(text.slice(4).match(/../g) ?? [], (h) => parseInt(h, 16)) : enc.encode(text));
 // For the one thing that must be current when there is a network: a pointer. No cache is read or written.
 const fetchFresh = async (url) => {
   const response = await fetch(url, { cache: "no-store" });
@@ -58,6 +57,10 @@ let app = null;
 let host = null;
 let store = null;
 let space = null;
+// The open stateful app's session, when one is live. It is dropped whenever its holospace stops running
+// and rebuilt from the holospace's journal at the next step.
+let session = null;
+const endSession = () => { if (session) session.close(); session = null; };
 let appName = null;
 // The Linux machine is a holospace too: its identity comes from the snapshot and emulator it is made of.
 let machineSpace = null;
@@ -77,6 +80,7 @@ async function instanceOf(slot) {
 const retire = (slot) => store.deleteTag(slotRepository(slot), "current");
 const appSlot = (arch) => `app ${appName} ${arch}`;
 async function provisionApp(arch) {
+  endSession();
   space = await host.provision({ app: appName, instance: await instanceOf(appSlot(arch)) }, arch);
   if (space.life.state.phase === "provisioned") await host.lifecycle(space, "start");
 }
@@ -217,6 +221,7 @@ async function registryApps() {
 }
 
 async function open(data) {
+  endSession();
   app = null;
   space = null;
   // "name source source…" opens by name through admission; a bare URL is fetched as it is.
@@ -239,7 +244,7 @@ async function open(data) {
     }
   }
   const opened = await openApp(bytes, kernels);
-  app = opened.dispatch ? opened : null;
+  app = opened.dispatch || opened.open ? opened : null;
   let label = null;
   if (app) {
     // A verified app is kept under its κ-label. If it was asked for by a SHA-256 name, that name is
@@ -261,7 +266,7 @@ async function open(data) {
     stateful: opened.stateful,
     attestations: opened.attestations,
     error: opened.error,
-    example: app && app.vectors[0] ? asText(app.vectors[0].request) : null,
+    example: app && app.vectors[0] ? asText(app.vectors[0].request) : app && app.sessions[0]?.[0] ? asText(app.sessions[0][0].request) : null,
     view: app ? viewText(app.view) : null,
     holospace: spaceState(),
     label,
@@ -289,11 +294,22 @@ self.onmessage = async ({ data }) => {
       if (!app) refuse("shell.not-verified", "no verified app is open");
       // An app answers only while its holospace is running; each answer goes into the holospace's journal.
       if (space.life.state.phase !== "running") refuse("holospace.not-running", `the holospace is ${space.life.state.phase}`);
-      value = asText(await app.dispatch(asBytes(data.request)));
-      await host.record(space, { request: data.request, answer: value });
+      if (app.open) {
+        // A stateful app: one step of its session. The session is the journal's requests, in order, given
+        // to a fresh instance; the step's answers, or the failure that ended the session, are journaled.
+        session ??= await sessionAt(app.open, host.journalOf(space), { asBytes, asText });
+        const entry = await stepOf(session, data.request, { asBytes, asText });
+        await host.record(space, entry);
+        if (entry.error !== undefined) refuse(entry.error, "the step failed, which ended the session");
+        value = entry.answers;
+      } else {
+        value = asText(await app.dispatch(asBytes(data.request)));
+        await host.record(space, { request: data.request, answer: value });
+      }
     } else if (kind === "lifecycle") {
       if (!space) refuse("shell.not-verified", "no holospace is open");
       const answer = await host.lifecycle(space, data.action);
+      if (answer === "paused" || answer === "ended") endSession();
       // An ended holospace stays ended; the next one for this app and architecture is a new instance.
       if (answer === "ended") await retire(appSlot(space.arch));
       value = { answer, holospace: spaceState() };

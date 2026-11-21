@@ -78,14 +78,14 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
   const { facts, app, replay, attestations = 0, error } = await inspector(bytes);
   const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
-  // A stateful app keeps state across steps and needs a session, which this shell does not run yet:
-  // it may be verified, and is still not handed out.
+  // A stateful app keeps state across steps. It is handed out as `open`, which begins a session, and
+  // never as `dispatch`: a lone request has no meaning for it.
   const stateful = app?.world?.session === true;
-  const run = verdict === "verified" && app !== null && !stateful;
+  const run = verdict === "verified" && app !== null;
   return Object.freeze({
     facts, verdict, replay, kind, stateful,
-    // Why nothing runs, when the verdict alone does not say: a Hologram archive, or a stateful app.
-    error: kind === "hologram" ? "format.hologram" : verdict === "verified" && stateful ? "app.stateful" : error ?? (verdict !== "verified" && facts.signature === "unjudged" && facts.vectors === "passed" ? "signature.unjudged" : null),
+    // Why nothing runs, when the verdict alone does not say: a Hologram archive, or an unjudged signature.
+    error: kind === "hologram" ? "format.hologram" : error ?? (verdict !== "verified" && facts.signature === "unjudged" && facts.vectors === "passed" ? "signature.unjudged" : null),
     // Signed statements the holo carries about who built it. They are counted; none can be judged yet.
     attestations,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
@@ -94,9 +94,13 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     world: app?.world?.contract ?? null,
     name: run ? app.name : null,
     vectors: run ? app.vectors : [],
-    // The app's own View, a small site carried in the holo; handed out only with the app.
-    view: run ? app.view ?? null : null,
-    dispatch: run ? (request) => app.dispatch(request) : null,
+    // A stateful app's acceptance: ordered sessions of steps, each a request and its responses.
+    sessions: run && stateful ? app.sessions : [],
+    // The app's own View, a small site carried in the holo; handed out only with the app. A View asks
+    // one request and reads one answer, which is not how a session is used, so a stateful app has none here.
+    view: run && !stateful ? app.view ?? null : null,
+    dispatch: run && !stateful ? (request) => app.dispatch(request) : null,
+    open: run && stateful ? () => app.open() : null,
   });
 }
 

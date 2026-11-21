@@ -424,6 +424,65 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// A stateful app: a session in a holospace, brought back from the journal after a suspend and after a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a stateful app runs as a session that survives a suspend and a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const step = async (request) => {
+        const before = await page.evaluate(() => window.holospace.answers.length);
+        await page.fill("#request", request);
+        await page.click("#ask button");
+        await page.waitForFunction((n) => window.holospace.answers.length > n, before);
+        return page.evaluate(() => window.holospace.answers.at(-1));
+      };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("life-answer").textContent = ""; });
+        await page.click(`#life button[data-action="${action}"]`);
+        await page.waitForFunction(() => document.getElementById("life-answer").textContent !== "");
+        return (await page.textContent("#life-answer")).split(": ")[1];
+      };
+
+      const opened = await open(page, "./fixtures/SessionProbe.holo");
+      assert.deepEqual([opened.verdict, opened.stateful, opened.error, opened.view], ["verified", true, null, null]);
+      assert.match(await page.textContent("#verdict-line"), /6 of 6 session steps pass.*runs as a session/);
+      assert.equal(await page.isVisible("#mount"), false);
+      assert.deepEqual(await step("ab"), ["hex:00000001", "ab"]);
+      assert.deepEqual(await step("c"), ["hex:00000002", "abc"]);
+
+      // Suspended, it takes no step; resumed, it is where it was.
+      assert.equal(await life("suspend"), "paused");
+      assert.equal(await step("zz"), null);
+      assert.equal(await life("resume"), "resumed");
+      assert.deepEqual(await step("d"), ["hex:00000003", "abcd"]);
+
+      // Suspend, reload the page, open the same app: the same holospace, and the session continues.
+      assert.equal(await life("suspend"), "paused");
+      await page.reload();
+      await ready(page);
+      const again = await open(page, "./fixtures/SessionProbe.holo");
+      assert.equal(again.holospace.phase, "suspended");
+      assert.equal(await life("resume"), "resumed");
+      assert.deepEqual(await step("e"), ["hex:00000004", "abcde"]);
+
+      // A step over the app's bound fails and ends the session; a new holospace begins a new one.
+      assert.equal(await step("x".repeat(65)), null);
+      assert.equal(await step("f"), null);
+      assert.match(await page.textContent("#answer"), /session\.closed/);
+      assert.equal(await life("terminate"), "ended");
+      const fresh = await open(page, "./fixtures/SessionProbe.holo");
+      assert.equal(fresh.holospace.phase, "running");
+      assert.deepEqual(await step("new"), ["hex:00000001", "new"]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // The compatibility corpus in each engine: every registered app, fetched by
 // its SHA-256 name through admission, must open verified with the registry's
 // fingerprint and vector count, and an altered copy of it must not.

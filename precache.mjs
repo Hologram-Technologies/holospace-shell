@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.mjs", "kernel.mjs", "open.mjs", "host.mjs", "view.mjs", "machine-worker.mjs", "store.mjs"];
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.mjs", "kernel.mjs", "open.mjs", "host.mjs", "view.mjs", "machine-worker.mjs", "store.mjs", "session.mjs"];
 const TREES = ["kernels", "vendor"];
 
 async function walk(dir) {
