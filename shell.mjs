@@ -34,6 +34,7 @@ const FACTS = {
   members: ["match", "Every member matches its identity", "A member does not match its identity"],
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
+  signature: ["absent", "It carries no signed statements, so it claims no signer", "It carries signed statements that no reader can check yet"],
 };
 let stopServing = null;
 // The holospace the open app runs in: its identity, its phase and how much it has journaled.
@@ -74,10 +75,10 @@ async function open(source) {
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
-  const signed = opened.attestations > 0 ? ` It carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, which this shell does not check.` : "";
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
     : opened.error === "app.stateful" ? "Verified, but it keeps state between steps, which this shell does not run yet. It does not run."
-    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It may run.${signed}`
+    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
   window.holospace.runs = runs;

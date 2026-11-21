@@ -15,7 +15,7 @@ What the kernel proves is about its rules. That this code does what an answer sa
 ## What is here
 
 - `kernel.mjs` opens the pinned kernel holo and exposes one `decide` per kernel: launch verdict, admission, isolation, capability gate, lifecycle.
-- `open.mjs` reads four facts from an app's bytes, asks the launch verdict, and hands out the app only on "verified". Fetching by name asks admission what to do with each response.
+- `open.mjs` reads five facts from an app's bytes (seal, members, provenance, acceptance vectors, signature), asks the launch verdict, and hands out the app only on "verified". No reader can judge a holo's signed statements yet, so the signature fact is only ever "absent" or "unjudged", and an app that carries statements is blocked. None of the 16 registered apps carries any. Fetching by name asks admission what to do with each response.
 - `host.mjs` is the decision path for holospaces: identity, lifecycle, storage and connections. The page runs every verified app in a holospace: its identity comes from the app and an architecture, the lifecycle kernel decides each start, suspend, resume and terminate, and each answer goes into a journal kept under that identity. What is durable is the last suspend: a holospace that was running when the page went away comes back at its last suspend, or fresh if it never had one.
 - `view.mjs` mounts a verified app's own View in a sandboxed frame with no network and no access to the shell, and answers its one request, `/_hologram/intent`, from the verified app.
 - `shell.mjs`, `worker.mjs`, `sw.js` are the page, its worker, and the service worker that makes one visit enough to work offline.

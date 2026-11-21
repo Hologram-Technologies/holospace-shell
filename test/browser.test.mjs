@@ -255,14 +255,20 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.goto(url);
       await ready(page);
 
-      for (const fixture of ["./fixtures/Calculator.v5.holo", "./fixtures/PaymentApproval.v5.holo", "./fixtures/Calculator.v5.signed.holo"]) {
+      for (const fixture of ["./fixtures/Calculator.v5.holo", "./fixtures/PaymentApproval.v5.holo"]) {
         const opened = await open(page, fixture);
         assert.deepEqual([opened.verdict, opened.format, opened.kind, opened.error], ["verified", 5, "prism-v5", null], fixture);
         assert.equal(opened.replay.passed, opened.replay.total, fixture);
         await page.waitForFunction(() => window.holospace.mounted === true);
         assert.equal(await page.isVisible("#ask"), true);
       }
-      assert.match(await page.textContent("#verdict-line"), /signed statement.*does not check/);
+      assert.match(await page.textContent("#verdict-line"), /claims no signer/);
+
+      // A holo that carries signed statements is blocked: nothing can judge them yet.
+      const signed = await open(page, "./fixtures/Calculator.v5.signed.holo");
+      assert.deepEqual([signed.verdict, signed.facts.signature, signed.error], ["blocked", "unjudged", "signature.unjudged"]);
+      assert.match(await page.textContent("#verdict-line"), /signed statement.*no reader can check/);
+      assert.equal(await page.isVisible("#ask"), false);
 
       const game = await open(page, "./fixtures/game.holo");
       assert.deepEqual([game.verdict, game.kind, game.error], ["blocked", "hologram", "format.hologram"]);

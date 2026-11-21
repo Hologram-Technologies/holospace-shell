@@ -1,4 +1,4 @@
-// Opening an app. The body gathers four facts about a holo's bytes; the
+// Opening an app. The body gathers five facts about a holo's bytes; the
 // launch verdict kernel decides from them; the app is handed out only when
 // the kernel answers "verified" (guarantees 14 to 16). Fetching by hash asks
 // the admission kernel what to do with each response (guarantees 10 to 13).
@@ -25,8 +25,14 @@ export function kindOf(bytes) {
 }
 
 /**
- * The four facts, read from the bytes. A holo whose bytes fail any integrity
+ * The five facts, read from the bytes. A holo whose bytes fail any integrity
  * check is never run, so its vectors are "skipped", not replayed.
+ *
+ * The signature fact is about the signed statements a holo may carry about its
+ * build. No reader can judge them yet: the format gives a signed holo no layout
+ * to check them against, and no trusted root is shipped. So this body reports
+ * only "absent" (none carried) or "unjudged" (some carried, or not readable),
+ * never "valid", and the kernel blocks an app whose signature is unjudged.
  */
 export async function inspect(bytes) {
   let app = null;
@@ -34,7 +40,7 @@ export async function inspect(bytes) {
     app = await loadArchive(bytes, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
   } catch (error) {
     // Bytes that do not even parse as a holo: nothing about them holds.
-    return { facts: { seal: "broken", members: "differ", provenance: "inconsistent", vectors: "skipped" }, app: null, replay: null, error: error?.code ?? error?.message ?? String(error) };
+    return { facts: { seal: "broken", members: "differ", provenance: "inconsistent", vectors: "skipped", signature: "unjudged" }, app: null, replay: null, attestations: 0, error: error?.code ?? error?.message ?? String(error) };
   }
   const checked = app.archive.verification;
   const sealed = (checked.seal ?? checked.footer) === true;
@@ -43,7 +49,13 @@ export async function inspect(bytes) {
     members: checked.labels === true ? "match" : "differ",
     provenance: app.identities.consistent === true ? "consistent" : "inconsistent",
     vectors: "skipped",
+    signature: "unjudged",
   };
+  let attestations = 0;
+  try {
+    attestations = app.attestations ? app.attestations().length : 0;
+    if (attestations === 0) facts.signature = "absent";
+  } catch { /* statements that cannot even be read stay unjudged */ }
   let replay = null;
   if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
     try {
@@ -55,7 +67,7 @@ export async function inspect(bytes) {
       facts.vectors = "failed";
     }
   }
-  return { facts, app, replay, error: null };
+  return { facts, app, replay, attestations, error: null };
 }
 
 /**
@@ -63,20 +75,18 @@ export async function inspect(bytes) {
  * when the verdict is "verified", a handle that answers requests.
  */
 export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
-  const { facts, app, replay, error } = await inspector(bytes);
+  const { facts, app, replay, attestations = 0, error } = await inspector(bytes);
   const kind = kindOf(bytes);
-  const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors}`);
+  const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
   // A stateful app keeps state across steps and needs a session, which this shell does not run yet:
   // it may be verified, and is still not handed out.
   const stateful = app?.world?.session === true;
   const run = verdict === "verified" && app !== null && !stateful;
-  let attestations = 0;
-  try { attestations = app?.attestations ? app.attestations().length : 0; } catch { attestations = 0; }
   return Object.freeze({
     facts, verdict, replay, kind, stateful,
     // Why nothing runs, when the verdict alone does not say: a Hologram archive, or a stateful app.
-    error: kind === "hologram" ? "format.hologram" : verdict === "verified" && stateful ? "app.stateful" : error,
-    // Signed statements the holo carries about who built it. They are counted, not checked.
+    error: kind === "hologram" ? "format.hologram" : verdict === "verified" && stateful ? "app.stateful" : error ?? (verdict !== "verified" && facts.signature === "unjudged" && facts.vectors === "passed" ? "signature.unjudged" : null),
+    // Signed statements the holo carries about who built it. They are counted; none can be judged yet.
     attestations,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
     fingerprint: app?.identities?.archiveFingerprint ?? null,

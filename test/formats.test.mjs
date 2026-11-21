@@ -51,7 +51,7 @@ test("a Hologram archive is named as one and never opened", async () => {
 test("a stateful app is not handed out, even when it is verified", async () => {
   // No stateful holo is published anywhere to test with, so the app is a stand-in with the one property that matters.
   const stub = { name: "stateful", vectors: [], world: { session: true, contract: "hologram:guest/session@1" }, dispatch: async () => enc.encode("ran"), view: null };
-  const facts = { seal: "intact", members: "match", provenance: "consistent", vectors: "passed" };
+  const facts = { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" };
   const opened = await openApp(enc.encode("HOLO"), kernels, { inspector: async () => ({ facts, app: stub, replay: { total: 1, passed: 1 }, error: null }) });
   assert.equal(opened.verdict, "verified");
   assert.equal(opened.stateful, true);
@@ -66,9 +66,19 @@ test("bytes of no known kind are unknown, and blocked", async () => {
   }
 });
 
-test("signed statements a holo carries are counted and not relied on", async () => {
+test("a holo that carries signed statements is blocked, because no reader can judge them; the same app unsigned runs", async () => {
   const signed = await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels);
-  assert.equal(signed.verdict, "verified");
   assert.ok(signed.attestations > 0);
-  assert.equal((await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels)).attestations, 0);
+  // Everything else about it holds: only the signature keeps it from running.
+  assert.deepEqual(signed.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "unjudged" });
+  assert.deepEqual([signed.verdict, signed.error, signed.dispatch, signed.view], ["blocked", "signature.unjudged", null, null]);
+  const plain = await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels);
+  assert.deepEqual([plain.attestations, plain.facts.signature, plain.verdict], [0, "absent", "verified"]);
+});
+
+test("the body never reports a signature as valid", async () => {
+  for (const fixture of ["../fixtures/Calculator.holo", "../fixtures/capability-gate.holo", "../fixtures/Calculator.v5.holo", "../fixtures/PaymentApproval.v5.holo", "../fixtures/Calculator.v5.signed.holo"]) {
+    assert.match((await openApp(await bytes(fixture), kernels)).facts.signature, /^(absent|unjudged)$/, fixture);
+  }
+  assert.equal((await openApp(enc.encode("not a holo"), kernels)).facts.signature, "unjudged");
 });

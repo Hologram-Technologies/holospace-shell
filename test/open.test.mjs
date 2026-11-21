@@ -17,7 +17,7 @@ test("for every combination of facts, the shell hands out an app exactly when th
     const opened = await openApp(new Uint8Array(), kernels, { inspector: async () => ({ facts, app: stub, replay: null, error: null }) });
     assert.equal(opened.verdict, expect(facts), JSON.stringify(facts));
     assert.equal(opened.dispatch !== null, opened.verdict === "verified", JSON.stringify(facts));
-    assert.equal(opened.verdict === "verified", Object.values(facts).join(" ") === "intact match consistent passed");
+    assert.equal(opened.verdict === "verified", /^intact match consistent passed (absent|valid)$/.test(Object.values(facts).join(" ")));
   }
 });
 
@@ -26,7 +26,7 @@ for (const fixture of FIXTURES) {
     const good = await bytes(fixture);
     const opened = await openApp(good, kernels);
     assert.equal(opened.verdict, "verified");
-    assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed" });
+    assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" });
     assert.ok(opened.replay.total > 0 && opened.replay.passed === opened.replay.total);
     for (const vector of opened.vectors.slice(0, 5)) {
       assert.equal(dec.decode(await opened.dispatch(vector.request)), dec.decode(vector.response));
