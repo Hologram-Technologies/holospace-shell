@@ -1,6 +1,7 @@
 name: pin
 # Proposes the kernel pin. When the published Holospace kernel is not the pinned one, this checks the
-# new bytes, runs the shell's tests against them, and opens a pull request that says what passed.
+# new bytes, runs the shell's tests against them, pushes a branch with the new pin, and opens an issue
+# (or a pull request, where the repository lets workflows open one) that says what passed.
 # It never merges: a new kernel can carry new rules, and taking it is a person's decision.
 on:
   schedule:
@@ -9,6 +10,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 concurrency:
   group: pin
   cancel-in-progress: false
@@ -86,10 +88,10 @@ jobs:
             echo
             echo "This pull request was opened by the pin workflow and is never merged by it. A pull request opened by a workflow does not start the test workflow by itself; the results above are from the run linked here."
           } > /tmp/body.md
-          # Opening the pull request needs the repository setting "Allow GitHub Actions to create and approve
-          # pull requests". Without it the branch is still pushed, and this run fails with the link to open one.
-          if ! gh pr create $draft --base main --head "pin/$SHORT" --title "Pin the kernel at sha256:$SHORT" --body-file /tmp/body.md; then
+          # This repository does not let workflows open pull requests, by its owner's choice. The branch is
+          # pushed and an issue says so, with the link that opens the pull request by hand.
+          if ! gh pr create $draft --base main --head "pin/$SHORT" --title "Pin the kernel at sha256:$SHORT" --body-file /tmp/body.md 2>/dev/null; then
+            { echo; echo "The branch pin/$SHORT is pushed. Open the pull request: ${{ github.server_url }}/${{ github.repository }}/compare/main...pin/$SHORT"; } >> /tmp/body.md
             cat /tmp/body.md >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::The branch pin/$SHORT is pushed, but this workflow may not open pull requests. Open it at ${{ github.server_url }}/${{ github.repository }}/compare/main...pin/$SHORT"
-            exit 1
+            gh issue create --title "A new kernel is published: sha256:$SHORT" --body-file /tmp/body.md
           fi
