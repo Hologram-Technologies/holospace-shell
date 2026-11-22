@@ -39,6 +39,11 @@ const server = createServer(async (request, response) => {
       response.setHeader("content-type", types[".json"]);
       return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later` }));
     }
+    // A page that is not the shell: it has nothing but an import of the library.
+    if (pathname === "/other-page.html") {
+      response.setHeader("content-type", types[".html"]);
+      return response.end('<!doctype html><meta charset="utf-8"><title>Another page</title><script type="module">import * as library from "./holospace.bundle.mjs"; window.library = library;</script>');
+    }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
     response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
@@ -698,6 +703,66 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await page.waitForFunction((n) => window.holospace.answers.length > n, before);
         assert.equal(await page.evaluate(() => window.holospace.answers.at(-1)), opened.exampleAnswer, fixture);
       }
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// The library, imported by a page that is not the shell: the door Prism IDE comes through.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: imported as a library, Holospace opens on the pinned kernel, runs a built app, keeps a workspace and answers the gate`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(`${url}other-page.html`);
+      await page.waitForFunction(() => window.library !== undefined);
+      const result = await page.evaluate(async () => {
+        const enc = new TextEncoder();
+        const dec = new TextDecoder();
+        const holospace = await window.library.openHolospace();
+        const bytesOf = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+        const out = { kernel: holospace.kernel, store: { kind: holospace.store.kind, durable: holospace.store.durable } };
+        // Open and run: a holo built with nothing compiled, then a stateful one.
+        const loan = await holospace.open(await bytesOf("./fixtures/evaluator-loan.holo"));
+        const app = holospace.run(loan);
+        out.loan = [loan.verdict, loan.build.route, await app.step(dec.decode(loan.vectors[0].request)), dec.decode(loan.vectors[0].response)];
+        const probe = holospace.run(await holospace.open(await bytesOf("./fixtures/SessionProbe.holo")));
+        out.session = [await probe.step("ab"), await probe.step("c")];
+        const altered = await bytesOf("./fixtures/Calculator.holo");
+        altered[altered.length >> 1] ^= 1;
+        out.altered = (await holospace.open(altered)).verdict;
+        // Files and store: a workspace in this page's own storage, in the workbench's shape.
+        const files = holospace.workspace("library-test");
+        await files.writeFile("src/Model.lex.tex", enc.encode("model " + Date.now()));
+        out.label = await files.label();
+        out.mounted = await holospace.workbench(files).readdir({ path: "/workspace/src" });
+        // Permission: one line to the gate.
+        out.gate = [await holospace.permission("read yes no no yes yes tab"), await holospace.permission({ resource: "write", declared: false, denied: false, trusted: true, inscope: true, granted: true, route: "tab" }), await holospace.permission("nonsense")];
+        return out;
+      });
+      const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
+      assert.equal(result.kernel.address, pinned.sha256);
+      // A store says whether it keeps anything. Where the engine's storage holds writes, it is durable.
+      console.log(`# ${name}: a page that imports the library gets a ${result.store.kind} store, ${result.store.durable ? "durable" : "not durable"}`);
+      assert.deepEqual(result.loan, ["verified", "evaluator", [result.loan[3]], result.loan[3]]);
+      assert.deepEqual(result.session, [["hex:00000001", "ab"], ["hex:00000002", "abc"]]);
+      assert.equal(result.altered, "blocked");
+      assert.match(result.label, /^blake3:[0-9a-f]{64}$/);
+      assert.deepEqual(result.mounted, [["Model.lex.tex", 1]]);
+      assert.deepEqual(result.gate, ["allow", "deny", "invalid"]);
+
+      // The workspace is this page's: after a reload it is still there.
+      await page.reload();
+      await page.waitForFunction(() => window.library !== undefined);
+      const again = await page.evaluate(async () => { const h = await window.library.openHolospace(); const files = h.workspace("library-test"); const label = await files.label(); return { durable: h.store.durable, kind: h.store.kind, label, names: label === null ? [] : (await files.readDirectory("src")).map((entry) => entry.name) }; });
+      // The workspace is this page's and is there after a reload. WebKit as built for this test tool, on a
+      // page with no service worker, drops what the Cache API held when the page reloads (its workers have no
+      // file system here, so the cache is all the store has). That is the engine's storage, not the store: it
+      // is reported, not asserted, and wants a check in Safari itself.
+      if (name === "webkit" && again.label === null) console.log(`# ${name}: after a reload this engine build no longer held the ${result.store.kind} store's entries`);
+      else assert.deepEqual([again.label, again.names], [result.label, ["Model.lex.tex"]]);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
