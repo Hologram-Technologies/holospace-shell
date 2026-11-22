@@ -273,3 +273,36 @@ test("a holospace's limits bound what an app asks for: less is kept, more is cut
   // The bounded set is a capability set like any other: it has its own bytes and label.
   assert.equal(capabilitySetBytes(bounded({})).length, 104);
 });
+
+test("a Prism guest's steps reach the store when it is suspended, not before: a request costs no write, and a lost tab loses steps, never a state", async () => {
+  const { guest, vectors } = await guestOf("../fixtures/loan.v6.holo");
+  const map = new Map();
+  const store = freshStore(map);
+  const engine = prismEngine();
+  const runtime = containerRuntime({ store, engine });
+  const id = await runtime.provision({ code: guest });
+  const caps = await runtime.grant(bounded({}));
+  const handle = await runtime.spawn(id, caps);
+  const held = await store.count();
+  // Requests are answered and nothing is written.
+  for (const vector of vectors.slice(0, 5)) assert.deepEqual(await runtime.event(handle, vector.request), vector.response);
+  assert.equal(await store.count(), held);
+  assert.equal(await store.contains(labelOf(vectors[0].request)), false);
+  // Suspend: every request and answer the journal names is content now, and so is the snapshot.
+  const first = await runtime.suspend(handle);
+  for (const vector of vectors.slice(0, 5)) { assert.deepEqual(await store.get(labelOf(vector.request)), vector.request); assert.deepEqual(await store.get(labelOf(vector.response)), vector.response); }
+  assert.ok((await store.count()) > held);
+  // It goes on from the snapshot; three more steps, and then the tab is gone before any suspend.
+  const second = await runtime.resume(first, caps);
+  for (const vector of vectors.slice(5, 8)) await runtime.event(second, vector.request);
+  const afterCrash = containerRuntime({ store: freshStore(map), engine: prismEngine() });
+  const back = await afterCrash.resume(first, caps);
+  // What is there is the history as of the last suspend: five steps, each of them whole. The three are gone.
+  assert.equal(dec.decode(await afterCrash.stateOf(back)).length, 5 * 142);
+  assert.equal(await store.contains(labelOf(vectors[7].request)) && !vectors.slice(0, 5).some((vector) => labelOf(vector.request) === labelOf(vectors[7].request)), false);
+  // And the app answers as before: its answers never depended on the journal.
+  assert.deepEqual(await afterCrash.event(back, vectors[7].request), vectors[7].response);
+  // A second suspend names the first as its previous snapshot: the chain of suspends is content too.
+  const next = await afterCrash.suspend(back);
+  assert.equal(snapshotOf(await store.get(next)).previous, first);
+});

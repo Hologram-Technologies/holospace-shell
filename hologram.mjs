@@ -212,12 +212,14 @@ export function containerRuntime({ store, engine }) {
       delegatedFrom.set(caps, holder.caps);
       return start(id, caps);
     },
-    /** Deliver one event. Its bytes go into the store first: the engine is handed their κ's content. */
+    /**
+     * Deliver one event. Nothing is written to the store for it: what an engine must keep of an event
+     * it keeps itself, and it reaches the store when the container is suspended.
+     */
     async event(handle, bytes) {
       const held = live(handle);
       if (held.phase !== "running") refuse("runtime.phase", `the container is ${held.phase}`);
       allowed(held.caps);
-      await put(bytes);
       return engine.event(held.instance, bytes);
     },
     /** Suspend: the state goes into the store as a snapshot, and the snapshot's κ is the answer. */
@@ -289,6 +291,11 @@ const PAIR = KAPPA * 2;
  * state is therefore its journal: the κ of each request and of the answer it was given, in order.
  * A snapshot carries that journal, and a container resumed from it has the same history.
  *
+ * The journal is kept in memory while the container runs and is written to the store when it is
+ * suspended, by the owner's choice: a request then costs what the guest costs and no write. What a
+ * tab loses if it dies before a suspend is the steps since the last one, never a state, because an
+ * app that answers each request alone carries its state in the request.
+ *
  * Enforced from the capability set: the memory limit, by the module's own stated maximum (capMemory).
  * Not enforced here: the time limit. One request cannot be stopped from the thread it runs on; that
  * needs the guest in a worker of its own, which this engine does not do yet. It reports the time.
@@ -300,10 +307,10 @@ export function prismEngine({ now = () => performance.now() } = {}) {
       const module = await WebAssembly.compile(limit === null ? code : capMemory(code, limit));
       const exported = WebAssembly.Module.exports(module).map((entry) => entry.name);
       if (WebAssembly.Module.imports(module).length > 0 || !["memory", "holo_alloc", "holo_run"].every((name) => exported.includes(name))) refuse("engine.contract", "the guest is not a Prism guest: it exports memory, holo_alloc and holo_run and imports nothing");
-      return { module, store, journal: [], cpuLimitMs: Number(grant.cpuTimePerEventMs), last: null };
+      return { module, store, journal: [], unwritten: new Map(), cpuLimitMs: Number(grant.cpuTimePerEventMs), last: null };
     },
     async init(instance, state) { if (state.length !== 0) refuse("engine.state", "a Prism guest starts with no state"); },
-    /** One request in, its answer out. Both go into the store, and the step into the journal. */
+    /** One request in, its answer out. The step goes into the journal, by the labels of both; their bytes wait for a suspend. */
     async event(instance, request) {
       const started = now();
       let answer;
@@ -321,14 +328,23 @@ export function prismEngine({ now = () => performance.now() } = {}) {
       }
       const ms = now() - started;
       instance.last = { ms, overTime: instance.cpuLimitMs > 0 && ms > instance.cpuLimitMs };
-      instance.journal.push([await instance.store.put("blake3", request), await instance.store.put("blake3", answer)]);
+      const step = [labelOf(request), labelOf(answer)];
+      instance.unwritten.set(step[0], request.slice());
+      instance.unwritten.set(step[1], answer.slice());
+      instance.journal.push(step);
       return answer;
     },
-    async state(instance) { return enc.encode(instance.journal.map(([request, answer]) => request + answer).join("")); },
+    /** The journal, with every request and answer it names written to the store first: a snapshot never names content the store lacks. */
+    async state(instance) {
+      for (const [kappa, bytes] of instance.unwritten) if ((await instance.store.put("blake3", bytes)) !== kappa) refuse("engine.state", "the store named a step otherwise than the journal does");
+      instance.unwritten.clear();
+      return enc.encode(instance.journal.map(([request, answer]) => request + answer).join(""));
+    },
     async restore(instance, bytes) {
       if (bytes.length % PAIR !== 0) refuse("engine.state", "a Prism guest's state is a journal of request and answer labels");
       const text = dec.decode(bytes);
       instance.journal = [];
+      instance.unwritten.clear();
       for (let at = 0; at < text.length; at += PAIR) {
         const [request, answer] = [text.slice(at, at + KAPPA), text.slice(at + KAPPA, at + PAIR)];
         if (!LABEL.test(request) || !LABEL.test(answer)) refuse("engine.state", "a journal entry is not two κ-labels");

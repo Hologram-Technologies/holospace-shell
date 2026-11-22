@@ -890,7 +890,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const started = performance.now();
         for (const vector of opened.vectors) if (same(await runtime.event(handle, vector.request), vector.response)) answered += 1;
         const each = (performance.now() - started) / opened.vectors.length;
+        const before = performance.now();
         const snapshot = await runtime.suspend(handle);
+        const suspendMs = performance.now() - before;
         const resumed = await runtime.resume(snapshot, caps);
         const journal = (await runtime.stateOf(resumed)).length;
         // A guest that asks for 100 pages more: given under 64 MiB, refused under 2 MiB.
@@ -899,11 +901,11 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const greedyId = await runtime.provision({ code: greedy });
         const given = (await runtime.event(await runtime.spawn(greedyId, caps), enc.encode("x"))).length;
         const refused = (await runtime.event(await runtime.spawn(greedyId, await runtime.grant(bounded({ memoryMaxBytes: 2 * 1024 * 1024 }))), enc.encode("x"))).length;
-        return { verdict: opened.verdict, vectors: opened.vectors.length, answered, each, snapshot, journal, given, refused, kind: h.store.kind };
+        return { verdict: opened.verdict, vectors: opened.vectors.length, answered, each, suspendMs, snapshot, journal, given, refused, kind: h.store.kind };
       });
       assert.deepEqual([run.verdict, run.vectors, run.answered, run.journal, run.given, run.refused], ["verified", 27, 27, 27 * 142, 2, 1]);
       assert.match(run.snapshot, /^blake3:[0-9a-f]{64}$/);
-      console.log(`# ${name}: a Prism guest as a container over the ${run.kind} store: ${run.each.toFixed(2)} ms a request, store writes included`);
+      console.log(`# ${name}: a Prism guest as a container over the ${run.kind} store: ${run.each.toFixed(3)} ms a request with no write; suspending ${run.vectors} steps to the store took ${run.suspendMs.toFixed(0)} ms`);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
