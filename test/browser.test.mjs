@@ -863,6 +863,52 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// A Prism guest as a Hologram container, on this browser's own WebAssembly and storage.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a Prism guest runs as a container here: its vectors answer, it suspends to a label and resumes, and its memory is bounded by the engine`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(`${url}other-page.html`);
+      await page.waitForFunction(() => window.library !== undefined);
+      const run = await page.evaluate(async () => {
+        const h = await window.library.openHolospace();
+        const { containerRuntime, prismEngine, bounded } = await import("./hologram.mjs");
+        const { readObjects } = await import("./vendor/prism-code/src/uorc.mjs");
+        const holo = new Uint8Array(await (await fetch("./fixtures/loan.v6.holo")).arrayBuffer());
+        const opened = await h.open(holo);
+        const read = readObjects(holo);
+        const guest = (read.objects ?? read).map((object) => object.bytes ?? object.content ?? object).find((data) => data[0] === 0 && data[1] === 0x61);
+        const runtime = containerRuntime({ store: h.kappa, engine: prismEngine() });
+        const id = await runtime.provision({ code: guest });
+        const caps = await runtime.grant(bounded({}));
+        const handle = await runtime.spawn(id, caps);
+        const same = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+        let answered = 0;
+        const started = performance.now();
+        for (const vector of opened.vectors) if (same(await runtime.event(handle, vector.request), vector.response)) answered += 1;
+        const each = (performance.now() - started) / opened.vectors.length;
+        const snapshot = await runtime.suspend(handle);
+        const resumed = await runtime.resume(snapshot, caps);
+        const journal = (await runtime.stateOf(resumed)).length;
+        // A guest that asks for 100 pages more: given under 64 MiB, refused under 2 MiB.
+        const enc = new TextEncoder();
+        const greedy = Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 12, 2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e, 3, 3, 2, 0, 1, 5, 3, 1, 0, 1, 7, 34, 3, 6, ...enc.encode("memory"), 2, 0, 10, ...enc.encode("holo_alloc"), 0, 0, 8, ...enc.encode("holo_run"), 0, 1, 10, 25, 2, 4, 0, 0x41, 0, 0x0b, 18, 0, 0x41, 0xe4, 0, 0x40, 0, 0x41, 0x7f, 0x46, 4, 0x7e, 0x42, 1, 5, 0x42, 2, 0x0b, 0x0b]);
+        const greedyId = await runtime.provision({ code: greedy });
+        const given = (await runtime.event(await runtime.spawn(greedyId, caps), enc.encode("x"))).length;
+        const refused = (await runtime.event(await runtime.spawn(greedyId, await runtime.grant(bounded({ memoryMaxBytes: 2 * 1024 * 1024 }))), enc.encode("x"))).length;
+        return { verdict: opened.verdict, vectors: opened.vectors.length, answered, each, snapshot, journal, given, refused, kind: h.store.kind };
+      });
+      assert.deepEqual([run.verdict, run.vectors, run.answered, run.journal, run.given, run.refused], ["verified", 27, 27, 27 * 142, 2, 1]);
+      assert.match(run.snapshot, /^blake3:[0-9a-f]{64}$/);
+      console.log(`# ${name}: a Prism guest as a container over the ${run.kind} store: ${run.each.toFixed(2)} ms a request, store writes included`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // Hologram's KappaStore battery, over this browser's own storage, through the library.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: the store passes Hologram's KappaStore battery over this browser's storage, and says what it declines`, async () => {
