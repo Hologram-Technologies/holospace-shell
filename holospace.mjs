@@ -12,7 +12,9 @@
 //                 holospace.workbench(provider)        that provider in the shape the IDE's workbench mounts
 //   Open and run  holospace.open(bytes)                the launch verdict and, only when verified, dispatch, view or a session
 //                 holospace.run(opened)                a runner: one request in, its answers out, sessions kept by a journal
+//                 holospace.app({ address })           an app's own holospace: its identity, files, storage and grants
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
+//                                                      writable in one tab at a time; persist() and persisted()
 //                 holospace.storage(space)             a holospace's own storage: read and written with no grant
 //   Permission    holospace.permission(line)           one request line to the gate kernel, one word back
 //                 holospace.extensionGate(facts)       the same for an editor extension, from the editor's own facts
@@ -38,6 +40,10 @@ export {
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const HERE = new URL("./", import.meta.url);
+// The one lock of the store, per origin: locks are the origin's own, as its storage is.
+const LOCK_NAME = "holospace-store";
+// Marks a file provider whose folder is kept in the store.
+const STORED = Symbol.for("holospace.stored");
 
 /** The gate's fields, in the order its request line takes them, each with the words it admits. */
 export const PERMISSION_FIELDS = Object.freeze({
@@ -106,9 +112,13 @@ export function extensionLine({ resource, declared, denied, trusted, granted, ta
  *   fetchBytes  how bytes are fetched (url -> Uint8Array); the default is fetch
  *   backing     where the store keeps its bytes; the default is the best the browser has
  *   grants      { granted(id, resource, target), denied(id, resource, target) } for the gate; default: nothing granted
+ *   locks       a LockManager (navigator.locks by default): the store is writable in one tab at a time
+ *   reprove     (holoBytes) => { passed, theorems, reason }: re-checks the proof record a holo carries, with
+ *               Lean's kernel, as prism-code's verify does; without it nothing is said about proofs
+ *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -117,12 +127,69 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
   });
   const pinned = JSON.parse(new TextDecoder().decode(await get(at("./kernels/kernel.json"))));
   const kernels = await openKernels({ holoBytes: await get(at(`./${pinned.holo}`)), pin: pinned.sha256 });
-  const store = openStore(backing ?? (await bestBacking()), kernels);
-  const host = createHost(kernels, { store, grants: grants ?? { granted: () => false, denied: () => false } });
+  const inner = openStore(backing ?? (await bestBacking()), kernels);
+
+  // Storage is a cache, and it is written by one tab at a time. The first tab to open the store holds
+  // its lock until it goes away; another tab reads everything and writes nothing (store.locked) until
+  // then. Where the browser has no locks every tab writes, as before, and `writable` says "unknown".
+  const lock = { writable: locks ? false : "unknown", listeners: new Set() };
+  if (locks) {
+    const hold = () => new Promise(() => {}); // held for as long as this page lives
+    const taken = () => { lock.writable = true; for (const listener of [...lock.listeners]) listener(true); return hold(); };
+    await new Promise((settled) => {
+      locks.request(LOCK_NAME, { mode: "exclusive", ifAvailable: true }, (held) => {
+        settled();
+        if (held) return taken();
+        // Another tab has it: wait in line, and write when it is this tab's turn.
+        locks.request(LOCK_NAME, { mode: "exclusive" }, taken).catch(() => {});
+        return undefined;
+      }).catch(() => { lock.writable = "unknown"; settled(); });
+    });
+  }
+  const writing = (work) => (...args) => (lock.writable === false ? Promise.reject(Object.assign(new Error("the store is open for writing in another tab; this one reads only until that tab closes"), { code: "store.locked" })) : work(...args));
+  const storage = globalThis.navigator?.storage;
+  const store = Object.freeze({
+    ...inner,
+    putBlob: writing(inner.putBlob), putObject: writing(inner.putObject), setTag: writing(inner.setTag), deleteTag: writing(inner.deleteTag),
+    /** true, false (another tab writes), or "unknown" where the browser has no locks. */
+    get writable() { return lock.writable; },
+    /** Told with true when this tab becomes the one that writes. Returns the remover. */
+    onWritable(listener) { lock.listeners.add(listener); return () => lock.listeners.delete(listener); },
+    /** Whether the browser has promised not to clear this storage on its own: "granted", "refused" or "unknown". */
+    async persisted() { try { return storage?.persisted ? ((await storage.persisted()) ? "granted" : "refused") : "unknown"; } catch { return "unknown"; } },
+    /** Ask the browser to keep this storage. It may put a question to the user, so call it from the user's own action. */
+    async persist() { try { return storage?.persist ? ((await storage.persist()) ? "granted" : "refused") : "unknown"; } catch { return "unknown"; } },
+    /** How much this origin's storage holds and may hold, in bytes, or null where the browser does not say. */
+    async estimate() { try { const e = await storage?.estimate?.(); return e ? { usage: e.usage ?? null, quota: e.quota ?? null } : null; } catch { return null; } },
+  });
+
+  // The user's standing answers. The caller's own come first; each app's holospace also keeps its own, in
+  // the store under its identity, and they are read into this book when the app's holospace is opened.
+  const given = grants ?? { granted: () => false, denied: () => false };
+  const book = new Map(); // identity -> { granted: [[resource, prefix]], denied: [[resource, prefix]] }
+  const inBook = (id, kind, resource, target) => (book.get(id)?.[kind] ?? []).some(([r, prefix]) => r === resource && String(target).startsWith(prefix));
+  const host = createHost(kernels, { store, grants: {
+    granted: (id, resource, target) => given.granted(id, resource, target) || inBook(id, "granted", resource, target),
+    denied: (id, resource, target) => given.denied(id, resource, target) || inBook(id, "denied", resource, target),
+  } });
   const form = { asBytes, asText };
 
-  /** The launch verdict for a holo's bytes. `dispatch`, `view` and `open` are there only when it is "verified". */
-  const open = (bytes) => openApp(bytes, kernels);
+  /**
+   * The launch verdict for a holo's bytes. `dispatch`, `view` and `open` are there only when it is "verified".
+   * With `reprove`, `reproved` is what Lean's kernel said of the holo's own proof record just now, and
+   * `proved` is true only if it accepted every theorem; with `requireProof`, an app that is not proved
+   * is blocked here, by this code (the launch verdict kernel has no word for it yet: tested, not proved).
+   * Without `reprove`, `reproved` is null and nothing is said about proofs.
+   */
+  const open = async (bytes) => {
+    const opened = await openApp(bytes, kernels);
+    if (!reprove) return Object.freeze({ ...opened, reproved: null, proved: false });
+    let reproved;
+    try { reproved = await reprove(bytes.slice()); } catch (error) { reproved = { passed: false, theorems: [], reason: error?.code ?? error?.message ?? "the proof could not be re-checked" }; }
+    const proved = opened.verdict === "verified" && reproved?.passed === true;
+    if (requireProof && opened.verdict === "verified" && !proved) return Object.freeze({ ...opened, verdict: "blocked", error: "proof.refused", dispatch: null, view: null, open: null, name: null, vectors: [], reproved, proved: false });
+    return Object.freeze({ ...opened, reproved, proved });
+  };
 
   /**
    * A runner for an opened, verified app: step(request) takes text (or "hex:…") and returns the answers,
@@ -149,6 +216,12 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
     });
   }
 
+  const ownStorage = (space) => {
+    const prefix = ownStorageOf(space);
+    const folder = storeFolder(store, `own-${prefix.slice(4, 62)}`);
+    return Object.assign(Object.create(null), gatedProvider(workspaceProvider(folder), (resource, path) => host.gate(space, resource, `${prefix}${path}`)), { label: folder.label, [STORED]: true });
+  };
+
   return Object.freeze({
     kernel: Object.freeze({ address: kernels.address, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
@@ -163,25 +236,68 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
       const folder = storeFolder(store, name);
       const files = workspaceProvider(folder);
       const provider = space === null ? files : gatedProvider(files, (resource, path) => host.gate(space, resource, `workspace/${name}/${path}`));
-      return Object.assign(Object.create(null), provider, { label: folder.label });
+      return Object.assign(Object.create(null), provider, { label: folder.label, [STORED]: true });
+    },
+    /**
+     * An app's own holospace. `address` is the BLAKE3 label of the app as published: the holo the visitor
+     * opened. It stays the app's while its model is edited and rebuilt, so the identity, and everything
+     * kept under it, is the same on every visit and for every build of that app, and another app's is
+     * another. Gives { id, arch, space, workspace, storage, grants }:
+     *   workspace   the app's files, kept in the store under its identity, for the page that edits them
+     *   storage     the app's own storage, behind the gate
+     *   grants      the user's standing answers for this app, kept in the store: list(), allow(resource,
+     *               prefix), refuse(resource, prefix), forget(resource, prefix)
+     */
+    async app({ address, arch = ARCHITECTURES[0], capabilities = ["read", "write"], trusted = false } = {}) {
+      if (typeof address !== "string" || !/^blake3:[0-9a-f]{64}$/.test(address)) refuse("app.address", `${JSON.stringify(address)} is not the BLAKE3 label of a published app`);
+      const space = await host.provision({ app: address }, arch, { capabilities, scopes: {}, trusted });
+      const hex = space.id.slice(space.id.indexOf(":") + 1);
+      const repository = `holospace/${hex}`;
+      const kept = await store.getTag(repository, "grants").then((label) => (label ? store.getObject(label) : null)).catch(() => null);
+      // Answers kept for another identity are not this app's, whatever tag points at them.
+      const mine = kept?.config?.schema === "holospace/grants/1" && kept.config.identity === space.id ? kept.config : { granted: [], denied: [] };
+      const page = { granted: [...(mine.granted ?? [])], denied: [...(mine.denied ?? [])] };
+      book.set(space.id, page);
+      const save = async () => {
+        const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.grants.v1+json", config: { schema: "holospace/grants/1", identity: space.id, granted: page.granted, denied: page.denied } });
+        await store.setTag(repository, "grants", put.manifest);
+      };
+      const without = (list, resource, prefix) => list.filter(([r, p]) => !(r === resource && p === prefix));
+      const answer = (kind, other) => async (resource, prefix = "") => {
+        if (!PERMISSION_FIELDS.resource.includes(resource) || typeof prefix !== "string") refuse("permission.field", `${JSON.stringify(resource)} of ${JSON.stringify(prefix)} is not a resource and a target`);
+        const before = { granted: page.granted, denied: page.denied };
+        page[kind] = [...without(page[kind], resource, prefix), [resource, prefix]];
+        page[other] = without(page[other], resource, prefix);
+        try { await save(); } catch (error) { Object.assign(page, before); throw error; }
+      };
+      const folder = storeFolder(store, `app-${hex.slice(0, 58)}`);
+      const workspace = Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label, [STORED]: true });
+      return Object.freeze({
+        id: space.id, arch: space.arch, address, space, workspace,
+        storage: ownStorage(space),
+        grants: Object.freeze({
+          list: () => ({ granted: page.granted.map((row) => [...row]), denied: page.denied.map((row) => [...row]) }),
+          allow: answer("granted", "denied"),
+          refuse: answer("denied", "granted"),
+          async forget(resource, prefix = "") { const before = { granted: page.granted, denied: page.denied }; page.granted = without(page.granted, resource, prefix); page.denied = without(page.denied, resource, prefix); try { await save(); } catch (error) { Object.assign(page, before); throw error; } },
+        }),
+      });
     },
     /**
      * A holospace's own storage: a folder kept in the store under its identity, behind the gate. The
      * kernel allows a holospace to read and write there with no grant, when it declares read and write
      * and the user has not refused it; nothing else of the store is reached through it.
      */
-    storage(space) {
-      const prefix = ownStorageOf(space);
-      const folder = storeFolder(store, `own-${prefix.slice(4, 62)}`);
-      return Object.assign(Object.create(null), gatedProvider(workspaceProvider(folder), (resource, path) => host.gate(space, resource, `${prefix}${path}`)), { label: folder.label });
-    },
+    storage: (space) => ownStorage(space),
     /** Any provider behind the gate, for a holospace: `target(path)` is what the gate's scope is matched against. */
     gated: (provider, space, target = (path) => path) => gatedProvider(provider, (resource, path) => host.gate(space, resource, target(path))),
     /**
      * A provider in the shape the IDE's workbench mounts with registerFileSystemOverlay. While the
      * workbench watches, changes made behind it are found by comparing the folder, and announced.
      */
-    workbench: (provider, options) => workbenchProvider(provider, { digest: labelOf, ...options }),
+    // A folder kept in the store is read-only in a tab that does not hold the store's lock, and the
+    // workbench is told so, and told when that changes; a machine's folder is not the store's.
+    workbench: (provider, options) => workbenchProvider(provider, { digest: labelOf, ...(provider?.[STORED] ? { readonly: () => lock.writable === false, onReadonly: (listener) => store.onWritable(() => listener()) } : {}), ...options }),
     /**
      * The gate's answer for an editor extension's request (see extensionLine): { answer, place, line }.
      * The answer is the kernel's word and is handed back as it is: on "ask" nothing has been decided,

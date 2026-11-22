@@ -737,6 +737,62 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// Phase 3: the store is written by one tab at a time, with the browser's own locks.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: two tabs on one store: the second reads and cannot write, and writes when the first closes`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const context = await browser.newContext();
+      const errors = [];
+      const tab = async () => {
+        const page = await context.newPage();
+        page.on("pageerror", (error) => errors.push(String(error)));
+        await page.goto(`${url}other-page.html`);
+        await page.waitForFunction(() => window.library !== undefined);
+        await page.evaluate(async () => { window.h = await window.library.openHolospace(); window.heard = []; window.h.store.onWritable((now) => window.heard.push(now)); });
+        return page;
+      };
+      const address = "blake3:" + "ab".repeat(32);
+      const first = await tab();
+      const one = await first.evaluate(async (address) => {
+        const app = await window.h.app({ address });
+        await app.workspace.writeFile("a.txt", new TextEncoder().encode("from the first tab"));
+        return { writable: window.h.store.writable, id: app.id, persisted: await window.h.store.persisted(), estimate: await window.h.store.estimate(), kind: window.h.store.kind };
+      }, address);
+      assert.equal(one.writable, true);
+      const second = await tab();
+      const two = await second.evaluate(async (address) => {
+        const app = await window.h.app({ address });
+        window.app = app;
+        const bench = window.h.workbench(app.workspace);
+        window.bench = bench;
+        window.changed = 0;
+        bench.onDidChangeCapabilities(() => { window.changed += 1; });
+        let refused = null;
+        try { await app.workspace.writeFile("b.txt", new TextEncoder().encode("b")); } catch (error) { refused = error.code; }
+        let read = null;
+        try { read = new TextDecoder().decode(await app.workspace.readFile("a.txt")); } catch (error) { read = { error: error.code ?? String(error) }; }
+        return { writable: window.h.store.writable, id: app.id, refused, read, readonly: (bench.capabilities & 2048) === 2048 };
+      }, address);
+      assert.equal(two.id, one.id, "the same app is the same holospace in both tabs");
+      // Where a page that only imports the library keeps nothing between pages (WebKit under Playwright:
+      // a cache with no service worker), the second tab has nothing to read; the lock is the same.
+      if (one.kind !== "memory" && two.read?.error === undefined) assert.equal(two.read, "from the first tab");
+      assert.deepEqual([two.writable, two.refused, two.readonly], [false, "store.locked", true]);
+      // The first tab goes away: the lock passes to the second with no reload.
+      await first.close();
+      await second.waitForFunction(() => window.h.store.writable === true, null, { timeout: 30_000 });
+      const after = await second.evaluate(async () => {
+        await window.app.workspace.writeFile("b.txt", new TextEncoder().encode("from the second tab"));
+        return { heard: window.heard, changed: window.changed, readonly: (window.bench.capabilities & 2048) === 2048, read: new TextDecoder().decode(await window.app.workspace.readFile("b.txt")) };
+      });
+      assert.deepEqual(after, { heard: [true], changed: 1, readonly: false, read: "from the second tab" });
+      assert.deepEqual(errors, []);
+      console.log(`# ${name}: store ${one.kind}; persisted ${one.persisted}; usage ${one.estimate?.usage ?? "?"} of ${one.estimate?.quota ?? "?"} bytes; second tab read: ${JSON.stringify(two.read)}`);
+    } finally { await browser.close(); }
+  });
+}
+
 // The library as another site carries it: only the files library.json lists, each held to its label.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a site that carries only the files library.json lists, each under its BLAKE3 label, opens Holospace and keeps a workspace`, async () => {

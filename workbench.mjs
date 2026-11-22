@@ -19,9 +19,11 @@ export const FileType = Object.freeze({ Unknown: 0, File: 1, Directory: 2 });
 export const FileChangeType = Object.freeze({ UPDATED: 0, ADDED: 1, DELETED: 2 });
 // FileReadWrite | PathCaseSensitive: whole-file reads and writes, and names that differ by case differ.
 export const CAPABILITIES = 2 | 1024;
+// Readonly: the workbench shows the files as read-only and offers no save.
+export const READONLY = 2048;
 
 // What Holospace's refusals are called in the workbench, which reads the name of the error.
-const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "machine.not-running": "Unavailable" });
+const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "store.locked": "Unavailable", "machine.not-running": "Unavailable" });
 function asWorkbenchError(error) {
   const code = NAMES[error?.code] ?? "Unknown";
   const out = new Error(error?.message ?? String(error));
@@ -39,8 +41,10 @@ const CHANGE = Object.freeze({ added: FileChangeType.ADDED, updated: FileChangeT
  *   every    how often a watched folder is compared with what it was, in milliseconds
  *   digest   names a file's content (bytes -> text), for a folder that gives no label of its own
  *   timer    { set(work, ms), clear(id) }; the default is setInterval
+ *   readonly   () => whether the folder cannot be written now (another tab holds its store)
+ *   onReadonly (listener) => told when that may have changed; returns a remover
  */
-export function workbenchProvider(provider, { root = "/workspace", clock = () => Date.now(), every = 1000, digest = null, timer = { set: (work, ms) => setInterval(work, ms), clear: (id) => clearInterval(id) } } = {}) {
+export function workbenchProvider(provider, { root = "/workspace", clock = () => Date.now(), every = 1000, digest = null, timer = { set: (work, ms) => setInterval(work, ms), clear: (id) => clearInterval(id) }, readonly = null, onReadonly = null } = {}) {
   const listeners = new Set();
   const born = clock();
   // The workbench tells that a file changed by its modification time. A folder here keeps content,
@@ -81,8 +85,11 @@ export function workbenchProvider(provider, { root = "/workspace", clock = () =>
   const guard = (work) => async (...args) => { try { return await work(...args); } catch (error) { throw error?.name?.endsWith("(FileSystemError)") ? error : asWorkbenchError(error); } };
 
   return {
-    capabilities: CAPABILITIES,
-    onDidChangeCapabilities: () => ({ dispose() {} }),
+    get capabilities() { return CAPABILITIES | (readonly?.() ? READONLY : 0); },
+    onDidChangeCapabilities(listener) {
+      const remove = onReadonly ? onReadonly(() => listener()) : () => {};
+      return { dispose: () => remove() };
+    },
     onDidChangeFile(listener) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
