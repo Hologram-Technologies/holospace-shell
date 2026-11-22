@@ -32,10 +32,11 @@ const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf(
 
 /**
  * The provider over `call`. Every method is async and takes workspace paths.
- *   stat(path)                  { dir, size }, or refuses fs.absent
+ *   stat(path)                  { dir, size }, and `label` for a file where the folder names content; or refuses fs.absent
  *   readDirectory(path)         [{ name, dir, size }] in name order
  *   readFile(path)              Uint8Array
  *   writeFile(path, bytes, { create = true, overwrite = true })   parents are made as needed
+ *   writeFiles({ path: bytes }) many files as one change
  *   createDirectory(path)
  *   delete(path)                a file, or a folder with everything in it
  *   rename(from, to, { overwrite = false })
@@ -67,6 +68,29 @@ export function workspaceProvider(call) {
       if (parentOf(at) !== "") await ask("mkdir", { path: parentOf(at) });
       await ask("write", { path: at, data: bytes });
     },
+    /**
+     * Many files in one change: { path: bytes }, or [[path, bytes]]. Parents are made and files that
+     * exist are replaced. Where the folder can (a stored workspace), it is one saved version, all or
+     * nothing; a machine's folder takes them one after another.
+     */
+    async writeFiles(files) {
+      const entries = (files instanceof Map || Array.isArray(files) ? [...files] : Object.entries(files ?? {})).map(([path, bytes]) => {
+        const at = checkPath(path);
+        if (at === "") refuse("fs.path", "the workspace itself is not a file");
+        if (!(bytes instanceof Uint8Array)) refuse("fs.content", "a file's content is bytes");
+        return [at, bytes];
+      });
+      if (entries.length === 0) return;
+      try {
+        await ask("writeAll", { files: entries });
+      } catch (error) {
+        if (error?.code !== "fs.request") throw error;
+        for (const [at, bytes] of entries) {
+          if (parentOf(at) !== "") await ask("mkdir", { path: parentOf(at) });
+          await ask("write", { path: at, data: bytes });
+        }
+      }
+    },
     async createDirectory(path) {
       const at = checkPath(path);
       if (at !== "") await ask("mkdir", { path: at });
@@ -86,6 +110,68 @@ export function workspaceProvider(call) {
   });
 }
 
+/** What each request does to the folder, in the gate's words. */
+export const FILE_RESOURCE = Object.freeze({ stat: "read", readDirectory: "read", readFile: "read", writeFile: "write", createDirectory: "write", delete: "write", rename: "write" });
+
+/**
+ * A provider that asks before every request. `ask(resource, path)` gives the gate kernel's word for
+ * "read" or "write" on a workspace path; only "allow" lets the request reach the folder. Any other
+ * word, "ask" included, is a refusal (fs.denied) that carries the word, so the caller can put the
+ * question to the user and try again. The path is checked first, so a path outside the folder is
+ * refused as fs.path and the gate is never asked about it. A rename asks about both paths.
+ */
+export function gatedProvider(provider, ask) {
+  const pass = async (resource, path) => {
+    const at = checkPath(path);
+    const answer = await ask(resource, at);
+    if (answer !== "allow") throw Object.assign(new Error(`${resource} of ${JSON.stringify(at)} is not allowed: the gate answered ${answer}`), { code: "fs.denied", answer, resource });
+  };
+  const gated = {
+    // Every path is asked about before any file is written.
+    async writeFiles(files) {
+      const entries = files instanceof Map || Array.isArray(files) ? [...files] : Object.entries(files ?? {});
+      for (const [path] of entries) await pass("write", path);
+      return provider.writeFiles(entries);
+    },
+  };
+  for (const [method, resource] of Object.entries(FILE_RESOURCE)) {
+    gated[method] = async (path, ...rest) => {
+      await pass(resource, path);
+      if (method === "rename") await pass(resource, rest[0]);
+      return provider[method](path, ...rest);
+    };
+  }
+  return Object.freeze(gated);
+}
+
+/**
+ * The state of a folder, to compare with a later one: path -> "dir", or a file's size and version.
+ * A version is the label the folder gives for the file (a stored workspace does), or `digest` of its
+ * content for a folder that gives none (a machine's), for files of at most `digestMaximum` bytes.
+ * A larger file there is compared by size alone, so a change that keeps its size is not seen.
+ */
+export async function snapshotOf(provider, { digest = null, digestMaximum = 262144, limit = 500 } = {}) {
+  const state = new Map();
+  for (const entry of await walk(provider, { limit })) {
+    if (entry.dir) state.set(entry.path, "dir");
+    else if (entry.label) state.set(entry.path, `${entry.size}:${entry.label}`);
+    else if (digest && entry.size <= digestMaximum) state.set(entry.path, `${entry.size}:${await digest(await provider.readFile(entry.path))}`);
+    else state.set(entry.path, `${entry.size}:`);
+  }
+  return state;
+}
+
+/** What changed between two states: [{ type: "added" | "updated" | "deleted", path }], in path order. */
+export function changesBetween(before, after) {
+  const changes = [];
+  for (const [path, now] of after) {
+    if (!before.has(path)) changes.push({ type: "added", path });
+    else if (before.get(path) !== now) changes.push({ type: "updated", path });
+  }
+  for (const path of before.keys()) if (!after.has(path)) changes.push({ type: "deleted", path });
+  return changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 /** Every file under a folder, as workspace paths in order, folders first walked; stops at `limit` entries. */
 export async function walk(provider, { path = "", limit = 500 } = {}) {
   const out = [];
@@ -93,7 +179,7 @@ export async function walk(provider, { path = "", limit = 500 } = {}) {
     for (const entry of await provider.readDirectory(folder)) {
       if (out.length >= limit) return;
       const at = folder === "" ? entry.name : `${folder}/${entry.name}`;
-      out.push({ path: at, dir: entry.dir, size: entry.size });
+      out.push(entry.label ? { path: at, dir: entry.dir, size: entry.size, label: entry.label } : { path: at, dir: entry.dir, size: entry.size });
       if (entry.dir) await visit(at);
     }
   };

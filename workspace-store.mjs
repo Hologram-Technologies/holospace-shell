@@ -71,10 +71,10 @@ export function storeFolder(store, name) {
   const under = (path) => [...nodes.keys()].filter((key) => key === path || key.startsWith(`${path}/`));
   const parents = (path) => path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
 
-  const call = (kind, { op, path, to, data }) => inTurn(async () => {
+  const call = (kind, { op, path, to, data, files }) => inTurn(async () => {
     if (kind !== "fs") refuse("fs.request", `unknown request ${kind}`);
     await load();
-    if (op === "stat") return nodes.get(path) ? { dir: false, size: nodes.get(path).size } : isFolder(path) ? { dir: true, size: 0 } : null;
+    if (op === "stat") return nodes.get(path) ? { dir: false, size: nodes.get(path).size, label: nodes.get(path).label } : isFolder(path) ? { dir: true, size: 0 } : null;
     if (op === "list") {
       if (!isFolder(path)) return null;
       const prefix = path === "" ? "" : `${path}/`;
@@ -85,7 +85,7 @@ export function storeFolder(store, name) {
         const name = rest.split("/")[0];
         const nested = rest.includes("/");
         if (nested || node === null) names.set(name, { name, dir: true, size: 0 });
-        else names.set(name, { name, dir: false, size: node.size });
+        else names.set(name, { name, dir: false, size: node.size, label: node.label });
       }
       return [...names.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     }
@@ -104,6 +104,16 @@ export function storeFolder(store, name) {
       const bytes = new Uint8Array(data);
       const put = await store.putBlob(bytes);
       nodes.set(path, { label: put.label, size: bytes.length });
+    } else if (op === "writeAll") {
+      // Many files, one manifest and one move of the tag: all of them are saved, or none is.
+      const next = new Map(nodes);
+      for (const [at, content] of files) {
+        for (const parent of parents(at)) if (next.get(parent)) refuse("fs.exists", `${parent} is a file`);
+        if ([...next.keys()].some((key) => key.startsWith(`${at}/`))) refuse("fs.is-folder", `${at} is a folder`);
+        const bytes = new Uint8Array(content);
+        next.set(at, { label: (await store.putBlob(bytes)).label, size: bytes.length });
+      }
+      nodes = next;
     } else if (op === "delete") {
       const found = under(path);
       if (found.length === 0) return false;

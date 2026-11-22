@@ -184,7 +184,8 @@ export async function bestBacking() {
   if (onPage) {
     try {
       // A worker cannot be started from another origin's URL, so it is started from a line that imports it.
-      const source = new URL("./store-worker.mjs", import.meta.url).href;
+      // One file, beside this one: store-worker.mjs and all it imports (bundle.mjs writes it).
+      const source = new URL("./store-worker.bundle.mjs", import.meta.url).href;
       const start = URL.createObjectURL(new Blob([`import ${JSON.stringify(source)};`], { type: "text/javascript" }));
       const worker = new Worker(start, { type: "module" });
       try {

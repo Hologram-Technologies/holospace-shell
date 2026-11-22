@@ -13,7 +13,7 @@
 //
 // The numbers below are the workbench's (vs/platform/files/common/files): they are part of its
 // interface and are restated here, not imported.
-import { checkPath } from "./workspace.mjs";
+import { changesBetween, checkPath, snapshotOf } from "./workspace.mjs";
 
 export const FileType = Object.freeze({ Unknown: 0, File: 1, Directory: 2 });
 export const FileChangeType = Object.freeze({ UPDATED: 0, ADDED: 1, DELETED: 2 });
@@ -21,7 +21,7 @@ export const FileChangeType = Object.freeze({ UPDATED: 0, ADDED: 1, DELETED: 2 }
 export const CAPABILITIES = 2 | 1024;
 
 // What Holospace's refusals are called in the workbench, which reads the name of the error.
-const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.conflict": "Unavailable", "machine.not-running": "Unavailable" });
+const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "machine.not-running": "Unavailable" });
 function asWorkbenchError(error) {
   const code = NAMES[error?.code] ?? "Unknown";
   const out = new Error(error?.message ?? String(error));
@@ -31,17 +31,47 @@ function asWorkbenchError(error) {
   return out;
 }
 
+const CHANGE = Object.freeze({ added: FileChangeType.ADDED, updated: FileChangeType.UPDATED, deleted: FileChangeType.DELETED });
+
 /**
  * The workbench provider over a workspace provider. `root` is where the workbench sees the folder;
  * anything outside it does not exist here. A resource is a URI: only its `path` is read.
+ *   every    how often a watched folder is compared with what it was, in milliseconds
+ *   digest   names a file's content (bytes -> text), for a folder that gives no label of its own
+ *   timer    { set(work, ms), clear(id) }; the default is setInterval
  */
-export function workbenchProvider(provider, { root = "/workspace", clock = () => Date.now() } = {}) {
+export function workbenchProvider(provider, { root = "/workspace", clock = () => Date.now(), every = 1000, digest = null, timer = { set: (work, ms) => setInterval(work, ms), clear: (id) => clearInterval(id) } } = {}) {
   const listeners = new Set();
   const born = clock();
-  // The workbench shows a file as changed by its modification time; the folders keep none, so the
-  // time of the last write made through this provider stands in for it.
+  // The workbench tells that a file changed by its modification time. A folder here keeps content,
+  // not times: a file's time is when this provider last saw it change, by a write made through it,
+  // by a stat that found another size or label, or by the watch below. It starts again at each load.
   const touched = new Map();
+  const seen = new Map(); // path -> the size and label stat last answered with
+  // Watching. Neither folder announces a change made behind this provider (a program in the machine,
+  // another tab), so while the workbench watches, the folder is compared with what it was, `every` ms.
+  let pattern = null; // a URI of the workbench's, from which the URI of a changed file is made
+  let baseline = null;
+  let watchers = 0;
+  let ticking = null;
+  let turn = Promise.resolve();
+  const check = (own = []) => {
+    const mine = (path) => own.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+    turn = turn.then(async () => {
+      if (watchers === 0) return [];
+      const now = await snapshotOf(provider, { digest });
+      if (baseline === null) { baseline = now; return []; }
+      // A change this provider made itself was announced when it was made.
+      const changes = changesBetween(baseline, now).filter((change) => !mine(change.path));
+      baseline = now;
+      for (const change of changes) touched.set(change.path, clock());
+      if (changes.length > 0 && pattern) emit(changes.map((change) => ({ type: CHANGE[change.type], resource: uriOf(pattern, change.path) })));
+      return changes;
+    }).catch(() => []); // a folder that cannot be read now (a machine not running) is compared next time
+    return turn;
+  };
   const inside = (resource) => {
+    pattern ??= resource;
     const path = String(resource?.path ?? "");
     if (path !== root && !path.startsWith(`${root}/`)) throw asWorkbenchError(Object.assign(new Error(`${path} is outside ${root}`), { code: "fs.absent" }));
     return checkPath(path.slice(root.length));
@@ -57,11 +87,26 @@ export function workbenchProvider(provider, { root = "/workspace", clock = () =>
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
     },
-    // Changes made in the machine are not announced by it; `refresh` below is how they are noticed.
-    watch: () => ({ dispose() {} }),
+    watch(resource) {
+      pattern ??= resource;
+      watchers += 1;
+      if (watchers === 1) { check(); ticking = timer.set(() => { check(); }, every); }
+      let live = true;
+      return { dispose() {
+        if (!live) return;
+        live = false;
+        watchers -= 1;
+        if (watchers === 0) { timer.clear(ticking); ticking = null; baseline = null; }
+      } };
+    },
+    /** Compare the watched folder now, without waiting for the timer. Gives the changes it announced. */
+    poll: () => check(),
     stat: guard(async (resource) => {
       const path = inside(resource);
       const found = await provider.stat(path);
+      const version = found.dir ? "dir" : `${found.size}:${found.label ?? ""}`;
+      if (seen.has(path) && seen.get(path) !== version) touched.set(path, clock());
+      seen.set(path, version);
       return { type: found.dir ? FileType.Directory : FileType.File, ctime: born, mtime: touched.get(path) ?? born, size: found.size };
     }),
     readdir: guard(async (resource) => (await provider.readDirectory(inside(resource))).map((entry) => [entry.name, entry.dir ? FileType.Directory : FileType.File])),
@@ -72,24 +117,32 @@ export function workbenchProvider(provider, { root = "/workspace", clock = () =>
       await provider.writeFile(path, content, { create: options.create !== false, overwrite: options.overwrite !== false });
       touched.set(path, clock());
       emit([{ type: existed ? FileChangeType.UPDATED : FileChangeType.ADDED, resource }]);
+      check([path]);
     }),
     mkdir: guard(async (resource) => {
-      await provider.createDirectory(inside(resource));
+      const path = inside(resource);
+      await provider.createDirectory(path);
       emit([{ type: FileChangeType.ADDED, resource }]);
+      check([path]);
     }),
     delete: guard(async (resource) => {
-      await provider.delete(inside(resource));
+      const path = inside(resource);
+      await provider.delete(path);
+      for (const map of [touched, seen]) for (const key of [...map.keys()]) if (key === path || key.startsWith(`${path}/`)) map.delete(key);
       emit([{ type: FileChangeType.DELETED, resource }]);
+      check([path]);
     }),
     rename: guard(async (from, to, options = {}) => {
+      const source = inside(from);
       const target = inside(to);
-      await provider.rename(inside(from), target, { overwrite: options.overwrite === true });
+      await provider.rename(source, target, { overwrite: options.overwrite === true });
       touched.set(target, clock());
       emit([{ type: FileChangeType.DELETED, resource: from }, { type: FileChangeType.ADDED, resource: to }]);
+      check([source, target]);
     }),
     /**
-     * Tell the workbench that a file changed underneath it: a program in the machine wrote it, or
-     * another tab saved it. `resource` is any URI of the workbench's, used as the pattern for the new one.
+     * Tell the workbench that a file changed underneath it, for a caller that knows without waiting
+     * for the watch. `resource` is any URI of the workbench's, used as the pattern for the new one.
      */
     refresh(resource, path, type = FileChangeType.UPDATED) {
       const at = checkPath(path);

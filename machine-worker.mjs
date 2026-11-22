@@ -97,10 +97,19 @@ const handlers = {
    * The workspace by path, for an editor: workspace.mjs is the provider that calls this. Paths arrive
    * already checked there and are checked again here, because this worker is what touches the guest.
    */
-  fs({ op, path, to, data }) {
+  fs({ op, path, to, data, files }) {
     if (!machine) refuse("machine.not-running", "the machine is not running");
     // checkPath refuses anything that could name a place outside the folder.
     const inside = (value) => checkPath(value) || refuse("fs.path", "not a path inside the workspace");
+    if (op === "writeAll") {
+      // Many files, one after another: the guest's folder has no single change to make them in.
+      const checked = files.map(([name, content]) => [inside(name), new Uint8Array(content)]);
+      for (const [name, content] of checked) {
+        if (name.includes("/")) machine.ws_mkdir_path(name.slice(0, name.lastIndexOf("/")));
+        machine.ws_write_path(name, content);
+      }
+      return true;
+    }
     const at = path === "" ? "" : inside(path);
     if (op === "stat") return at === "" ? { dir: true, size: 0 } : JSON.parse(machine.ws_stat_path(at) ?? "null");
     if (op === "list") return JSON.parse((at === "" ? machine.ws_list() : machine.ws_list_path(at)) ?? "null");

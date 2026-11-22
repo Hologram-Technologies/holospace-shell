@@ -3,7 +3,7 @@
 // workbench.mjs, and these tests hold the adapter to it.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MANIFEST_TYPE, memoryBacking, openStore } from "../store.mjs";
+import { MANIFEST_TYPE, labelOf, memoryBacking, openStore } from "../store.mjs";
 import { walk, workspaceProvider } from "../workspace.mjs";
 import { FILE_TYPE, FOLDER_TYPE, WORKSPACE_TYPE, storeFolder } from "../workspace-store.mjs";
 import { CAPABILITIES, FileChangeType, FileType, workbenchProvider } from "../workbench.mjs";
@@ -39,7 +39,9 @@ test("a stored workspace follows the same rules as the machine's folder", async 
   await fs.writeFile("old/a.txt", enc.encode("a"));
   await fs.writeFile("old/deep/b.txt", enc.encode("b"));
   assert.deepEqual(await fs.stat("old"), { dir: true, size: 0 });
-  assert.deepEqual(await fs.readDirectory("old"), [{ name: "a.txt", dir: false, size: 1 }, { name: "deep", dir: true, size: 0 }]);
+  // A stored file is named by its content; a folder is not.
+  assert.deepEqual(await fs.readDirectory("old"), [{ name: "a.txt", dir: false, size: 1, label: labelOf(enc.encode("a")) }, { name: "deep", dir: true, size: 0 }]);
+  assert.deepEqual(await fs.stat("old/a.txt"), { dir: false, size: 1, label: labelOf(enc.encode("a")) });
   await assert.rejects(fs.readFile("old"), refuses("fs.absent"));
   await assert.rejects(fs.readDirectory("old/a.txt"), refuses("fs.absent"));
   await assert.rejects(fs.writeFile("old/a.txt/x", enc.encode("x")), refuses("fs.exists"));

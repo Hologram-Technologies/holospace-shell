@@ -44,6 +44,18 @@ const server = createServer(async (request, response) => {
       response.setHeader("content-type", types[".html"]);
       return response.end('<!doctype html><meta charset="utf-8"><title>Another page</title><script type="module">import * as library from "./holospace.bundle.mjs"; window.library = library;</script>');
     }
+    // Another site that carries the library: it serves the files library.json lists, and nothing else of ours.
+    if (pathname.startsWith("/carried/")) {
+      const wanted = pathname.slice("/carried/".length);
+      if (wanted === "page.html") {
+        response.setHeader("content-type", types[".html"]);
+        return response.end('<!doctype html><meta charset="utf-8"><title>A site that carries the library</title><script type="module">import * as library from "./holospace.bundle.mjs"; window.library = library;</script>');
+      }
+      const listed = JSON.parse(await readFile(join(root, "library.json"), "utf8")).files.map((file) => file.path);
+      if (!listed.includes(wanted)) { response.statusCode = 404; return response.end("not carried"); }
+      response.setHeader("content-type", types[extname(wanted)] ?? "application/octet-stream");
+      return response.end(await readFile(join(root, wanted)));
+    }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
     response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
@@ -542,6 +554,23 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual(await fs("stat", "built/deep"), { value: { dir: true, size: 0 } });
       assert.deepEqual((await fs("readDirectory", "project")).value.map((entry) => [entry.name, entry.dir]), [["README.md", false], ["src", true]]);
 
+      // A program in the machine writes while the workbench watches: the change is announced with no call from the page.
+      await page.evaluate(async () => {
+        const { workbenchProvider } = await import("./workbench.mjs");
+        const { labelOf } = await import("./store.mjs");
+        const provider = workbenchProvider(window.holospace.linux.fs, { every: 250, digest: labelOf });
+        window.announced = [];
+        provider.onDidChangeFile((batch) => window.announced.push(...batch.map((change) => `${change.type} ${change.resource.path}`)));
+        window.watching = provider.watch({ path: "/workspace" });
+        await provider.poll();
+      });
+      // The same size as before, so only the content tells; and a file that was not there.
+      await type("echo MADE-IN-GUEST > /workspace/built/deep/out.txt && echo new > /workspace/built/new.txt && echo told-$((4+4))");
+      await screenHas("told-8");
+      await page.waitForFunction(() => window.announced.includes("1 /workspace/built/new.txt") && window.announced.includes("0 /workspace/built/deep/out.txt"), null, long);
+      assert.deepEqual(await page.evaluate(() => { window.watching.dispose(); return window.announced.filter((line) => !line.includes("/built/")); }), []);
+      assert.deepEqual(await fs("readFile", "built/deep/out.txt"), { value: "MADE-IN-GUEST\n" });
+
       // Rename and delete here are seen there.
       assert.deepEqual(await fs("rename", "project/README.md", "project/NOTES.md"), { value: null });
       assert.deepEqual(await fs("delete", "built"), { value: null });
@@ -708,6 +737,46 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// The library as another site carries it: only the files library.json lists, each held to its label.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a site that carries only the files library.json lists, each under its BLAKE3 label, opens Holospace and keeps a workspace`, async () => {
+    const { labelOf } = await import("../store.mjs");
+    const library = JSON.parse(await readFile(join(root, "library.json"), "utf8"));
+    assert.equal(library.schema, "holospace/library/1");
+    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
+    for (const file of library.files) {
+      const bytes = new Uint8Array(await readFile(join(root, file.path)));
+      assert.deepEqual([labelOf(bytes), bytes.length], [file.blake3, file.size], file.path);
+    }
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      const missing = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      page.on("response", (response) => { if (response.status() === 404) missing.push(new URL(response.url()).pathname); });
+      await page.goto(`${url}carried/page.html`);
+      await page.waitForFunction(() => window.library !== undefined);
+      const result = await page.evaluate(async () => {
+        const enc = new TextEncoder();
+        const holospace = await window.library.openHolospace();
+        const files = holospace.workspace("carried");
+        await files.writeFiles({ "src/A.lex.tex": enc.encode("a"), "lexlean.toml": enc.encode("t") });
+        const provider = holospace.workbench(files);
+        return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab") };
+      });
+      const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
+      assert.equal(result.address, pinned.sha256);
+      assert.deepEqual(result.names, ["lexlean.toml", "src"]);
+      assert.equal(result.gate, "allow");
+      // The store's worker came from the carried files too: nothing the page asked for was missing.
+      assert.deepEqual(missing.filter((path) => path !== "/favicon.ico"), []);
+      assert.deepEqual(errors, []);
+      console.log(`# ${name}: a site that carries the library gets a ${result.kind} store, ${result.durable ? "durable" : "not durable"}`);
+    } finally { await browser.close(); }
+  });
+}
+
 // The library, imported by a page that is not the shell: the door Prism IDE comes through.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: imported as a library, Holospace opens on the pinned kernel, runs a built app, keeps a workspace and answers the gate`, async () => {
@@ -842,7 +911,12 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace.registry, null, { timeout: 60_000 });
       const registry = await page.evaluate(() => window.holospace.registry);
       assert.equal(registry.from, "registry");
-      assert.ok(registry.apps.length >= 16);
+      // As many as the registry's own index lists today, read here a second time; it has listed 15 and 16.
+      const pointer = await (await fetch("https://registry.uor.foundation/index/current.json")).json();
+      const index = await (await fetch(`https://registry.uor.foundation/index/${pointer.sha256}.json`)).json();
+      const expected = index.apps.filter((entry) => typeof entry?.name === "string" && /^https:\/\//.test(entry.holo?.url ?? "") && /^[0-9a-f]{64}$/.test(entry.holo?.sha256 ?? "")).length;
+      assert.ok(expected > 0);
+      assert.equal(registry.apps.length, expected);
       const listed = registry.apps.find((entry) => entry.sha256 === app.sha256);
       if (listed) assert.equal(listed.held, true, "the app opened above is marked as held");
       await page.evaluate(() => { window.holospace.opened = null; });

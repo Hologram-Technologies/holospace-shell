@@ -8,6 +8,7 @@
 // interfaces the build, the IDE and the shell agreed on:
 //
 //   Files         holospace.workspace(name)            a workspace kept in the store, as a file system provider
+//                 holospace.workspace(name, { space }) the same for a holospace: the gate is asked on every request
 //                 holospace.workbench(provider)        that provider in the shape the IDE's workbench mounts
 //   Open and run  holospace.open(bytes)                the launch verdict and, only when verified, dispatch, view or a session
 //                 holospace.run(opened)                a runner: one request in, its answers out, sessions kept by a journal
@@ -21,15 +22,15 @@ import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
 import { ARCHITECTURES, createHost, identityOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
-import { checkPath, walk, workspaceProvider } from "./workspace.mjs";
+import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { viewDocument, viewFiles, serveIntents, VIEW_POLICY } from "./view.mjs";
 
 export {
-  ARCHITECTURES, STEPS_MAXIMUM, VIEW_POLICY,
-  asBytes, asText, buildOf, checkPath, createHost, fetchByName, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  openApp, openKernels, openStore, serveIntents, sessionAt, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  ARCHITECTURES, FILE_RESOURCE, STEPS_MAXIMUM, VIEW_POLICY,
+  asBytes, asText, buildOf, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
+  openApp, openKernels, openStore, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
@@ -108,13 +109,26 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
   return Object.freeze({
     kernel: Object.freeze({ address: kernels.address, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
-    /** A workspace kept in the store, by name, as a file system provider. `folder.label()` names its current version. */
-    workspace(name) {
+    /**
+     * A workspace kept in the store, by name, as a file system provider. `label()` names its current version.
+     * With `space`, a holospace of this host (an extension, an app), every request first asks the gate
+     * kernel for "read" or "write" on `workspace/<name>/<path>`, with that holospace's declared
+     * capabilities, scopes, trust and the user's grants; anything but "allow" is refused as fs.denied.
+     * Without one the caller is the page itself, which owns the store, and nothing is asked.
+     */
+    workspace(name, { space = null } = {}) {
       const folder = storeFolder(store, name);
-      return Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label });
+      const files = workspaceProvider(folder);
+      const provider = space === null ? files : gatedProvider(files, (resource, path) => host.gate(space, resource, `workspace/${name}/${path}`));
+      return Object.assign(Object.create(null), provider, { label: folder.label });
     },
-    /** A provider in the shape the IDE's workbench mounts with registerFileSystemOverlay. */
-    workbench: (provider, options) => workbenchProvider(provider, options),
+    /** Any provider behind the gate, for a holospace: `target(path)` is what the gate's scope is matched against. */
+    gated: (provider, space, target = (path) => path) => gatedProvider(provider, (resource, path) => host.gate(space, resource, target(path))),
+    /**
+     * A provider in the shape the IDE's workbench mounts with registerFileSystemOverlay. While the
+     * workbench watches, changes made behind it are found by comparing the folder, and announced.
+     */
+    workbench: (provider, options) => workbenchProvider(provider, { digest: labelOf, ...options }),
     /** One request line to the gate kernel: allow, relayed, ask, deny, or invalid for a line it does not admit. */
     permission: (line) => kernels.capabilityGate.decide(typeof line === "string" ? line : permissionLine(line)),
     /** Fetch bytes by `blake3:` or `sha256:` name from sources; admission decides what happens to each response. */
