@@ -281,8 +281,8 @@ self.onmessage = async ({ data }) => {
     await ready;
     let value;
     if (kind === "kernels") {
-      const { address, fingerprint, vectors, ...rest } = kernels;
-      value = { address, fingerprint, vectors, timings, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
+      const { address, sha256: alsoNamed, fingerprint, vectors, ...rest } = kernels;
+      value = { address, sha256: alsoNamed, fingerprint, vectors, timings, store: { kind: store.kind, durable: store.durable }, kernels: Object.fromEntries(Object.entries(rest).map(([key, k]) => [key, { name: k.name, source: k.source }])) };
     } else if (kind === "registry") {
       value = await registryApps();
     } else if (kind === "decide") {
