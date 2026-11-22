@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildOf, kindOf, openApp } from "../open.mjs";
 import { bytes, kernels } from "./helpers.mjs";
-import { labelOf as holoLabel, readObjects, writeObjects } from "../vendor/prism-code/src/uorc.mjs";
+import { readObjects, writeObjects } from "../vendor/prism-code/src/uorc.mjs";
+import { upgradeToV6 } from "../vendor/prism-code/src/archive.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -120,31 +121,40 @@ for (const [fixture, name, total] of [["../fixtures/evaluator-loan.holo", "Loan 
   });
 }
 
-// Holo v6 (ADR-018, UOR-Foundation/prismpm#788): the same seven objects, named and sealed by BLAKE3.
-// No builder writes one yet, so this one is made here from the v5 sample by re-containing it.
-function asV6(v5) {
-  const read = readObjects(v5);
-  const objects = (read.objects ?? read).map((object) => (object instanceof Uint8Array ? object : object.bytes ?? object.content));
-  const text = (b) => Array.from(b, (x) => String.fromCharCode(x)).join("");
-  const swap = (b, pairs) => Uint8Array.from(pairs.reduce((s, [from, to]) => s.replaceAll(from, to), text(b)), (c) => c.charCodeAt(0));
-  const pairs = [1, 3, 4, 5, 6].map((i) => [holoLabel(5, objects[i]), holoLabel(6, objects[i])]);
-  const before = holoLabel(5, objects[0]);
-  objects[0] = swap(objects[0], pairs);
-  objects[2] = swap(objects[2], [...pairs, [before, holoLabel(6, objects[0])]]);
-  return writeObjects(objects, 6);
+// Holo v6 (ADR-018, UOR-Foundation/prismpm#788 and #798): the same seven objects, named and sealed by BLAKE3.
+// No builder writes one yet, so these are made here from the v5 samples by the reader's own upgrade, which
+// keeps every content object's bytes and relabels the manifest and provenance.
+for (const [fixture, name] of [["../fixtures/Calculator.v5.holo", "Calculator"], ["../fixtures/evaluator-loan.holo", "a holo built with nothing compiled"]]) {
+  test(`a holo v6 opens, verifies and answers as its v5 does: ${name}`, async () => {
+    const v5 = await bytes(fixture);
+    const v6 = upgradeToV6(v5);
+    assert.equal(kindOf(v5), "prism-v5");
+    assert.equal(kindOf(v6), "prism-v6");
+    const [before, opened] = [await openApp(v5, kernels), await openApp(v6, kernels)];
+    assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" });
+    assert.deepEqual([opened.verdict, opened.kind, opened.error], ["verified", "prism-v6", null]);
+    assert.deepEqual(opened.replay, before.replay);
+    assert.ok(opened.replay.total > 0);
+    // The same guest, so the same answers.
+    for (const vector of opened.vectors.slice(0, 8)) assert.deepEqual(await opened.dispatch(vector.request), await before.dispatch(vector.request));
+    assert.equal(typeof opened.view, typeof before.view);
+    // Planted: one changed byte anywhere, here in the middle and near each end, and nothing runs.
+    for (const at of [v6.length >> 1, 40, v6.length - 40]) {
+      const altered = v6.slice();
+      altered[at] ^= 1;
+      const refused = await openApp(altered, kernels);
+      assert.notEqual(refused.verdict, "verified", `byte ${at}`);
+      assert.equal(refused.dispatch, null);
+    }
+  });
 }
 
-test("a holo v6 is named as one, and is blocked until the reader checks its members by BLAKE3", async () => {
-  const v6 = asV6(await bytes("../fixtures/Calculator.v5.holo"));
-  assert.equal(kindOf(v6), "prism-v6");
-  assert.equal(kindOf(await bytes("../fixtures/Calculator.v5.holo")), "prism-v5");
-  const opened = await openApp(v6, kernels);
-  // The reader vendored here (prism-code 0.10.4) accepts the v6 container and its BLAKE3 seal, then
-  // checks the members by SHA-256 as for v5, so they differ and the kernel blocks the app. That is the
-  // safe side to fail on. When a reader that checks v6 members is vendored, this test changes to "verified".
-  assert.deepEqual([opened.facts.seal, opened.facts.members, opened.verdict, opened.dispatch], ["intact", "differ", "blocked", null]);
-  // One changed byte breaks the BLAKE3 seal too.
-  const altered = v6.slice();
-  altered[altered.length >> 1] ^= 1;
-  assert.equal((await openApp(altered, kernels)).facts.seal, "broken");
+test("a v5 container relabelled by hand, its manifest not a v6 manifest, is not taken for a holo v6 that verifies", async () => {
+  const read = readObjects(await bytes("../fixtures/Calculator.v5.holo"));
+  const objects = (read.objects ?? read).map((object) => (object instanceof Uint8Array ? object : object.bytes ?? object.content));
+  const made = writeObjects(objects, 6);
+  assert.equal(kindOf(made), "prism-v6");
+  const opened = await openApp(made, kernels);
+  assert.notEqual(opened.verdict, "verified");
+  assert.equal(opened.dispatch, null);
 });
