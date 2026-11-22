@@ -53,6 +53,7 @@ export function memoryBacking(map = new Map()) {
     has: async (path) => map.has(path),
     put: async (path, bytes) => { map.set(path, bytes.slice()); },
     delete: async (path) => { map.delete(path); },
+    keys: async (prefix = "") => [...map.keys()].filter((path) => path.startsWith(prefix)).sort(),
   };
 }
 
@@ -117,6 +118,19 @@ export async function opfsBacking(rootName = "holospace-store") {
     async delete(path) {
       try { const [dir, name] = await fileAt(path, false); await dir.removeEntry(name); } catch (error) { if (!missing(error)) throw error; }
     },
+    /** Every path held under a prefix, in order. A folder that is not there holds nothing. */
+    async keys(prefix = "") {
+      const out = [];
+      const walk = async (dir, at) => {
+        for await (const [name, handle] of dir.entries()) {
+          const path = at === "" ? name : `${at}/${name}`;
+          if (handle.kind === "directory") { if (prefix.startsWith(`${path}/`) || path.startsWith(prefix) || `${path}/`.startsWith(prefix)) await walk(handle, path); }
+          else if (path.startsWith(prefix)) out.push(path);
+        }
+      };
+      await walk(root, "");
+      return out.sort();
+    },
   };
 }
 
@@ -131,6 +145,7 @@ export async function cacheBacking(name = "holospace-store") {
     has: async (path) => Boolean(await cache.match(url(path))),
     put: async (path, bytes) => { await cache.put(url(path), new Response(bytes, { headers: { "content-type": "application/octet-stream" } })); },
     delete: async (path) => { await cache.delete(url(path)); },
+    keys: async (prefix = "") => (await cache.keys()).map((request) => new URL(request.url).pathname.slice("/_holospace-store/".length)).filter((path) => path.startsWith(prefix)).sort(),
   };
 }
 
@@ -151,7 +166,7 @@ export function serveBacking(scope, opening) {
     try {
       const backing = await opening;
       if (op === "open") return scope.postMessage({ id, ok: true, value: { kind: backing.kind, durable: backing.durable } });
-      if (!["get", "has", "put", "delete"].includes(op)) throw Object.assign(new Error(`unknown request ${op}`), { code: "store.request" });
+      if (!["get", "has", "put", "delete", "keys"].includes(op)) throw Object.assign(new Error(`unknown request ${op}`), { code: "store.request" });
       const value = (await backing[op](path, bytes)) ?? null;
       scope.postMessage({ id, ok: true, value }, value instanceof Uint8Array ? [value.buffer] : []);
     } catch (error) {
@@ -186,6 +201,7 @@ export async function workerBacking(worker) {
     has: (path) => ask("has", path),
     put: async (path, bytes) => { await ask("put", path, bytes); },
     delete: async (path) => { await ask("delete", path); },
+    keys: (prefix = "") => ask("keys", prefix),
   };
 }
 
@@ -352,6 +368,17 @@ export function openStore(backing, kernels, { discards = () => true } = {}) {
     kind: backing.kind, durable: backing.durable,
     putBlob, getBlob, putObject, getObject,
     hasBlob: (label) => backing.has(blobPath(label)),
+    /** The label of every blob held, in order. A backing that cannot list what it holds refuses (store.list). */
+    async labels() {
+      if (typeof backing.keys !== "function") refuse("store.list", "this backing cannot list what it holds");
+      return (await backing.keys("blobs/blake3/")).map((path) => `blake3:${path.slice(path.lastIndexOf("/") + 1)}`).filter((label) => LABEL.test(label));
+    },
+    /** The tags of a repository, in order. */
+    async tagsOf(repository) {
+      if (typeof backing.keys !== "function") refuse("store.list", "this backing cannot list what it holds");
+      const prefix = `${tagPath(repository, "x").slice(0, -1)}`;
+      return (await backing.keys(prefix)).map((path) => path.slice(prefix.length)).filter((tag) => !tag.includes("/"));
+    },
     /** Point a tag at a manifest. `expect` makes it conditional, as a registry's compare-and-set does: null means "only if absent". */
     async setTag(repository, tag, label, { expect } = {}) {
       if (!LABEL.test(label)) refuse("store.label", `${label} is not a BLAKE3 κ-label`);

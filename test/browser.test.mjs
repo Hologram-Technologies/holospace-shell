@@ -737,6 +737,33 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// Hologram's KappaStore battery, over this browser's own storage, through the library.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: the store passes Hologram's KappaStore battery over this browser's storage, and says what it declines`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(`${url}other-page.html`);
+      await page.waitForFunction(() => window.library !== undefined);
+      const run = await page.evaluate(async () => {
+        const h = await window.library.openHolospace();
+        const { battery } = await import("./test/kappa-battery.mjs");
+        const before = await h.kappa.count();
+        const started = performance.now();
+        const results = await battery(h.kappa, { labelOf: window.library.labelOf });
+        return { kind: h.store.kind, durable: h.store.durable, before, results, ms: Math.round(performance.now() - started), held: await h.kappa.count() };
+      });
+      for (const row of run.results) if (row.result !== "passed") console.log(`# ${name}: check ${row.check} ${row.name}: ${row.result} (${row.detail})`);
+      console.log(`# ${name}: KappaStore battery over the ${run.kind} backing in ${run.ms} ms; ${run.held} objects held after`);
+      assert.equal(run.before, 0, "the battery needs a store that starts empty");
+      assert.deepEqual(run.results.map((row) => [row.check, row.result]), [[1, "passed"], [2, "passed"], [3, "passed"], [4, "passed"], [5, "passed"], [6, "passed"], [7, "declined"], [8, "passed"]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // Phase 3: the store is written by one tab at a time, with the browser's own locks.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: two tabs on one store: the second reads and cannot write, and writes when the first closes`, async () => {

@@ -29,11 +29,12 @@ import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./ses
 import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
+import { kappaStore } from "./kappa.mjs";
 import { viewDocument, viewFiles, serveIntents, VIEW_POLICY } from "./view.mjs";
 
 export {
   ARCHITECTURES, FILE_RESOURCE, STEPS_MAXIMUM, VIEW_POLICY,
-  asBytes, asText, buildOf, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
+  asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   openApp, openKernels, openStore, ownStorageOf, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
@@ -225,6 +226,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   return Object.freeze({
     kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
+    /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */
+    kappa: kappaStore(store),
     /**
      * A workspace kept in the store, by name, as a file system provider. `label()` names its current version.
      * With `space`, a holospace of this host (an extension, an app), every request first asks the gate
