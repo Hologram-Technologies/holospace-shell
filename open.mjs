@@ -10,6 +10,7 @@ import { sha256 } from "./kernel.mjs";
  * What kind of archive the bytes are, from their first bytes alone:
  *   prism-v4   a Prism holo, format 4 ("HOLO"): a BLAKE3 footer over its sections
  *   prism-v5   a Prism holo, format 5 ("UORC"): sealed by a SHA-256 chain
+ *   prism-v6   a Prism holo, format 6 ("UORC", profile 2): sealed and named by BLAKE3 (ADR-018)
  *   hologram   a Hologram archive that is not a Prism app, such as a "holo-game":
  *              a JSON record that carries a ROM. It has no guest, vectors or View
  *              for this shell to verify, so it is never opened here.
@@ -19,7 +20,8 @@ import { sha256 } from "./kernel.mjs";
 export function kindOf(bytes) {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 64));
   if (head.startsWith("HOLO")) return "prism-v4";
-  if (head.startsWith("UORC")) return "prism-v5";
+  // UORC, container format 2, then the profile: 1 is holo v5, 2 is holo v6.
+  if (head.startsWith("UORC")) return bytes[4] === 2 && bytes[5] === 2 ? "prism-v6" : "prism-v5";
   if (/^\s*\{\s*"format"\s*:\s*"holo-/.test(head)) return "hologram";
   return "unknown";
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildOf, kindOf, openApp } from "../open.mjs";
 import { bytes, kernels } from "./helpers.mjs";
+import { labelOf as holoLabel, readObjects, writeObjects } from "../vendor/prism-code/src/uorc.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -118,3 +119,32 @@ for (const [fixture, name, total] of [["../fixtures/evaluator-loan.holo", "Loan 
     }
   });
 }
+
+// Holo v6 (ADR-018, UOR-Foundation/prismpm#788): the same seven objects, named and sealed by BLAKE3.
+// No builder writes one yet, so this one is made here from the v5 sample by re-containing it.
+function asV6(v5) {
+  const read = readObjects(v5);
+  const objects = (read.objects ?? read).map((object) => (object instanceof Uint8Array ? object : object.bytes ?? object.content));
+  const text = (b) => Array.from(b, (x) => String.fromCharCode(x)).join("");
+  const swap = (b, pairs) => Uint8Array.from(pairs.reduce((s, [from, to]) => s.replaceAll(from, to), text(b)), (c) => c.charCodeAt(0));
+  const pairs = [1, 3, 4, 5, 6].map((i) => [holoLabel(5, objects[i]), holoLabel(6, objects[i])]);
+  const before = holoLabel(5, objects[0]);
+  objects[0] = swap(objects[0], pairs);
+  objects[2] = swap(objects[2], [...pairs, [before, holoLabel(6, objects[0])]]);
+  return writeObjects(objects, 6);
+}
+
+test("a holo v6 is named as one, and is blocked until the reader checks its members by BLAKE3", async () => {
+  const v6 = asV6(await bytes("../fixtures/Calculator.v5.holo"));
+  assert.equal(kindOf(v6), "prism-v6");
+  assert.equal(kindOf(await bytes("../fixtures/Calculator.v5.holo")), "prism-v5");
+  const opened = await openApp(v6, kernels);
+  // The reader vendored here (prism-code 0.10.4) accepts the v6 container and its BLAKE3 seal, then
+  // checks the members by SHA-256 as for v5, so they differ and the kernel blocks the app. That is the
+  // safe side to fail on. When a reader that checks v6 members is vendored, this test changes to "verified".
+  assert.deepEqual([opened.facts.seal, opened.facts.members, opened.verdict, opened.dispatch], ["intact", "differ", "blocked", null]);
+  // One changed byte breaks the BLAKE3 seal too.
+  const altered = v6.slice();
+  altered[altered.length >> 1] ^= 1;
+  assert.equal((await openApp(altered, kernels)).facts.seal, "broken");
+});
