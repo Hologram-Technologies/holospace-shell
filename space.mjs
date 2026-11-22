@@ -8,6 +8,7 @@
 // label (ide.mjs) into a frame of this page and hands it this app's things, and nothing else:
 //
 //   window.holospaceHost = { space, app, files, run, view, replace, store }
+//   app: { address, name, holo, from }: `from` is where the link says the app is published, or null
 //
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
@@ -31,6 +32,8 @@ async function begin() {
   const h = await openHolospace();
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = await h.store.getBlob(address).catch(() => null);
+  // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
+  const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   if (bytes === null) {
     const from = asked.get("holo");
     if (!from) refuse("app.absent", "this browser does not hold the app, and the link does not say where it is published");
@@ -73,7 +76,7 @@ async function begin() {
 
   const host = Object.freeze({
     space: Object.freeze({ id: space.id, address, workspace: space.workspace, storage: space.storage, grants: space.grants }),
-    app: Object.freeze({ address, name: opened.name, holo: bytes }),
+    app: Object.freeze({ address, name: opened.name, holo: bytes, from: published }),
     files: Object.freeze({ workbench: (provider, options) => h.workbench(provider, options) }),
     run: Object.freeze({ open: (holoBytes) => h.open(holoBytes), runner: (app) => h.run(app) }),
     view: Object.freeze({ viewFiles, viewDocument, serveIntents }),

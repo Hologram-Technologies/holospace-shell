@@ -33,7 +33,7 @@ const standIn = await (async () => {
       out.replace = await host.replace(host.app.holo);
       const altered = host.app.holo.slice(); altered[altered.length >> 1] ^= 1;
       out.altered = await host.replace(altered);
-      out.app = { address: host.app.address, name: host.app.name, bytes: host.app.holo.length };
+      out.app = { address: host.app.address, name: host.app.name, bytes: host.app.holo.length, from: host.app.from };
       out.space = { id: host.space.id, address: host.space.address };
       out.writable = host.store.writable;
       out.more = [typeof host.h, typeof host.openHolospace, typeof host.kernels].join(",");
@@ -812,7 +812,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // It is handed this app's things by name, and nothing else of the library.
       assert.deepEqual(result.keys, ["app", "files", "replace", "run", "space", "store", "view"]);
       assert.equal(result.more, "undefined,undefined,undefined");
-      assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length });
+      assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length, from: `${url}fixtures/evaluator-loan.holo` });
       assert.deepEqual(result.space, { id: opened.app.id, address });
       // Interface 8: what it saves is in the app's own workspace, through the provider it was handed.
       assert.equal(result.read, "edited in the IDE");
