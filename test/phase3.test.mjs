@@ -206,3 +206,61 @@ test("a proof record is re-checked on open only by the prover it is given, and n
   const thrown = await (await open(new Map(), { reprove: async () => { throw Object.assign(new Error("x"), { code: "kernel.closed" }); } })).open(loan);
   assert.equal(thrown.reproved.reason, "kernel.closed");
 });
+
+test("when the lock passes, the files the workbench has open are told, so they stop being read-only there", async () => {
+  const map = new Map();
+  const tabs = twoTabs();
+  const first = await open(map, { locks: tabs.tab() });
+  const second = await open(map, { locks: tabs.tab() });
+  await (await first.app({ address: A })).workspace.writeFiles({ "src/a.txt": enc.encode("a"), "b.txt": enc.encode("b") });
+  const bench = second.workbench((await second.app({ address: A })).workspace);
+  const changes = [];
+  bench.onDidChangeFile((batch) => changes.push(...batch.map((change) => [change.type, change.resource.path])));
+  // The workbench opens two files while the tab is read-only: each stat carries the read-only mark.
+  assert.equal((await bench.stat(uri("/workspace/src/a.txt"))).permissions, 1);
+  assert.equal((await bench.stat(uri("/workspace/b.txt"))).permissions, 1);
+  assert.equal((await bench.stat(uri("/workspace/src"))).permissions, 1);
+  assert.deepEqual(changes, []);
+  tabs.close();
+  // Both files are announced as changed, with the same content and time, and their stat has no mark now.
+  assert.deepEqual(changes.sort(), [[0, "/workspace/b.txt"], [0, "/workspace/src/a.txt"]]);
+  const after = await bench.stat(uri("/workspace/src/a.txt"));
+  assert.equal(after.permissions, undefined);
+  await bench.writeFile(uri("/workspace/src/a.txt"), enc.encode("saved after the lock passed"), {});
+  assert.equal(dec.decode(await (await second.app({ address: A })).workspace.readFile("src/a.txt")), "saved after the lock passed");
+  // The first tab's own workbench was never read-only and is told nothing.
+  assert.equal((await first.workbench((await first.app({ address: A })).workspace).stat(uri("/workspace/b.txt"))).permissions, undefined);
+});
+
+test("planted: bytes that fail their label are refused by a tab that only reads, and removed only by the one that writes", async () => {
+  const map = new Map();
+  const tabs = twoTabs();
+  const first = await open(map, { locks: tabs.tab() });
+  const second = await open(map, { locks: tabs.tab() });
+  const { label } = await first.store.putBlob(enc.encode("content"));
+  const path = [...map.keys()].find((key) => key.endsWith(label.slice(7)));
+  const altered = map.get(path).slice();
+  altered[0] ^= 1;
+  map.set(path, altered);
+  await assert.rejects(second.store.getBlob(label), refuses("store.corrupt"));
+  assert.ok(map.has(path), "the reading tab leaves the store as it found it");
+  await assert.rejects(first.store.getBlob(label), refuses("store.corrupt"));
+  assert.equal(map.has(path), false, "the writing tab discards what is not its label");
+});
+
+test("planted: a store that is busy is not an empty workspace", async () => {
+  const map = new Map();
+  await (await open(map)).workspace("main").writeFile("a.txt", enc.encode("a"));
+  // The same storage, where reading a tag fails because another tab's worker holds the file.
+  const inner = memoryBacking(map);
+  let held = true;
+  const backing = { ...inner, get: async (path) => (held && path.startsWith("tags/") ? Promise.reject(Object.assign(new Error("the store is being written by another tab and did not come free"), { code: "store.busy" })) : inner.get(path)) };
+  const h = await openHolospace({ base: root, fetchBytes: fromDisk, backing, locks: null });
+  const files = h.workspace("main");
+  await assert.rejects(files.readFile("a.txt"), refuses("store.busy"));
+  await assert.rejects(files.readDirectory(""), refuses("store.busy"));
+  await assert.rejects(h.workbench(files).readFile(uri("/workspace/a.txt")), (error) => error.code === "Unavailable" && error.cause.code === "store.busy");
+  await assert.rejects(h.app({ address: A }), refuses("store.busy"));
+  held = false;
+  assert.equal(dec.decode(await files.readFile("a.txt")), "a");
+});

@@ -127,7 +127,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   });
   const pinned = JSON.parse(new TextDecoder().decode(await get(at("./kernels/kernel.json"))));
   const kernels = await openKernels({ holoBytes: await get(at(`./${pinned.holo}`)), pin: pinned.sha256 });
-  const inner = openStore(backing ?? (await bestBacking()), kernels);
+  const inner = openStore(backing ?? (await bestBacking()), kernels, { discards: () => lock.writable !== false });
 
   // Storage is a cache, and it is written by one tab at a time. The first tab to open the store holds
   // its lock until it goes away; another tab reads everything and writes nothing (store.locked) until
@@ -253,7 +253,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       const space = await host.provision({ app: address }, arch, { capabilities, scopes: {}, trusted });
       const hex = space.id.slice(space.id.indexOf(":") + 1);
       const repository = `holospace/${hex}`;
-      const kept = await store.getTag(repository, "grants").then((label) => (label ? store.getObject(label) : null)).catch(() => null);
+      const kept = await store.getTag(repository, "grants").then((label) => (label ? store.getObject(label) : null)).catch((error) => { if (error?.code === "store.busy") throw error; return null; });
       // Answers kept for another identity are not this app's, whatever tag points at them.
       const mine = kept?.config?.schema === "holospace/grants/1" && kept.config.identity === space.id ? kept.config : { granted: [], denied: [] };
       const page = { granted: [...(mine.granted ?? [])], denied: [...(mine.denied ?? [])] };
@@ -297,7 +297,12 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
      */
     // A folder kept in the store is read-only in a tab that does not hold the store's lock, and the
     // workbench is told so, and told when that changes; a machine's folder is not the store's.
-    workbench: (provider, options) => workbenchProvider(provider, { digest: labelOf, ...(provider?.[STORED] ? { readonly: () => lock.writable === false, onReadonly: (listener) => store.onWritable(() => listener()) } : {}), ...options }),
+    workbench(provider, options) {
+      const bench = workbenchProvider(provider, { digest: labelOf, ...(provider?.[STORED] ? { readonly: () => lock.writable === false, onReadonly: (listener) => store.onWritable(() => listener()) } : {}), ...options });
+      // When the lock passes to this tab, the files the workbench has open are told, so they stop being read-only there.
+      if (provider?.[STORED]) store.onWritable(() => bench.announceReadonly());
+      return bench;
+    },
     /**
      * The gate's answer for an editor extension's request (see extensionLine): { answer, place, line }.
      * The answer is the kernel's word and is handed back as it is: on "ask" nothing has been decided,

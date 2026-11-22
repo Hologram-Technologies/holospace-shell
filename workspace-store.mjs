@@ -38,7 +38,8 @@ export function storeFolder(store, name) {
   const inTurn = (work) => { const next = queue.then(work, work); queue = next.catch(() => {}); return next; };
 
   async function load() {
-    const label = await store.getTag(repository, "current").catch(() => null);
+    // A tag that cannot be read now is not "no workspace": the refusal stands, and nothing is taken for empty.
+    const label = await store.getTag(repository, "current");
     if (nodes !== null && label === at) return;
     nodes = new Map();
     at = label;

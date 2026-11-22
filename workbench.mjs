@@ -23,7 +23,7 @@ export const CAPABILITIES = 2 | 1024;
 export const READONLY = 2048;
 
 // What Holospace's refusals are called in the workbench, which reads the name of the error.
-const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "store.locked": "Unavailable", "machine.not-running": "Unavailable" });
+const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "store.locked": "Unavailable", "store.busy": "Unavailable", "machine.not-running": "Unavailable" });
 function asWorkbenchError(error) {
   const code = NAMES[error?.code] ?? "Unknown";
   const out = new Error(error?.message ?? String(error));
@@ -90,6 +90,16 @@ export function workbenchProvider(provider, { root = "/workspace", clock = () =>
       const remove = onReadonly ? onReadonly(() => listener()) : () => {};
       return { dispose: () => remove() };
     },
+    // The workbench's overlay of providers drops that event, and an open file keeps the read-only mark
+    // of the stat it was opened with. So when the folder becomes writable (or stops being), every file
+    // the workbench has asked about is also announced as changed: it asks again, finds the same
+    // content, and takes the new mark. Unsaved edits in an editor are not touched by that.
+    announceReadonly() {
+      if (pattern === null) return 0;
+      const files = [...seen].filter(([, version]) => version !== "dir").map(([path]) => path);
+      if (files.length > 0) emit(files.map((path) => ({ type: FileChangeType.UPDATED, resource: uriOf(pattern, path) })));
+      return files.length;
+    },
     onDidChangeFile(listener) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
@@ -114,7 +124,8 @@ export function workbenchProvider(provider, { root = "/workspace", clock = () =>
       const version = found.dir ? "dir" : `${found.size}:${found.label ?? ""}`;
       if (seen.has(path) && seen.get(path) !== version) touched.set(path, clock());
       seen.set(path, version);
-      return { type: found.dir ? FileType.Directory : FileType.File, ctime: born, mtime: touched.get(path) ?? born, size: found.size };
+      // FilePermission.Readonly, for a workbench that reads the mark from the stat and not from the provider.
+      return { type: found.dir ? FileType.Directory : FileType.File, ctime: born, mtime: touched.get(path) ?? born, size: found.size, ...(readonly?.() ? { permissions: 1 } : {}) };
     }),
     readdir: guard(async (resource) => (await provider.readDirectory(inside(resource))).map((entry) => [entry.name, entry.dir ? FileType.Directory : FileType.File])),
     readFile: guard(async (resource) => provider.readFile(inside(resource))),

@@ -74,6 +74,20 @@ export async function opfsBacking(rootName = "holospace-store") {
     return [dir, parts.at(-1)];
   };
   const missing = (error) => error?.name === "NotFoundError" || error?.name === "TypeMismatchError";
+  // A synchronous handle is exclusive: while another tab's worker writes a file, this one cannot open
+  // it. That is "busy for a moment", never "absent" and never "damaged", so it is tried again, and if
+  // it stays busy the read is refused as store.busy. Nothing is concluded from a file that could not be opened.
+  const busy = (error) => error?.name === "NoModificationAllowedError" || error?.name === "InvalidStateError";
+  const opened = async (file) => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await file.createSyncAccessHandle(); }
+      catch (error) {
+        if (!busy(error)) throw error;
+        if (attempt >= 40) refuse("store.busy", "the store is being written by another tab and did not come free");
+        await new Promise((wait) => setTimeout(wait, 25));
+      }
+    }
+  };
   return {
     kind: "opfs", durable: true,
     async get(path) {
@@ -81,7 +95,7 @@ export async function opfsBacking(rootName = "holospace-store") {
       try { const [dir, name] = await fileAt(path, false); file = await dir.getFileHandle(name); }
       catch (error) { if (missing(error)) return null; throw error; }
       if (!sync) return new Uint8Array(await (await file.getFile()).arrayBuffer());
-      const handle = await file.createSyncAccessHandle();
+      const handle = await opened(file);
       try { const bytes = new Uint8Array(handle.getSize()); handle.read(bytes, { at: 0 }); return bytes; } finally { handle.close(); }
     },
     async has(path) {
@@ -97,7 +111,7 @@ export async function opfsBacking(rootName = "holospace-store") {
         try { await stream.write(bytes); await stream.close(); } catch (error) { await stream.abort().catch(() => {}); throw error; }
         return;
       }
-      const handle = await file.createSyncAccessHandle();
+      const handle = await opened(file);
       try { handle.truncate(0); handle.write(bytes, { at: 0 }); handle.flush(); } finally { handle.close(); }
     },
     async delete(path) {
@@ -217,7 +231,11 @@ async function holds(backing) {
 }
 
 /** The store over a backing. `kernels.admission` decides what a read may return. */
-export function openStore(backing, kernels) {
+/**
+ * `discards` says whether this store may remove bytes that fail their label: the tab that writes the
+ * store does, one that only reads never removes anything.
+ */
+export function openStore(backing, kernels, { discards = () => true } = {}) {
   const emptyLabels = new Map(); // chunk size -> the label of that many zero bytes
   const present = new Set(); // labels this session has seen in the store, so they are not looked up again
   const emptyLabel = (size) => { if (!emptyLabels.has(size)) emptyLabels.set(size, labelOf(new Uint8Array(size))); return emptyLabels.get(size); };
@@ -242,9 +260,10 @@ export function openStore(backing, kernels) {
     if (bytes === null) return null;
     const answer = await kernels.admission.decide(`${labelOf(bytes) === label ? "matches" : "differs"} blake3 runtime none`);
     if (answer === "accept") return bytes;
-    await backing.delete(path);
+    // Only the tab that writes the store removes anything from it; one that only reads refuses the bytes and leaves them.
+    if (discards()) await backing.delete(path);
     present.delete(label);
-    refuse("store.corrupt", `what the store held under ${label} was not that content; it was discarded`);
+    refuse("store.corrupt", `what the store held under ${label} was not that content; it was ${discards() ? "discarded" : "refused"}`);
   }
 
   /**
