@@ -19,7 +19,7 @@ const get = async (url) => {
 };
 
 const pinned = await json("./kernels/kernel.json");
-const kernels = await openKernels({ holoBytes: new Uint8Array(await readFile(at(`./${pinned.holo}`))), pin: pinned.sha256 });
+const kernels = await openKernels({ holoBytes: new Uint8Array(await readFile(at(`./${pinned.holo}`))), pin: pinned.blake3, sha256: pinned.sha256 ?? null });
 
 const pointer = JSON.parse(new TextDecoder().decode(await get(REGISTRY + "current.json")));
 const indexBytes = await get(REGISTRY + pointer.path);
