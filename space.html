@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A holospace</title>
+<link rel="stylesheet" href="./shell.css">
+<style>
+  #ide { width: 100%; height: 70vh; border: 1px solid currentColor; }
+  #view { width: 100%; min-height: 16rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>A holospace</h1>
+  <p id="verdict" role="status">Opening the app…</p>
+  <p id="identity"></p>
+  <section id="mount" hidden>
+    <h2>The app's own View</h2>
+    <iframe id="view" sandbox="allow-scripts allow-forms" title="The app" referrerpolicy="no-referrer"></iframe>
+  </section>
+  <p><button id="edit" type="button" hidden>Edit</button> <output id="ide-state" aria-live="polite"></output></p>
+  <section id="ide-mount" hidden>
+    <h2>The IDE, on this app</h2>
+    <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
+  </section>
+</main>
+<script type="module" src="./space.mjs"></script>
+</body>
+</html>

@@ -14,6 +14,12 @@ const refuse = (code, message) => { throw Object.assign(new Error(message), { co
 export const PATH_MAXIMUM = 1024;
 
 /**
+ * Bytes, whichever page made them: an editor framed in this one has its own Uint8Array, which is not
+ * this page's, so the check is on what the value is and not on whose constructor built it.
+ */
+export const isBytes = (value) => Object.prototype.toString.call(value) === "[object Uint8Array]";
+
+/**
  * A path inside the workspace, in one form: segments joined by "/", no leading or trailing slash, ""
  * for the folder itself. A path that could name anything outside the folder is refused, not repaired.
  */
@@ -60,7 +66,7 @@ export function workspaceProvider(call) {
     async writeFile(path, bytes, { create = true, overwrite = true } = {}) {
       const at = checkPath(path);
       if (at === "") refuse("fs.path", "the workspace itself is not a file");
-      if (!(bytes instanceof Uint8Array)) refuse("fs.content", "a file's content is bytes");
+      if (!isBytes(bytes)) refuse("fs.content", "a file's content is bytes");
       const existing = await statOrNull(at);
       if (existing?.dir) refuse("fs.is-folder", `${path} is a folder`);
       if (existing === null && !create) refuse("fs.absent", `${path} does not exist`);
@@ -77,7 +83,7 @@ export function workspaceProvider(call) {
       const entries = (files instanceof Map || Array.isArray(files) ? [...files] : Object.entries(files ?? {})).map(([path, bytes]) => {
         const at = checkPath(path);
         if (at === "") refuse("fs.path", "the workspace itself is not a file");
-        if (!(bytes instanceof Uint8Array)) refuse("fs.content", "a file's content is bytes");
+        if (!isBytes(bytes)) refuse("fs.content", "a file's content is bytes");
         return [at, bytes];
       });
       if (entries.length === 0) return;

@@ -1,0 +1,117 @@
+// One app's holospace, as a page: the app runs here, and its IDE opens here.
+//
+//   space.html#app=blake3:<label>&holo=<address of the published holo>&ide=blake3:<label>&source=<where the IDE is published>
+//
+// The app is fetched once, taken only if it is its label, and judged by the launch verdict before
+// anything of it runs. Its holospace is named by that label (holospace.mjs, app()): its files, its
+// own storage and the user's answers are kept under it. "Edit" loads Prism IDE by the IDE's own
+// label (ide.mjs) into a frame of this page and hands it this app's things, and nothing else:
+//
+//   window.holospaceHost = { space, app, files, run, view, replace, store }
+//
+// The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
+// is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
+// inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
+import { openHolospace, labelOf, viewDocument, viewFiles, serveIntents } from "./holospace.mjs";
+import { openIde, serveAdmissions } from "./ide.mjs";
+
+const $ = (id) => document.getElementById(id);
+const say = (id, text) => { $(id).textContent = text; };
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const state = (window.holospace = { ready: false, error: null, app: null, verdict: null, ide: null, replaced: [] });
+
+if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
+
+const asked = new URLSearchParams(location.hash.slice(1));
+const LABEL = /^blake3:[0-9a-f]{64}$/;
+
+async function begin() {
+  const address = asked.get("app");
+  if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
+  const h = await openHolospace();
+  // The app's bytes: from this browser if it holds them, else from where the link says, once.
+  let bytes = await h.store.getBlob(address).catch(() => null);
+  if (bytes === null) {
+    const from = asked.get("holo");
+    if (!from) refuse("app.absent", "this browser does not hold the app, and the link does not say where it is published");
+    const response = await fetch(new URL(from, location.href), { cache: "no-store" });
+    if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
+    bytes = new Uint8Array(await response.arrayBuffer());
+    if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
+    if (h.store.writable !== false) await h.store.putBlob(bytes);
+  }
+  const opened = await h.open(bytes);
+  state.verdict = opened.verdict;
+  say("verdict", opened.verdict === "verified" ? `${opened.name}: verified. ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
+  if (opened.verdict !== "verified") return;
+  const space = await h.app({ address });
+  state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
+  say("identity", `Holospace ${space.id}`);
+
+  // The running app: its own View, sealed off from this page and from the network.
+  const runner = h.run(opened);
+  if (opened.view) {
+    const frame = $("view");
+    serveIntents(frame, async (request) => (await runner.step(request)).at(-1) ?? "");
+    frame.srcdoc = viewDocument(viewFiles(opened.view));
+    $("mount").hidden = false;
+  }
+  window.holospace.ask = (request) => runner.step(request);
+
+  /**
+   * Interface 7. The holospace judges the bytes itself: the launch verdict, then the proof record,
+   * with its own kernel. No page's word stands in for that, so until a holo carries a proof record
+   * and it can be re-checked here, nothing replaces the running app, and this says why.
+   */
+  async function replace(holoBytes) {
+    const judgedApp = await h.open(new Uint8Array(holoBytes)); // a copy made here: the bytes may be another page's
+    const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
+    const result = judgedApp.verdict !== "verified" ? { replaced: false, reason: `holo.${judgedApp.verdict}`, judged } : judgedApp.proved !== true ? { replaced: false, reason: "proof.unjudged", judged } : { replaced: false, reason: "replace.unbuilt", judged };
+    state.replaced.push(result);
+    return result;
+  }
+
+  const host = Object.freeze({
+    space: Object.freeze({ id: space.id, address, workspace: space.workspace, storage: space.storage, grants: space.grants }),
+    app: Object.freeze({ address, name: opened.name, holo: bytes }),
+    files: Object.freeze({ workbench: (provider, options) => h.workbench(provider, options) }),
+    run: Object.freeze({ open: (holoBytes) => h.open(holoBytes), runner: (app) => h.run(app) }),
+    view: Object.freeze({ viewFiles, viewDocument, serveIntents }),
+    replace,
+    store: Object.freeze({ get writable() { return h.store.writable; }, onWritable: (listener) => h.store.onWritable(listener), persisted: () => h.store.persisted(), persist: () => h.store.persist() }),
+  });
+
+  // Interface 6. "Edit": the IDE by its label, into this app's holospace.
+  const ideLabel = asked.get("ide");
+  const edit = $("edit");
+  edit.hidden = !LABEL.test(ideLabel ?? "");
+  window.holospace.edit = async () => {
+    edit.disabled = true;
+    try {
+      say("ide-state", "Loading the IDE by its label…");
+      const ide = await openIde({ label: ideLabel, source: asked.get("source") ?? "" });
+      serveAdmissions(ide);
+      // What this browser holds is checked again before any of it is opened.
+      const checked = await ide.check();
+      if (checked.altered.length > 0) refuse("ide.altered", `${checked.altered.length} of the IDE's files kept here were not the files it lists (${checked.altered.slice(0, 3).join(", ")}); they were discarded and the IDE was not opened. Open it again to fetch them afresh.`);
+      const part = ide.parts.workbench ? await ide.admitPart("workbench") : { files: 1, bytes: (await ide.admit(ide.entry.slice(ide.base.length))).bytes, fetched: null };
+      window.holospaceHost = host;
+      const frame = $("ide");
+      frame.src = ide.entry;
+      $("ide-mount").hidden = false;
+      state.ide = { label: ide.label, entry: ide.entry, checked: checked.checked, files: part.files, bytes: part.bytes, fetched: part.fetched };
+      say("ide-state", `The IDE ${ide.label.slice(0, 19)}… is open on this app: ${part.files} files, ${part.bytes} bytes, each the file its listing names.`);
+    } catch (error) {
+      state.ide = { error: error?.code ?? "ide.failed", message: String(error?.message ?? error) };
+      say("ide-state", `The IDE was not opened: ${state.ide.message}`);
+    } finally { edit.disabled = false; }
+    return state.ide;
+  };
+  edit.addEventListener("click", () => { window.holospace.edit(); });
+}
+
+try { await begin(); } catch (error) {
+  state.error = error?.code ?? "space.failed";
+  say("verdict", `Not opened: ${error?.message ?? error}`);
+}
+state.ready = true;

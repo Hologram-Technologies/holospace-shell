@@ -64,9 +64,44 @@ async function lookForRelease() {
 self.addEventListener("install", (event) => event.waitUntil(manifest().then(keep).then(() => self.skipWaiting())));
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
+// An IDE loaded into a holospace (ide.mjs): its files live under ide/<label>/, each admitted by the
+// BLAKE3 label its listing gives it and kept in one cache. They are answered from there and nowhere
+// else. A listed file not held yet is asked of the page, which admits it by its label; this worker
+// fetches none of them itself, so nothing reaches a page from here that was not checked.
+const IDE = /\/ide\/([0-9a-f]{64})\/([^?#]*)/;
+const IDE_CACHE = "holospace-ide";
+async function askPage(hex, path) {
+  // The pages of this origin that are not themselves a framed IDE: one of them holds this IDE.
+  const pages = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((page) => !IDE.test(new URL(page.url).pathname));
+  if (pages.length === 0) return false;
+  // True as soon as one page has admitted the file; false once every page has said no, or said nothing for long.
+  return new Promise((settle) => {
+    let waiting = pages.length;
+    const no = () => { waiting -= 1; if (waiting === 0) settle(false); };
+    for (const page of pages) {
+      const channel = new MessageChannel();
+      let answered = false;
+      const once = (ok) => { if (answered) return; answered = true; if (ok) settle(true); else no(); };
+      channel.port1.onmessage = ({ data }) => once(data?.ok === true);
+      page.postMessage({ holospaceIdeAdmit: { hex, path } }, [channel.port2]);
+      setTimeout(() => once(false), 30000);
+    }
+  });
+}
+async function ideFile(request, hex, path) {
+  const at = path === "" || path.endsWith("/") ? `${path}index.html` : path;
+  const key = new URL(`ide/${hex}/${at}`, self.registration.scope).href;
+  const cache = await caches.open(IDE_CACHE);
+  let kept = await cache.match(key);
+  if (!kept && (await askPage(hex, at))) kept = await cache.match(key);
+  return kept ?? new Response("not a file of this IDE, or not held and not reachable now", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET" || new URL(request.url).origin !== location.origin) return;
+  const ide = IDE.exec(new URL(request.url).pathname);
+  if (ide) return event.respondWith(ideFile(request, ide[1], ide[2]));
   event.respondWith((async () => {
     if (request.mode === "navigate") {
       // A navigation is where a page begins, so it is where the newest whole release is taken up.

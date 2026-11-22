@@ -14,6 +14,41 @@ const playwright = await import(pathToFileURL(moduleAt).href);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".gz": "application/gzip", ".holo": "application/octet-stream" };
 
+// A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label
+// the label of that listing. Its page does what an IDE inside a holospace does: it takes what it is
+// handed and uses only that.
+const standIn = await (async () => {
+  const { labelOf } = await import("../store.mjs");
+  const enc = new TextEncoder();
+  const main = `
+    const host = window.holospaceHost ?? window.parent.holospaceHost;
+    const out = (window.result = { keys: Object.keys(host).sort() });
+    try {
+      const enc = new TextEncoder();
+      await host.space.workspace.writeFiles({ "src/App.lex.tex": enc.encode("edited in the IDE") });
+      out.read = new TextDecoder().decode(await host.space.workspace.readFile("src/App.lex.tex"));
+      out.bench = (await host.files.workbench(host.space.workspace).readdir({ path: "/workspace" })).map(([name]) => name);
+      out.late = await (await fetch(new URL("./late.txt", import.meta.url))).text();
+      out.missing = (await fetch(new URL("./not-listed.txt", import.meta.url))).status;
+      out.replace = await host.replace(host.app.holo);
+      const altered = host.app.holo.slice(); altered[altered.length >> 1] ^= 1;
+      out.altered = await host.replace(altered);
+      out.app = { address: host.app.address, name: host.app.name, bytes: host.app.holo.length };
+      out.space = { id: host.space.id, address: host.space.address };
+      out.writable = host.store.writable;
+      out.more = [typeof host.h, typeof host.openHolospace, typeof host.kernels].join(",");
+    } catch (error) { out.error = String(error?.code ?? error?.message ?? error); }
+    out.done = true;`;
+  const files = new Map([
+    ["edit/ide/index.html", enc.encode('<!doctype html><meta charset="utf-8"><title>A stand-in IDE</title><script type="module" src="./main.mjs"></script>')],
+    ["edit/ide/main.mjs", enc.encode(main)],
+    ["edit/ide/late.txt", enc.encode("admitted when it was first asked for")],
+  ]);
+  const listing = enc.encode(JSON.stringify({ schema: "prism-ide/offline-site/1", commit: "0".repeat(40), files: Object.fromEntries([...files].map(([path, bytes]) => [path, { kappa: labelOf(bytes), bytes: bytes.length }])), parts: { workbench: ["edit/ide/index.html", "edit/ide/main.mjs"] } }));
+  files.set("offline.json", listing);
+  return { files, label: labelOf(listing), asked: [], labelOf };
+})();
+
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
 let down = false;
 // A later release: the same files under another version, as precache.json would say after a deploy.
@@ -38,6 +73,13 @@ const server = createServer(async (request, response) => {
       const manifest = JSON.parse(await readFile(join(root, "precache.json"), "utf8"));
       response.setHeader("content-type", types[".json"]);
       return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later` }));
+    }
+    if (pathname.startsWith("/stand-in-ide/")) {
+      const path = pathname.slice("/stand-in-ide/".length);
+      standIn.asked.push(path);
+      if (!standIn.files.has(path)) { response.statusCode = 404; return response.end("not published"); }
+      response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
+      return response.end(standIn.files.get(path));
     }
     // A page that is not the shell: it has nothing but an import of the library.
     if (pathname === "/other-page.html") {
@@ -732,6 +774,90 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await page.waitForFunction((n) => window.holospace.answers.length > n, before);
         assert.equal(await page.evaluate(() => window.holospace.answers.at(-1)), opened.exampleAnswer, fixture);
       }
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Phase 3, interfaces 6 to 8: an app in its own holospace, and the IDE loaded into it by one label.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app's holospace opens it verified, and "Edit" loads the IDE by its label, hands it only this app's things, and refuses a changed byte`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
+      const address = standIn.labelOf(holo);
+      const link = `${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${url}stand-in-ide/`;
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const framed = async () => {
+        await page.waitForFunction(() => { try { return document.getElementById("ide").contentWindow.result?.done === true; } catch { return false; } }, null, { timeout: 60_000 });
+        return page.evaluate(() => JSON.parse(JSON.stringify(document.getElementById("ide").contentWindow.result)));
+      };
+      await page.goto(link);
+      await ready();
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
+      assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
+      assert.match(opened.app.id, /^blake3:[0-9a-f]{64}$/);
+
+      // Edit: the IDE by its label.
+      standIn.asked.length = 0;
+      const first = await page.evaluate(() => window.holospace.edit());
+      assert.equal(first.error, undefined, JSON.stringify(first));
+      assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
+      assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);
+      const result = await framed();
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      // It is handed this app's things by name, and nothing else of the library.
+      assert.deepEqual(result.keys, ["app", "files", "replace", "run", "space", "store", "view"]);
+      assert.equal(result.more, "undefined,undefined,undefined");
+      assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length });
+      assert.deepEqual(result.space, { id: opened.app.id, address });
+      // Interface 8: what it saves is in the app's own workspace, through the provider it was handed.
+      assert.equal(result.read, "edited in the IDE");
+      assert.deepEqual(result.bench, ["src"]);
+      // A listed file the first load did not bring is admitted when asked for; one not listed does not exist.
+      assert.equal(result.late, "admitted when it was first asked for");
+      assert.equal(result.missing, 404);
+      assert.ok(!standIn.asked.includes("edit/ide/not-listed.txt"), "a path the listing does not name is never asked of the source");
+      // Interface 7: nothing replaces the running app on a page's word. The holospace judged the bytes itself.
+      assert.deepEqual(result.replace, { replaced: false, reason: "proof.unjudged", judged: { sealed: true, vectors: { passed: 27, total: 27 }, reproved: null, sources: null } });
+      assert.equal(result.altered.replaced, false);
+      assert.match(result.altered.reason, /^holo\./);
+      assert.equal(result.altered.judged.sealed, false);
+
+      // A return visit: the IDE's files come from this browser, and the source is not asked.
+      await page.reload();
+      await ready();
+      standIn.asked.length = 0;
+      const again = await page.evaluate(() => window.holospace.edit());
+      assert.deepEqual([again.error, again.fetched], [undefined, 0], JSON.stringify(again));
+      assert.equal((await framed()).read, "edited in the IDE");
+      assert.deepEqual(standIn.asked, []);
+
+      // Planted: one byte changed in the IDE's files as this browser keeps them. It is not opened.
+      await page.reload();
+      await ready();
+      await page.evaluate(async (key) => {
+        const cache = await caches.open("holospace-ide");
+        const bytes = new Uint8Array(await (await cache.match(key)).arrayBuffer());
+        bytes[10] ^= 1;
+        await cache.put(key, new Response(bytes, { headers: { "content-type": "text/javascript" } }));
+      }, `${url}ide/${standIn.label.slice(7)}/edit/ide/main.mjs`);
+      const refused = await page.evaluate(() => window.holospace.edit());
+      assert.equal(refused.error, "ide.altered", JSON.stringify(refused));
+      assert.equal(await page.evaluate(() => document.getElementById("ide-mount").hidden), true);
+      // Asked again, the true file is fetched afresh and the IDE opens.
+      const afresh = await page.evaluate(() => window.holospace.edit());
+      assert.deepEqual([afresh.error, afresh.fetched], [undefined, 1], JSON.stringify(afresh));
+      assert.equal((await framed()).done, true);
+
+      // Planted: another app's label in the link. The bytes are not that app, and nothing opens.
+      await page.goto(`${url}space.html#app=blake3:${"cd".repeat(32)}&holo=./fixtures/evaluator-loan.holo`);
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, window.holospace.verdict]), ["app.altered", null, null]);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
