@@ -119,7 +119,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(wrong.error, "admission.rejected");
 
       // The kernels answer from the page as they do in Node.
-      assert.equal(await page.evaluate(() => window.holospace.decide("capabilityGate", "network yes no yes yes yes node")), "relayed");
+      assert.equal(await page.evaluate(() => window.holospace.decide("capabilityGate", "network yes no yes yes yes node no")), "relayed");
 
       // Offline: the service worker has kept everything the first visit used.
       // One visit is enough: the worker keeps the whole shell at install, and the app as it passed.
@@ -168,7 +168,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await view.locator("#submit").click();
         await view.locator("#result", { hasText: answer }).waitFor();
       };
-      await ask("gate network yes no yes yes yes node", "relayed");
+      await ask("gate network yes no yes yes yes node no", "relayed");
       await ask("lifecycle suspended 2 1 resume", "refused");
       assert.equal(await page.evaluate(() => window.holospace.intents), 2, "both answers came through the shell, from the verified app");
 
@@ -763,7 +763,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const files = holospace.workspace("carried");
         await files.writeFiles({ "src/A.lex.tex": enc.encode("a"), "lexlean.toml": enc.encode("t") });
         const provider = holospace.workbench(files);
-        return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab") };
+        return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab no") };
       });
       const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
       assert.equal(result.address, pinned.sha256);
@@ -808,7 +808,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         out.label = await files.label();
         out.mounted = await holospace.workbench(files).readdir({ path: "/workspace/src" });
         // Permission: one line to the gate.
-        out.gate = [await holospace.permission("read yes no no yes yes tab"), await holospace.permission({ resource: "write", declared: false, denied: false, trusted: true, inscope: true, granted: true, route: "tab" }), await holospace.permission("nonsense")];
+        out.gate = [await holospace.permission("read yes no no yes yes tab no"), await holospace.permission({ resource: "write", declared: false, denied: false, trusted: true, inscope: true, granted: true, route: "tab", own: false }), await holospace.permission("nonsense")];
         return out;
       });
       const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));

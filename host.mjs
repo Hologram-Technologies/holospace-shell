@@ -66,6 +66,8 @@ export function lifeOf(kernels, from = { phase: "provisioned", saved: 0 }) {
 }
 
 const RESOURCES = ["show", "read", "write", "network", "secrets", "exec"];
+/** Where a holospace's own storage is, as a gate target: every target under it is its own, and no other is. */
+export const ownStorageOf = (space) => `own/${space.id.slice(space.id.indexOf(":") + 1)}/`;
 const yes = (flag) => (flag ? "yes" : "no");
 
 /**
@@ -146,9 +148,12 @@ export function createHost(kernels, { grants = { granted: () => false, denied: (
   async function gate(space, resource, target = "", route = "tab") {
     known(space);
     if (!RESOURCES.includes(resource)) refuse("host.resource", `${resource} is not a resource`);
+    // A holospace's own storage is the targets under the prefix its identity gives, and nothing else is.
+    // The kernel proves what follows from "own"; that it is said correctly here is tested, not proved.
+    const own = String(target).startsWith(ownStorageOf(space));
     const scope = space.scopes[resource];
-    const inscope = scope === undefined ? false : scope.some((prefix) => String(target).startsWith(prefix));
-    const request = [resource, yes(space.capabilities.includes(resource)), yes(grants.denied(space.id, resource, target)), yes(space.trusted), yes(inscope), yes(grants.granted(space.id, resource, target)), route].join(" ");
+    const inscope = own || (scope === undefined ? false : scope.some((prefix) => String(target).startsWith(prefix)));
+    const request = [resource, yes(space.capabilities.includes(resource)), yes(grants.denied(space.id, resource, target)), yes(space.trusted), yes(inscope), yes(grants.granted(space.id, resource, target)), route, yes(own)].join(" ");
     return say("capabilityGate", request, await kernels.capabilityGate.decide(request));
   }
 

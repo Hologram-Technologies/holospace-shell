@@ -3,7 +3,7 @@
 // written reading of its rules.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARCHITECTURES, canonical, createHost, identityOf, lifeOf, preimageOf } from "../host.mjs";
+import { ARCHITECTURES, canonical, createHost, identityOf, lifeOf, ownStorageOf, preimageOf } from "../host.mjs";
 import { json, kernels, reference } from "./helpers.mjs";
 
 const definition = { image: "sha256:" + "ab".repeat(32), features: ["git", "node"], memory: 512, env: { LANG: "C", TERM: "xterm" } };
@@ -178,8 +178,11 @@ test("capability gate in the host: for every combination of facts the host asks 
   for (const resource of ["show", "read", "write", "network", "secrets", "exec"]) for (const declared of [false, true]) for (const denied of [false, true]) for (const trusted of [false, true]) for (const inscope of [false, true]) for (const granted of [false, true]) for (const route of ["tab", "extension", "node"]) {
     const host = createHost(kernels, { grants: { granted: () => granted, denied: () => denied } });
     const space = await host.provision({ n: cases }, "riscv64", { capabilities: declared ? [resource] : [], scopes: inscope ? { [resource]: ["in/"] } : { [resource]: ["elsewhere/"] }, trusted });
-    const want = expect({ resource, declared: declared ? "yes" : "no", denied: denied ? "yes" : "no", trusted: trusted ? "yes" : "no", inscope: inscope ? "yes" : "no", granted: granted ? "yes" : "no", route });
+    const want = expect({ resource, declared: declared ? "yes" : "no", denied: denied ? "yes" : "no", trusted: trusted ? "yes" : "no", inscope: inscope ? "yes" : "no", granted: granted ? "yes" : "no", route, own: "no" });
     assert.equal(await host.gate(space, resource, "in/target", route), want);
+    // The same facts for a target in the holospace's own storage: in scope by being its own, whatever its scopes say.
+    const wantOwn = expect({ resource, declared: declared ? "yes" : "no", denied: denied ? "yes" : "no", trusted: trusted ? "yes" : "no", inscope: "yes", granted: granted ? "yes" : "no", route, own: "yes" });
+    assert.equal(await host.gate(space, resource, `${ownStorageOf(space)}target`, route), wantOwn);
     cases++;
   }
   assert.equal(cases, 576);

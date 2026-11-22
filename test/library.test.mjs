@@ -85,12 +85,17 @@ test("permission: one line to the gate, and the named form writes the same line"
   const holospace = await fresh();
   const spec = await json(SPECS.capabilityGate);
   const expect = reference(spec);
-  const fields = { resource: "read", declared: true, denied: false, trusted: false, inscope: true, granted: true, route: "tab" };
-  assert.equal(permissionLine(fields), "read yes no no yes yes tab");
+  const fields = { resource: "read", declared: true, denied: false, trusted: false, inscope: true, granted: true, route: "tab", own: false };
+  assert.equal(permissionLine(fields), "read yes no no yes yes tab no");
   assert.equal(await holospace.permission(fields), "allow");
-  assert.equal(await holospace.permission("read yes no no yes yes tab"), "allow");
+  assert.equal(await holospace.permission("read yes no no yes yes tab no"), "allow");
+  // The line of the kernel before this one, seven words, is not a request any more.
+  assert.equal(await holospace.permission("read yes no no yes yes tab"), "invalid");
+  // Own storage: written with no grant; never more than read and write.
+  assert.equal(await holospace.permission({ ...fields, resource: "write", granted: false, own: true }), "allow");
+  assert.equal(await holospace.permission({ ...fields, resource: "exec", trusted: true, granted: false, own: true }), "ask");
   // Nothing granted is never allowed; a refusal wins; network through an extension is relayed, not allowed.
-  assert.equal(await holospace.permission({ ...fields, granted: false }), expect({ resource: "read", declared: "yes", denied: "no", trusted: "no", inscope: "yes", granted: "no", route: "tab" }));
+  assert.equal(await holospace.permission({ ...fields, granted: false }), expect({ resource: "read", declared: "yes", denied: "no", trusted: "no", inscope: "yes", granted: "no", route: "tab", own: "no" }));
   assert.notEqual(await holospace.permission({ ...fields, granted: false }), "allow");
   assert.equal(await holospace.permission({ ...fields, denied: true }), "deny");
   assert.equal(await holospace.permission({ ...fields, resource: "network", trusted: true, route: "extension" }), "relayed");

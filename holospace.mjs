@@ -13,13 +13,14 @@
 //   Open and run  holospace.open(bytes)                the launch verdict and, only when verified, dispatch, view or a session
 //                 holospace.run(opened)                a runner: one request in, its answers out, sessions kept by a journal
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
+//                 holospace.storage(space)             a holospace's own storage: read and written with no grant
 //   Permission    holospace.permission(line)           one request line to the gate kernel, one word back
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
 import { openKernels, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
-import { ARCHITECTURES, createHost, identityOf } from "./host.mjs";
+import { ARCHITECTURES, createHost, identityOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
 import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
@@ -30,7 +31,7 @@ import { viewDocument, viewFiles, serveIntents, VIEW_POLICY } from "./view.mjs";
 export {
   ARCHITECTURES, FILE_RESOURCE, STEPS_MAXIMUM, VIEW_POLICY,
   asBytes, asText, buildOf, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  openApp, openKernels, openStore, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  openApp, openKernels, openStore, ownStorageOf, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
@@ -46,6 +47,7 @@ export const PERMISSION_FIELDS = Object.freeze({
   inscope: ["no", "yes"],
   granted: ["no", "yes"],
   route: ["tab", "extension", "node"],
+  own: ["no", "yes"],
 });
 
 /** A request line for the gate from named fields. A field left out or misspelt is refused here, not guessed. */
@@ -121,6 +123,16 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
       const files = workspaceProvider(folder);
       const provider = space === null ? files : gatedProvider(files, (resource, path) => host.gate(space, resource, `workspace/${name}/${path}`));
       return Object.assign(Object.create(null), provider, { label: folder.label });
+    },
+    /**
+     * A holospace's own storage: a folder kept in the store under its identity, behind the gate. The
+     * kernel allows a holospace to read and write there with no grant, when it declares read and write
+     * and the user has not refused it; nothing else of the store is reached through it.
+     */
+    storage(space) {
+      const prefix = ownStorageOf(space);
+      const folder = storeFolder(store, `own-${prefix.slice(4, 62)}`);
+      return Object.assign(Object.create(null), gatedProvider(workspaceProvider(folder), (resource, path) => host.gate(space, resource, `${prefix}${path}`)), { label: folder.label });
     },
     /** Any provider behind the gate, for a holospace: `target(path)` is what the gate's scope is matched against. */
     gated: (provider, space, target = (path) => path) => gatedProvider(provider, (resource, path) => host.gate(space, resource, target(path))),

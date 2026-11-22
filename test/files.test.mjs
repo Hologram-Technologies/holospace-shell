@@ -35,9 +35,9 @@ test("a holospace's file requests go through the gate kernel: in scope and grant
   // The kernel was asked, with the facts the host computed: resource declared denied trusted inscope granted route.
   const asked = holospace.host.log.filter((entry) => entry.kernel === "capabilityGate");
   assert.deepEqual(asked.map((entry) => [entry.request, entry.answer]), [
-    ["write yes no yes yes yes tab", "allow"],
-    ["read yes no yes yes yes tab", "allow"],
-    ["read yes no yes yes yes tab", "allow"],
+    ["write yes no yes yes yes tab no", "allow"],
+    ["read yes no yes yes yes tab no", "allow"],
+    ["read yes no yes yes yes tab no", "allow"],
   ]);
 
   // Planted: a write outside the scope its grant covers. Reading there is in scope; writing is not.
@@ -77,6 +77,42 @@ test("an undeclared capability and an untrusted holospace write nothing", async 
   const untrusted = holospace.workspace("main", { space: await holospace.host.provision({ name: "untrusted" }, "riscv64", { ...scoped, trusted: false }) });
   await assert.rejects(untrusted.writeFile("src/a.txt", enc.encode("a")), refuses("fs.denied", "deny"));
   assert.deepEqual(await untrusted.readDirectory(""), []);
+});
+
+test("a holospace reads and writes its own storage with no grant, trusted or not, and nothing else by it", async () => {
+  const holospace = await open({ granted: () => false, denied: () => false });
+  const declared = { capabilities: ["read", "write", "exec"], scopes: {}, trusted: false };
+  const one = await holospace.host.provision({ name: "extension-one" }, "riscv64", declared);
+  const two = await holospace.host.provision({ name: "extension-two" }, "riscv64", declared);
+  const mine = holospace.storage(one);
+  await mine.writeFile("state/settings.json", enc.encode("{}"));
+  await mine.writeFiles({ "log/a.txt": enc.encode("a"), "log/b.txt": enc.encode("b") });
+  assert.equal(dec.decode(await mine.readFile("state/settings.json")), "{}");
+  // The kernel was told it is the holospace's own, and nothing was granted: resource declared denied trusted inscope granted route own.
+  const asked = holospace.host.log.filter((entry) => entry.kernel === "capabilityGate");
+  assert.deepEqual([asked[0].request, asked[0].answer], ["write yes no no yes no tab yes", "allow"]);
+  assert.ok(asked.every((entry) => entry.request.endsWith(" yes") && entry.answer === "allow"));
+  // Another holospace's storage is another folder: it sees none of this, and its own is empty.
+  assert.deepEqual(await holospace.storage(two).readDirectory(""), []);
+  assert.notEqual(await holospace.storage(two).label(), await mine.label());
+  // The same holospace has no such leave anywhere else: a workspace still needs a grant.
+  await assert.rejects(holospace.workspace("main", { space: one }).readFile("a.txt"), refuses("fs.denied", "deny"));
+  // Its own storage is its own target only: the other's prefix, asked for by this one, is not "own".
+  const { ownStorageOf } = await import("../holospace.mjs");
+  assert.equal(await holospace.host.gate(one, "write", `${ownStorageOf(one)}x`), "allow");
+  assert.equal(await holospace.host.gate(one, "write", `${ownStorageOf(two)}x`), "deny");
+  assert.equal(await holospace.host.gate(one, "exec", `${ownStorageOf(one)}x`), "deny", "untrusted, and own storage covers read and write only");
+  assert.notEqual(ownStorageOf(one), ownStorageOf(two));
+});
+
+test("own storage is refused to a holospace that does not declare it, and a refusal by the user wins", async () => {
+  const undeclared = await open({ granted: () => true, denied: () => false });
+  const space = await undeclared.host.provision({ name: "x" }, "riscv64", { capabilities: ["read"], scopes: {}, trusted: true });
+  await assert.rejects(undeclared.storage(space).writeFile("a.txt", enc.encode("a")), refuses("fs.denied", "deny"));
+  assert.deepEqual(await undeclared.storage(space).readDirectory(""), []);
+  const refused = await open({ granted: () => true, denied: () => true });
+  const other = await refused.host.provision({ name: "x" }, "riscv64", { capabilities: ["read", "write"], scopes: {}, trusted: true });
+  await assert.rejects(refused.storage(other).readDirectory(""), refuses("fs.denied", "deny"));
 });
 
 test("the workbench reads a gate refusal as NoPermissions, and any folder can stand behind the gate", async () => {
