@@ -763,12 +763,15 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const files = holospace.workspace("carried");
         await files.writeFiles({ "src/A.lex.tex": enc.encode("a"), "lexlean.toml": enc.encode("t") });
         const provider = holospace.workbench(files);
-        return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab no") };
+        return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab no"), extension: await holospace.extensionGate({ resource: "write", declared: ["read", "write"], denied: false, trusted: false, granted: false, target: "/user/globalStorage/pub.ext/state.json", workspace: "/workspace", storage: ["/user/globalStorage/pub.ext"] }), undeclared: (await holospace.extensionGate({ resource: "network", declared: ["read"], denied: false, trusted: true, granted: true, target: "/workspace/a", workspace: "/workspace", storage: ["/user/globalStorage/pub.ext"] })).answer };
       });
       const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
       assert.equal(result.address, pinned.sha256);
       assert.deepEqual(result.names, ["lexlean.toml", "src"]);
       assert.equal(result.gate, "allow");
+      // An editor extension's own storage, written with no grant and untrusted; and the planted undeclared request.
+      assert.deepEqual(result.extension, { answer: "allow", place: "storage", line: "write yes no no yes no tab yes" });
+      assert.equal(result.undeclared, "deny");
       // The store's worker came from the carried files too: nothing the page asked for was missing.
       assert.deepEqual(missing.filter((path) => path !== "/favicon.ico"), []);
       assert.deepEqual(errors, []);

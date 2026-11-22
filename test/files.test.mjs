@@ -115,6 +115,58 @@ test("own storage is refused to a holospace that does not declare it, and a refu
   await assert.rejects(refused.storage(other).readDirectory(""), refuses("fs.denied", "deny"));
 });
 
+// Prism IDE's own gate (model/ide-capability-gate, version 3), as its session stated its seven rules.
+function ideGate({ resource, declared, denied, trusted, target, granted }) {
+  if (denied) return "deny";
+  if (!declared) return "deny";
+  if (target === "outside") return "deny";
+  if (target === "storage" && (resource === "read" || resource === "write")) return "allow";
+  if (!trusted && ["write", "network", "secrets", "exec"].includes(resource)) return "deny";
+  return granted ? "allow" : "ask";
+}
+
+test("an editor extension's request is answered as Prism IDE's own gate answers it, for every request it can make", async () => {
+  const { extensionLine, placeOf } = await import("../holospace.mjs");
+  const holospace = await open({ granted: () => false, denied: () => false });
+  const roots = { workspace: "/workspace", storage: ["/user/globalStorage/pub.ext", "/logs/pub.ext"] };
+  const targets = { outside: "/secret/token.txt", workspace: "/workspace/src/a.txt", storage: "/user/globalStorage/pub.ext/state.json" };
+  let cases = 0;
+  for (const resource of ["show", "read", "write", "network", "secrets", "exec"]) for (const declared of [false, true]) for (const denied of [false, true]) for (const trusted of [false, true]) for (const granted of [false, true]) for (const target of Object.keys(targets)) {
+    const facts = { resource, declared, denied, trusted, granted, target: targets[target], ...roots };
+    const got = await holospace.extensionGate(facts);
+    assert.equal(got.place, target);
+    assert.equal(got.answer, ideGate({ resource, declared, denied, trusted, target, granted }), got.line);
+    // The manifest's list of resources says the same as yes or no for this one.
+    assert.equal(extensionLine({ ...facts, declared: declared ? ["show", resource] : ["none"] }).line, got.line);
+    cases++;
+  }
+  assert.equal(cases, 288);
+  // The planted defect of the joint plan: a resource the manifest does not declare, whatever else holds.
+  assert.deepEqual(await holospace.extensionGate({ resource: "network", declared: ["read", "write"], denied: false, trusted: true, granted: true, target: targets.workspace, ...roots }), { answer: "deny", place: "workspace", line: "network no no yes yes yes tab no" });
+  // "ask" comes back as it is: nothing was decided, and the editor owns the question.
+  assert.equal((await holospace.extensionGate({ resource: "exec", declared: true, denied: false, trusted: true, granted: false, target: targets.workspace, ...roots })).answer, "ask");
+  // Its log folder is its own too; another extension's storage is not.
+  assert.equal(placeOf("/logs/pub.ext/today.log", roots), "storage");
+  assert.equal(placeOf("/user/globalStorage/other.ext/state.json", roots), "outside");
+  assert.equal(placeOf("/user/globalStorage/pub.ext", roots), "storage");
+});
+
+test("a target that could name another place than it says is outside, and a root that would claim everything is refused", async () => {
+  const { placeOf, extensionLine } = await import("../holospace.mjs");
+  const roots = { workspace: "/workspace", storage: ["/user/globalStorage/pub.ext"] };
+  for (const target of ["/user/globalStorage/pub.ext/../other.ext/x", "/user/globalStorage/pub.extra/x", "/workspace/../secret", "/workspace/./a", "/workspace//a", "workspace/a", "", "/user/globalStorage/pub.ext\\..\\x", "/workspacex/a", null, undefined, 7, "/"]) {
+    assert.equal(placeOf(target, roots), "outside", JSON.stringify(target));
+  }
+  assert.equal(placeOf("/workspace/a/", roots), "workspace");
+  assert.equal(placeOf("/anything", { storage: [] }), "outside");
+  for (const bad of [{ workspace: "/", storage: [] }, { workspace: "/workspace", storage: ["/"] }, { workspace: "/workspace", storage: [""] }, { workspace: "relative", storage: [] }, { workspace: "/workspace", storage: ["/a/../b"] }]) {
+    assert.throws(() => placeOf("/workspace/a", bad), (error) => error.code === "permission.field", JSON.stringify(bad));
+  }
+  // A fact left out is refused, not guessed.
+  assert.throws(() => extensionLine({ resource: "read", declared: true, denied: false, trusted: true, target: "/workspace/a", ...roots }), (error) => error.code === "permission.field");
+  assert.throws(() => extensionLine({ resource: "format", declared: true, denied: false, trusted: true, granted: true, target: "/workspace/a", ...roots }), (error) => error.code === "permission.field");
+});
+
 test("the workbench reads a gate refusal as NoPermissions, and any folder can stand behind the gate", async () => {
   const holospace = await open(everything);
   const space = await holospace.host.provision({ name: "machine-user" }, "riscv64", { capabilities: ["read"], scopes: { read: ["machine/"] }, trusted: true });

@@ -15,6 +15,7 @@
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
 //                 holospace.storage(space)             a holospace's own storage: read and written with no grant
 //   Permission    holospace.permission(line)           one request line to the gate kernel, one word back
+//                 holospace.extensionGate(facts)       the same for an editor extension, from the editor's own facts
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
@@ -57,6 +58,46 @@ export function permissionLine(fields) {
     if (!words.includes(word)) refuse("permission.field", `${name} is ${JSON.stringify(fields?.[name])}; it is one of ${words.join(", ")}`);
     return word;
   }).join(" ");
+}
+
+// An absolute path as segments, or null for one that could name another place than it says.
+const segmentsOf = (path) => {
+  if (typeof path !== "string" || !path.startsWith("/") || /[\u0000-\u001f\u007f\\]/.test(path)) return null;
+  const parts = path.replace(/\/+$/, "").split("/").slice(1);
+  return parts.some((part) => part === "" || part === "." || part === "..") ? (path === "/" ? [] : null) : parts;
+};
+
+/**
+ * Where an editor extension's target is: "storage" (its own storage or log folder), "workspace", or
+ * "outside". `workspace` is the workspace's root and `storage` the extension's own roots, all
+ * absolute paths. A target that is not a plain absolute path (a "..", a backslash) is outside. A
+ * root must be a folder below "/", or it would claim everything.
+ */
+export function placeOf(target, { workspace, storage = [] } = {}) {
+  const rootOf = (name, value) => {
+    const parts = segmentsOf(value);
+    if (parts === null || parts.length === 0) refuse("permission.field", `${name} is ${JSON.stringify(value)}; it is an absolute path of a folder`);
+    return parts;
+  };
+  const own = (Array.isArray(storage) ? storage : [storage]).map((value) => rootOf("a storage root", value));
+  const shared = workspace === undefined || workspace === null ? null : rootOf("the workspace root", workspace);
+  const at = segmentsOf(target);
+  if (at === null) return "outside";
+  const under = (parts) => parts.length <= at.length && parts.every((part, i) => part === at[i]);
+  if (own.some(under)) return "storage";
+  return shared !== null && under(shared) ? "workspace" : "outside";
+}
+
+/**
+ * An editor extension's request as a line for the gate. The facts are the editor's: `declared` is
+ * the resources the extension's manifest declares (or yes/no for this one), `denied` and `granted`
+ * the user's standing answers for this extension and resource, `trusted` the editor's own word.
+ * Its own storage is in scope and its own; the workspace is in scope; anything else is not.
+ */
+export function extensionLine({ resource, declared, denied, trusted, granted, target, workspace, storage, route = "tab" } = {}) {
+  const place = placeOf(target, { workspace, storage });
+  const has = Array.isArray(declared) ? declared.includes(resource) : declared;
+  return { place, line: permissionLine({ resource, declared: has, denied, trusted, inscope: place !== "outside", granted, route, own: place === "storage" }) };
 }
 
 /**
@@ -141,6 +182,15 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants }
      * workbench watches, changes made behind it are found by comparing the folder, and announced.
      */
     workbench: (provider, options) => workbenchProvider(provider, { digest: labelOf, ...options }),
+    /**
+     * The gate's answer for an editor extension's request (see extensionLine): { answer, place, line }.
+     * The answer is the kernel's word and is handed back as it is: on "ask" nothing has been decided,
+     * and the editor, which owns the question to the user, asks and comes back with `granted` or `denied`.
+     */
+    async extensionGate(facts) {
+      const { place, line } = extensionLine(facts);
+      return { answer: await kernels.capabilityGate.decide(line), place, line };
+    },
     /** One request line to the gate kernel: allow, relayed, ask, deny, or invalid for a line it does not admit. */
     permission: (line) => kernels.capabilityGate.decide(typeof line === "string" ? line : permissionLine(line)),
     /** Fetch bytes by `blake3:` or `sha256:` name from sources; admission decides what happens to each response. */
