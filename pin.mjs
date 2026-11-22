@@ -7,7 +7,7 @@
 //   node pin.mjs --check   only say whether the published kernel is the pinned one
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { openKernels, sha256 } from "./kernel.mjs";
+import { kappa, openKernels, sha256 } from "./kernel.mjs";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const checkOnly = process.argv.includes("--check");
@@ -17,21 +17,24 @@ const pinned = JSON.parse(await readFile(at("./kernels/kernel.json"), "utf8"));
 const response = await fetch(pinned.source, { cache: "no-store", signal: AbortSignal.timeout(60_000) });
 if (!response.ok) throw new Error(`${pinned.source} answered ${response.status}`);
 const bytes = new Uint8Array(await response.arrayBuffer());
+// The pin is the BLAKE3 label. The SHA-256 is the name the kernel's publisher lists and signs by: it is
+// written beside the label and checked with it, and is what the branch and the issue are named from.
+const label = kappa(bytes);
 const address = await sha256(bytes);
 
-if (address === pinned.sha256) {
-  console.log(`unchanged: the published kernel is the pinned ${pinned.sha256}`);
+if (label === pinned.blake3) {
+  console.log(`unchanged: the published kernel is the pinned ${pinned.blake3}`);
   await output({ changed: false });
   process.exit(0);
 }
 
 // The published bytes are judged before anything is written. A kernel that fails is never pinned.
-const kernels = await openKernels({ holoBytes: bytes, pin: address });
-console.log(`published: ${address}, verified, ${kernels.vectors} of its ${kernels.vectors} vectors pass`);
-console.log(`pinned:    ${pinned.sha256}`);
+const kernels = await openKernels({ holoBytes: bytes, pin: label, sha256: address });
+console.log(`published: ${label} (${address}), verified, ${kernels.vectors} of its ${kernels.vectors} vectors pass`);
+console.log(`pinned:    ${pinned.blake3}`);
 
 // The commit the kernel's page was last deployed from, as GitHub reports it. It is a note for the
-// reader, not part of the pin: the pin is the SHA-256.
+// reader, not part of the pin: the pin is the BLAKE3 label.
 let commit = null;
 try {
   const repo = new URL(pinned.repository).pathname.slice(1);
@@ -40,9 +43,9 @@ try {
   if (/^[0-9a-f]{40}$/.test(deployments?.[0]?.sha ?? "")) commit = deployments[0].sha.slice(0, 7);
 } catch { /* the note is left out */ }
 
-await output({ changed: true, sha256: address.slice(7), short: address.slice(7, 19), commit: commit ?? "unknown", vectors: kernels.vectors, previous: pinned.sha256.slice(7) });
+await output({ changed: true, blake3: label.slice(7), sha256: address.slice(7), short: address.slice(7, 19), commit: commit ?? "unknown", vectors: kernels.vectors, previous: (pinned.sha256 ?? "").slice(7), previous_blake3: (pinned.blake3 ?? "").slice(7) });
 if (checkOnly) process.exit(0);
 
 await writeFile(at(`./${pinned.holo}`), bytes);
-await writeFile(at("./kernels/kernel.json"), JSON.stringify({ ...pinned, sha256: address, commit }, null, 2) + "\n");
-console.log(`pinned ${address}${commit ? ` (kernel commit ${commit})` : ""}. Run the tests before taking it.`);
+await writeFile(at("./kernels/kernel.json"), JSON.stringify({ holo: pinned.holo, blake3: label, sha256: address, source: pinned.source, repository: pinned.repository, commit }, null, 2) + "\n");
+console.log(`pinned ${label}${commit ? ` (kernel commit ${commit})` : ""}. Run the tests before taking it.`);

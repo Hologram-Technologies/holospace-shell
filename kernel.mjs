@@ -7,6 +7,7 @@
 // it is opened by a fixed rule instead: its bytes must be the pinned ones,
 // verify as a holo, and pass every one of their own acceptance vectors.
 import { loadArchive } from "./vendor/prism-code/src/index.mjs";
+import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -18,15 +19,23 @@ const refuse = (code, message) => { throw Object.assign(new Error(message), { co
 // The shell's name for each kernel, and the word the holo routes on.
 const WORDS = Object.freeze({ launchVerdict: "verdict", admission: "admission", isolation: "isolation", capabilityGate: "gate", lifecycle: "lifecycle" });
 
+/** The κ-label of bytes: BLAKE3, as everywhere in the store. */
+export const kappa = (bytes) => `blake3:${blake3Hex(bytes)}`;
+
 /**
- * Open the kernel. `pin` is the SHA-256 the shell was released with. Returns
- * one object per kernel, each with decide(line): the fields as words separated
- * by single spaces in, one answer word out, "invalid" for a request the
- * kernel does not admit.
+ * Open the kernel. `pin` is the BLAKE3 label the shell was released with: the kernel is named as
+ * everything else here is. `sha256`, when the pin file carries it, is a second name for the same
+ * bytes, kept because the kernel's publisher signs and lists by SHA-256; it is checked too, and
+ * never stands in for the label. Returns one object per kernel, each with decide(line): the
+ * fields as words separated by single spaces in, one answer word out, "invalid" for a request
+ * the kernel does not admit.
  */
-export async function openKernels({ holoBytes, pin }) {
-  const address = await sha256(holoBytes);
+export async function openKernels({ holoBytes, pin, sha256: second = null }) {
+  if (!/^blake3:[0-9a-f]{64}$/.test(pin ?? "")) refuse("kernel.pin", `the kernel's pin is ${JSON.stringify(pin)}, not a BLAKE3 label`);
+  const address = kappa(holoBytes);
   if (address !== pin) refuse("kernel.pin", `the kernel is ${address}, not the pinned ${pin}`);
+  const also = await sha256(holoBytes);
+  if (second !== null && also !== second) refuse("kernel.pin", `the kernel is ${also}, not the ${second} its pin also names`);
   const holo = await loadArchive(holoBytes, { capabilities: null, capabilitySet: undefined, allowUnverified: false });
   if (holo.identities?.verified !== true) refuse("kernel.unverified", "the kernel holo does not verify");
   const replay = await holo.acceptance();
@@ -36,5 +45,5 @@ export async function openKernels({ holoBytes, pin }) {
   for (const [name, word] of Object.entries(WORDS)) {
     kernels[name] = Object.freeze({ name: word, source: "holo", decide: (line) => ask(word, String(line)) });
   }
-  return Object.freeze({ address, fingerprint: holo.identities.archiveFingerprint ?? null, vectors: replay.total, ...kernels });
+  return Object.freeze({ address, sha256: also, fingerprint: holo.identities.archiveFingerprint ?? null, vectors: replay.total, ...kernels });
 }

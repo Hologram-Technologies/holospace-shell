@@ -62,6 +62,7 @@ jobs:
           NODE_TESTS: ${{ steps.node.outcome }}
           BROWSER_TESTS: ${{ steps.browser.outcome }}
           SHA256: ${{ steps.pin.outputs.sha256 }}
+          BLAKE3: ${{ steps.pin.outputs.blake3 }}
           SHORT: ${{ steps.pin.outputs.short }}
           PREVIOUS: ${{ steps.pin.outputs.previous }}
           COMMIT: ${{ steps.pin.outputs.commit }}
@@ -77,7 +78,7 @@ jobs:
           {
             echo "The published Holospace kernel is no longer the pinned one."
             echo
-            echo "- Published: \`sha256:$SHA256\`, kernel commit \`$COMMIT\`"
+            echo "- Published: \`blake3:$BLAKE3\`, which is the pin, also \`sha256:$SHA256\`; kernel commit \`$COMMIT\`"
             echo "- Pinned: \`sha256:$PREVIOUS\`"
             echo "- The new bytes verify as a holo and pass all $VECTORS of their own acceptance vectors (tested)."
             echo "- Node tests: $NODE_TESTS. Browser tests in three engines: $BROWSER_TESTS."

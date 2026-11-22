@@ -43,7 +43,16 @@ test("the kernel is refused unless its bytes are the pinned, verified ones", asy
   await assert.rejects(openKernels({ holoBytes: good, pin: "sha256:" + "0".repeat(64) }), { code: "kernel.pin" });
   const altered = good.slice();
   altered[altered.length >> 1] ^= 1;
-  await assert.rejects(openKernels({ holoBytes: altered, pin: pinned.sha256 }), { code: "kernel.pin" });
+  await assert.rejects(openKernels({ holoBytes: altered, pin: pinned.blake3, sha256: pinned.sha256 }), { code: "kernel.pin" });
+  // The pin is the BLAKE3 label. A SHA-256 in its place is not a pin, even the right one.
+  const whole = await bytes(`../${pinned.holo}`);
+  await assert.rejects(openKernels({ holoBytes: whole, pin: pinned.sha256 }), { code: "kernel.pin" });
+  await assert.rejects(openKernels({ holoBytes: whole, pin: undefined }), { code: "kernel.pin" });
+  // The second name is checked when it is given: the right label with a wrong SHA-256 beside it is refused.
+  await assert.rejects(openKernels({ holoBytes: whole, pin: pinned.blake3, sha256: `sha256:${"0".repeat(64)}` }), { code: "kernel.pin" });
+  // The label alone is enough.
+  const opened = await openKernels({ holoBytes: whole, pin: pinned.blake3 });
+  assert.deepEqual([opened.address, opened.sha256], [pinned.blake3, pinned.sha256]);
   // Even with a pin that matches the altered bytes, they do not verify as a holo.
   await assert.rejects(openKernels({ holoBytes: altered, pin: await sha256(altered) }));
 });

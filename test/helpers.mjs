@@ -17,7 +17,7 @@ export const SPECS = {
 
 export const pinned = await json("../kernels/kernel.json");
 
-export const kernels = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.sha256 });
+export const kernels = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
 
 const holds = (condition, request) => {
   const left = request[condition.field];

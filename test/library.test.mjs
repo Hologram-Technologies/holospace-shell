@@ -16,7 +16,8 @@ const fresh = (map = new Map(), extra = {}) => openHolospace({ base: root, fetch
 test("it opens on the pinned kernel and says which", async () => {
   const holospace = await fresh();
   const pinned = await json("../kernels/kernel.json");
-  assert.equal(holospace.kernel.address, pinned.sha256);
+  assert.equal(holospace.kernel.address, pinned.blake3);
+  assert.equal(holospace.kernel.sha256, pinned.sha256);
   assert.equal(holospace.kernel.commit, pinned.commit);
   assert.ok(holospace.kernel.vectors > 0);
 });

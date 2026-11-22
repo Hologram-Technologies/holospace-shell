@@ -822,7 +822,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         return { address: holospace.kernel.address, kind: holospace.store.kind, durable: holospace.store.durable, names: (await provider.readdir({ path: "/workspace" })).map(([entry]) => entry), gate: await holospace.permission("read yes no yes yes yes tab no"), extension: await holospace.extensionGate({ resource: "write", declared: ["read", "write"], denied: false, trusted: false, granted: false, target: "/user/globalStorage/pub.ext/state.json", workspace: "/workspace", storage: ["/user/globalStorage/pub.ext"] }), undeclared: (await holospace.extensionGate({ resource: "network", declared: ["read"], denied: false, trusted: true, granted: true, target: "/workspace/a", workspace: "/workspace", storage: ["/user/globalStorage/pub.ext"] })).answer };
       });
       const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
-      assert.equal(result.address, pinned.sha256);
+      assert.equal(result.address, pinned.blake3);
       assert.deepEqual(result.names, ["lexlean.toml", "src"]);
       assert.equal(result.gate, "allow");
       // An editor extension's own storage, written with no grant and untrusted; and the planted undeclared request.
@@ -871,7 +871,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         return out;
       });
       const pinned = JSON.parse(await readFile(join(root, "kernels/kernel.json"), "utf8"));
-      assert.equal(result.kernel.address, pinned.sha256);
+      assert.equal(result.kernel.address, pinned.blake3);
       // A store says whether it keeps anything. Where the engine's storage holds writes, it is durable.
       console.log(`# ${name}: a page that imports the library gets a ${result.store.kind} store, ${result.store.durable ? "durable" : "not durable"}`);
       assert.deepEqual(result.loan, ["verified", "evaluator", [result.loan[3]], result.loan[3]]);

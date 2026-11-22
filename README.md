@@ -8,7 +8,7 @@ Live: https://hologram-technologies.github.io/holospace-shell/
 
 ## How it relates to the kernel
 
-Every decision is made by the Holospace kernel, a proved Prism app published from https://github.com/Hologram-Technologies/holospace. This repository holds no rules of its own. `kernels/kernel.json` pins the kernel holo by SHA-256; the shell refuses to start on any other bytes, and replays the kernel's own acceptance vectors before asking it anything.
+Every decision is made by the Holospace kernel, a proved Prism app published from https://github.com/Hologram-Technologies/holospace. This repository holds no rules of its own. `kernels/kernel.json` pins the kernel holo by its BLAKE3 label, as everything in the store is named, and carries its SHA-256 as a second name that is checked with it (the kernel's publisher lists and signs by SHA-256); the shell refuses to start on any other bytes, and replays the kernel's own acceptance vectors before asking it anything.
 
 What the kernel proves is about its rules. That this code does what an answer says is tested here, not proved.
 

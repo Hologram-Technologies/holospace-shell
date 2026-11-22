@@ -4,7 +4,7 @@
 //   const holospace = await openHolospace();
 //
 // It is the same code the shell's own page runs, behind one door, and it decides nothing itself: every
-// answer comes from the Holospace kernel, a proved Prism app this release pins by SHA-256. It gives the
+// answer comes from the Holospace kernel, a proved Prism app this release pins by its BLAKE3 label. It gives the
 // interfaces the build, the IDE and the shell agreed on:
 //
 //   Files         holospace.workspace(name)            a workspace kept in the store, as a file system provider
@@ -126,7 +126,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     return new Uint8Array(await response.arrayBuffer());
   });
   const pinned = JSON.parse(new TextDecoder().decode(await get(at("./kernels/kernel.json"))));
-  const kernels = await openKernels({ holoBytes: await get(at(`./${pinned.holo}`)), pin: pinned.sha256 });
+  const kernels = await openKernels({ holoBytes: await get(at(`./${pinned.holo}`)), pin: pinned.blake3, sha256: pinned.sha256 ?? null });
   const inner = openStore(backing ?? (await bestBacking()), kernels, { discards: () => lock.writable !== false });
 
   // Storage is a cache, and it is written by one tab at a time. The first tab to open the store holds
@@ -223,7 +223,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   };
 
   return Object.freeze({
-    kernel: Object.freeze({ address: kernels.address, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
+    kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
     /**
      * A workspace kept in the store, by name, as a file system provider. `label()` names its current version.
