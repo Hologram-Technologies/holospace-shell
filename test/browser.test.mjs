@@ -556,7 +556,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([booted.space.arch, booted.space.phase], ["riscv64", "running"]);
       assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "kernel, root and layer came in by name, through admission");
       console.log(`# ${name}: Holo Linux ready in ${booted.readyMs} ms (fetch ${booted.timings.fetchMs}, check ${booted.timings.checkMs}, emulator ${booted.timings.loadMs}, disk ${booted.timings.assembleMs}, then the boot)`);
-      assert.match(await page.textContent("#term"), /root@holo/, "the terminal shows the prompt");
+      // xterm.js draws on the next frames, so the drawn prompt is waited for.
+      await page.waitForFunction(() => document.getElementById("term").textContent.includes("root@holo"), null, { timeout: 30_000 });
 
       // It is Debian's bash on Linux 6.6.
       await type("echo sh=$0; cat /etc/debian_version; uname -sr; echo done-$((2*21))");
