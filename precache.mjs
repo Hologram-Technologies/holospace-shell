@@ -42,8 +42,13 @@ async function walk(dir) {
   return out;
 }
 
+/** The paths kept, sorted. It reads no generated file, so it answers before the bundles are built. */
+export async function listed() {
+  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
+}
+
 export async function precache() {
-  const files = [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
+  const files = await listed();
   const hash = createHash("sha256");
   for (const file of files) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
   // "./" is the page under the name a visitor navigates to.
