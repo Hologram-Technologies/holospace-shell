@@ -55,6 +55,8 @@ let down = false;
 let later = false;
 // What /ide.json answers: null is "no default", as a site with no ide.json.
 let ideDefault = null;
+// A Prism store as prism-code push writes one: objects at /store/<64 hex of their label>.
+const storeObjects = new Map();
 const server = createServer(async (request, response) => {
   if (down) return request.socket.destroy();
   try {
@@ -73,6 +75,12 @@ const server = createServer(async (request, response) => {
     }
     // The page's default IDE is answered from here, never from the repository's own ide.json: a test
     // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname.startsWith("/store/")) {
+      const bytes = storeObjects.get(pathname.slice("/store/".length));
+      if (!bytes) { response.statusCode = 404; return response.end("not in the store"); }
+      response.setHeader("content-type", "application/octet-stream");
+      return response.end(bytes);
+    }
     if (pathname === "/ide.json") {
       if (ideDefault === null) { response.statusCode = 404; return response.end("no default"); }
       response.setHeader("content-type", types[".json"]);
@@ -839,7 +847,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(result.missing, 404);
       assert.ok(!standIn.asked.includes("edit/ide/not-listed.txt"), "a path the listing does not name is never asked of the source");
       // Interface 7: nothing replaces the running app on a page's word. The holospace judged the bytes itself.
-      assert.deepEqual(result.replace, { replaced: false, reason: "proof.unjudged", judged: { sealed: true, vectors: { passed: 27, total: 27 }, reproved: null, sources: null } });
+      // The stand-in IDE hands back a holo v5, which carries no proof record: proved again here, it is refused, and nothing is replaced.
+      assert.deepEqual([result.replace.replaced, result.replace.reason, result.replace.judged.sealed, result.replace.judged.vectors, result.replace.judged.reproved.passed], [false, "proof.refused", true, { passed: 27, total: 27 }, false]);
+      assert.match(result.replace.why, /holo v6/);
       assert.equal(result.altered.replaced, false);
       assert.match(result.altered.reason, /^holo\./);
       assert.equal(result.altered.judged.sealed, false);
@@ -1325,6 +1335,71 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await ready();
       const again = await page.evaluate(async () => ({ container: window.holospace.container, c: await window.holospace.ask("d") }));
       assert.deepEqual([again.container.recovered, again.container.lost, again.c], [true, null, [n(3), "abcd"]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const result = await page.evaluate(async () => {
+        const bytesOf = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+        const started = performance.now();
+        const proved = await window.holospace.replace(await bytesOf("./fixtures/template.proof.holo"));
+        const ms = performance.now() - started;
+        const unproved = await window.holospace.replace(await bytesOf("./fixtures/loan.v6.holo"));
+        const altered = await bytesOf("./fixtures/template.proof.holo");
+        altered[altered.length >> 1] ^= 1;
+        const broken = await window.holospace.replace(altered);
+        return { proved: { replaced: proved.replaced, label: proved.label, theorems: proved.judged.reproved?.theorems?.map((t) => t.status) }, ms, unproved: [unproved.replaced, unproved.reason], broken: [broken.replaced, broken.reason], status: document.getElementById("container").textContent };
+      });
+      assert.deepEqual(result.proved, { replaced: true, label: address, theorems: ["proved", "proved"] }, JSON.stringify(result));
+      assert.deepEqual(result.unproved, [false, "proof.refused"]);
+      assert.equal(result.broken[0], false);
+      assert.match(result.status, /^Replaced by the build/);
+      console.log(`# ${name}: a build re-proved by Lean's kernel and swapped in, ${Math.round(result.ms)} ms including the kernel's first opening`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Pull: an app bundle from a Prism store, by its label; the holo it names runs, its model goes into the workspace.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app bundle pulled from a store by its label opens verified with its model in the workspace, and an altered object is refused`, async () => {
+    const enc = new TextEncoder();
+    const put = (bytes) => { const label = standIn.labelOf(bytes); storeObjects.set(label.slice(7), bytes); return label; };
+    const holo = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+    const model = { "lexlean.toml": enc.encode('[package]\nname = "pulled"\n'), "src/Contract.lex.tex": enc.encode("\\begin{lexlean}{Contract}") };
+    const manifest = { schema: "prism/app-bundle/1", starter: null, entry: "src/Contract.lex.tex", model: Object.fromEntries(Object.entries(model).map(([path, bytes]) => [path, put(bytes)])), built: { kind: "holo", holo: put(holo), address: standIn.labelOf(holo), semanticId: null } };
+    const bundle = put(enc.encode(JSON.stringify(manifest)));
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      await page.goto(`${url}space.html#bundle=${bundle}&from=${url}store/`);
+      await ready();
+      const seen = await page.evaluate(async () => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app?.address, pulled: window.holospace.pulled }));
+      assert.deepEqual(seen, { error: null, verdict: "verified", app: standIn.labelOf(holo), pulled: { bundle, files: 2 } });
+      // Planted: one model file altered in the store. Nothing of the bundle is taken.
+      const fileLabel = manifest.model["src/Contract.lex.tex"].slice(7);
+      const kept = storeObjects.get(fileLabel);
+      storeObjects.set(fileLabel, enc.encode("something else"));
+      const fresh = await browser.newPage();
+      await fresh.goto(`${url}space.html#bundle=${bundle}&from=${url}store/`);
+      await fresh.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal(await fresh.evaluate(() => window.holospace.error), "bundle.altered");
+      storeObjects.set(fileLabel, kept);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

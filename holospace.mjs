@@ -29,6 +29,7 @@ import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./ses
 import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, isBytes, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
 import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine, sessionEngine } from "./hologram.mjs";
 import { readObjects } from "./vendor/prism-code/src/uorc.mjs";
+import { kernelPins, pinnedReprover } from "./reprove.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
@@ -37,7 +38,7 @@ import { viewDocument, viewFiles, serveHeight, serveIntents, VIEW_POLICY } from 
 export {
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, STEPS_MAXIMUM, VIEW_POLICY,
   asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  openApp, openKernels, openStore, ownStorageOf, serveHeight, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
@@ -142,7 +143,7 @@ export function projectIdOf(text) {
  *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -209,9 +210,14 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    * is blocked here, by this code (the launch verdict kernel has no word for it yet: tested, not proved).
    * Without `reprove`, `reproved` is null and nothing is said about proofs.
    */
-  const open = async (bytes) => {
+  // "pinned": Lean's kernel from the package's own pins (reprove.mjs), its files at kernelBase (lean-kernel/ beside
+  // the library by default) and kept in this store by label once admitted.
+  if (reprove === "pinned") reprove = pinnedReprover({ base: kernelBase ?? new URL("./lean-kernel/", base), store: { get: (label) => store.getBlob(label), put: (bytes) => (store.writable === false ? null : store.putBlob(bytes)) } });
+  // `prove: false` judges a holo without re-proving it: for a page that opens an app as published, where the
+  // proof matters only when a build is to replace what runs.
+  const open = async (bytes, { prove = true } = {}) => {
     const opened = await openApp(bytes, kernels);
-    if (!reprove) return Object.freeze({ ...opened, reproved: null, proved: false });
+    if (!reprove || !prove) return Object.freeze({ ...opened, reproved: null, proved: false });
     let reproved;
     try { reproved = await reprove(bytes.slice()); } catch (error) { reproved = { passed: false, theorems: [], reason: error?.code ?? error?.message ?? "the proof could not be re-checked" }; }
     const proved = opened.verdict === "verified" && reproved?.passed === true;

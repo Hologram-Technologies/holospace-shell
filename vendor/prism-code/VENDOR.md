@@ -8,3 +8,5 @@
 
 Why not from npm this time: the IDE's site builds with prismpm main, so its holos carry the proof record (#853) and the 0.11.0 reader refuses them (archive.bounds). This copy is taken from the source tree at that commit (`git archive cfdfac22 sdk/npm/prism-code`), by vendor.mjs, unchanged. Re-vendor from npm when a release carries #853.
 `../../fixtures/template.proof.holo` is that site's template app, `blake3:e775ec187a948708664edf88202264b014ff747bf42d6c53dc003a225910c595`, 179043 bytes.
+
+Since prismpm main 877bb454: journey/proof-record.mjs (reprove), journey/prove-core.mjs (openKernelFrom) and journey/model-kernel-pins.mjs (MODEL_KERNEL_FILES) are vendored as further entries, with what they import, unchanged. The rest of src/ is byte for byte as at cfdfac22. `../../lean-kernel/` holds the three files MODEL_KERNEL_FILES names, copied from prismpm at 67ba3a17 (the commit it names); a test holds each to its pin.

@@ -27,15 +27,22 @@ const asked = new URLSearchParams(location.hash.slice(1));
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 
 async function begin() {
-  const address = asked.get("app");
+  // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
+  const h = await openHolospace({ reprove: "pinned" });
+  // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
+  // #bundle=<κ of an app bundle>&from=<store>, or #app=<κ of a holo>&from=<store>. Every object is held to its label.
+  const store = asked.get("from") ? new URL(asked.get("from").replace(/\/*$/, "/"), location.href) : null;
+  if (store !== null && store.protocol !== "https:" && store.hostname !== "localhost" && store.hostname !== "127.0.0.1") refuse("app.from", `${store.href} is not a Prism store this page reads: an https address`);
+  const pulled = asked.get("bundle") ? await pullBundle(asked.get("bundle"), store) : null;
+  const address = pulled?.holo ?? asked.get("app");
   if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
-  const h = await openHolospace();
+  if (pulled && asked.get("app") && asked.get("app") !== address) refuse("app.altered", `the bundle's app is ${address}, not the ${asked.get("app")} this link names`);
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = await h.store.getBlob(address).catch(() => null);
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
   const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   if (bytes === null) {
-    const from = asked.get("holo");
+    const from = asked.get("holo") ?? (store ? new URL(address.slice(7), store).href : null);
     if (from) {
       const response = await fetch(new URL(from, location.href), { cache: "no-store" });
       if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
@@ -49,7 +56,8 @@ async function begin() {
     }
     if (h.store.writable !== false) await h.store.putBlob(bytes);
   }
-  const opened = await h.open(bytes);
+  // The app as published is judged by its verdict; it is not proved again to be shown (that costs the kernel).
+  const opened = await h.open(bytes, { prove: false });
   state.verdict = opened.verdict;
   say("verdict", opened.verdict === "verified" ? `Verified: ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
   $("verdict").dataset.state = opened.verdict === "verified" ? "good" : "bad";
@@ -57,6 +65,9 @@ async function begin() {
   if (opened.verdict !== "verified") return;
   const space = await h.app({ address });
   state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
+  // A pulled bundle carries the app's model: it goes into the app's workspace, where Edit opens it, unless the person already has files there.
+  if (pulled && pulled.files.size > 0 && (await space.workspace.readDirectory("").catch(() => [])).length === 0) await space.workspace.writeFiles([...pulled.files]);
+  state.pulled = pulled ? { bundle: asked.get("bundle"), files: pulled.files.size } : null;
   say("identity", space.id);
   $("about").hidden = false;
 
@@ -93,8 +104,7 @@ async function begin() {
    * re-proved by Lean's kernel here (open() with the library's reprove). No page's word stands in for
    * that. Only a build that verifies and is proved here replaces the running app; it runs in a container
    * of its own, an app's session is carried over by giving it every earlier request, and the old build
-   * is ended. Until this page can re-prove (prism-code's reprove, opened here), every build answers
-   * proof.unjudged and the running app stays.
+   * is ended. The kernel is opened on the first build to judge (lean-kernel/, held to its pins).
    */
   async function replace(holoBytes) {
     const copy = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
@@ -114,6 +124,9 @@ async function begin() {
     state.replaced.push(result);
     return result;
   }
+
+  // For a test or a person at the console: the same call the IDE is handed.
+  window.holospace.replace = replace;
 
   const host = Object.freeze({
     space: Object.freeze({ id: space.id, address, workspace: space.workspace, storage: space.storage, grants: space.grants }),
@@ -157,6 +170,33 @@ async function begin() {
     return state.ide;
   };
   edit.addEventListener("click", () => { window.holospace.edit(); });
+}
+
+/**
+ * An app bundle (prism/app-bundle/1, prism-code push) from a Prism store: its manifest, held to the label the
+ * link names; the model's files, each held to its label; and the label of the built holo. The holo itself is
+ * fetched by the usual path, by its label. A bundle that names no holo is refused: there is nothing to run.
+ */
+async function pullBundle(label, store) {
+  if (!LABEL.test(label)) refuse("bundle.reference", `${JSON.stringify(label)} is not the label of an app bundle`);
+  if (store === null) refuse("bundle.reference", "a bundle is pulled from a store: add &from=<the store's address>");
+  const object = async (kappa, what) => {
+    const response = await fetch(new URL(kappa.slice(7), store), { cache: "no-store" });
+    if (!response.ok) refuse("bundle.missing", `${what} (${kappa}) is not in ${store.href}: it answered ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (labelOf(bytes) !== kappa) refuse("bundle.altered", `${what} from ${store.href} is ${labelOf(bytes)}, not ${kappa}: nothing of it was taken`);
+    return bytes;
+  };
+  let manifest;
+  try { manifest = JSON.parse(new TextDecoder().decode(await object(label, "the bundle's manifest"))); } catch (error) { if (error.code) throw error; refuse("bundle.schema", "the bundle's manifest is not JSON"); }
+  if (manifest?.schema !== "prism/app-bundle/1") refuse("bundle.schema", `the manifest is a ${manifest?.schema}, not a prism/app-bundle/1`);
+  if (manifest.built?.kind !== "holo" || !LABEL.test(manifest.built.holo ?? "")) refuse("bundle.unbuilt", "the bundle carries no built holo, so there is nothing here to run");
+  const files = new Map();
+  for (const [path, kappa] of Object.entries(manifest.model ?? {})) {
+    if (typeof path !== "string" || path.startsWith("/") || path.split("/").includes("..") || !LABEL.test(kappa)) refuse("bundle.path", `the manifest names ${JSON.stringify(path)}, outside the app`);
+    files.set(path, await object(kappa, path));
+  }
+  return { holo: manifest.built.holo, files };
 }
 
 /**
