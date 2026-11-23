@@ -69,7 +69,9 @@ async function begin() {
     container = await h.contain({ bytes, opened, space: space.space });
     runner = container;
     state.container = { id: container.id, limits: container.limits, recovered: container.recovered, lost: container.lost };
-    say("container", container.recovered ? `Running as a container, from the ${container.saved().saved} steps saved on an earlier visit.` : container.lost ? `Running as a container. The history saved earlier could not be taken up (${container.lost}); it starts afresh.` : "Running as a container.");
+    // How it runs is the holospace's business: said in "This holospace". Only what the person should know is said above.
+    say("run-state", container.recovered ? `It runs as a container, and took up the ${container.saved().saved} steps saved on an earlier visit.` : "It runs as a container: its own worker, held to the holospace's limits.");
+    if (container.lost) say("container", `The history saved earlier could not be taken up (${container.lost}); the app starts afresh.`);
     // A page that is hidden or left keeps what it answered: the steps not yet saved are written now.
     const keep = () => { container.flush().catch(() => {}); };
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });

@@ -809,10 +809,13 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
       assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
       // An app that answers each request alone runs as a container: its limits are the holospace's, and its own page answers through it.
-      const contained = await page.evaluate(async () => ({ container: window.holospace.container, limits: window.holospaceHost?.limits ?? null, status: document.getElementById("container").textContent }));
+      const contained = await page.evaluate(async () => ({ container: window.holospace.container, limits: window.holospaceHost?.limits ?? null, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
       assert.deepEqual(contained.container.limits, { memoryMaxBytes: 64 * 1024 * 1024, cpuTimePerEventMs: 2000, storageQuotaBytes: 64 * 1024 * 1024 });
       assert.deepEqual([contained.container.recovered, contained.container.lost], [false, null]);
-      assert.match(contained.status, /^Running as a container\./);
+      // How it runs is said inside "This holospace", not above the app; the app's page has no box of ours around it.
+      assert.equal(contained.status, "");
+      assert.match(contained.runState, /^It runs as a container/);
+      assert.equal(contained.frame, "0px");
       assert.match(opened.app.id, /^blake3:[0-9a-f]{64}$/);
 
       // Edit: the IDE by its label.
