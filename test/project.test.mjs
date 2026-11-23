@@ -69,3 +69,15 @@ test("prism.project's rule: comments and blank lines, then exactly one id line",
   assert.equal(projectIdOf(`id = "${id}"\r\n`), id);
   for (const bad of ["", "# only a comment", `id = "${id}"\nid = "${id}"`, `id = ${id}`, `name = "x"\nid = "${id}"`, `ID = "${id}"`, `id = "${id.toUpperCase()}"`, null]) assert.equal(projectIdOf(bad), null, JSON.stringify(bad));
 });
+
+test("entering with prism.project alone writes that one file and nothing else, so a page can look before it writes", async () => {
+  const map = new Map();
+  const first = await (await open(map)).project({ files: folder(ID) });
+  // A later visit enters with the ID alone: what the workspace held is untouched, and only prism.project is (re)written.
+  const entered = await (await open(map)).project({ files: { [PROJECT_FILE]: marker(ID) } });
+  assert.equal(entered.id, first.id);
+  assert.equal(dec.decode(await entered.workspace.readFile("src/Contract.lex.tex")), MODEL);
+  // In a fresh browser, entering with the ID alone leaves a workspace holding prism.project and nothing more.
+  const fresh = await (await open()).project({ files: { [PROJECT_FILE]: marker("ef".repeat(32)) } });
+  assert.deepEqual((await fresh.workspace.readDirectory("")).map((entry) => entry.name), [PROJECT_FILE]);
+});
