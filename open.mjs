@@ -55,8 +55,12 @@ export async function inspect(bytes) {
   };
   let attestations = 0;
   try {
-    attestations = app.attestations ? app.attestations().length : 0;
-    if (attestations === 0) facts.signature = "absent";
+    const statements = app.attestations ? app.attestations() : [];
+    attestations = statements.length;
+    // A statement with no signature bytes signs nothing. A build since the proof record (prismpm#853)
+    // carries one such: its kernel-proof record, whose claim only re-proving judges, never a signature.
+    const signed = statements.filter((statement) => (statement.envelope?.signatures ?? []).some((entry) => typeof entry?.sig === "string" && entry.sig !== ""));
+    if (signed.length === 0) facts.signature = "absent";
   } catch { /* statements that cannot even be read stay unjudged */ }
   let replay = null;
   if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {

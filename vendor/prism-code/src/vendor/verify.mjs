@@ -47,6 +47,17 @@ const __vendor_assurance_levels = (() => {
       proof: 'https://uor.foundation/prism/proof/v1',
       replay: 'https://uor.foundation/prism/replay/v1',
     }),
+    /**
+     * Claims reported beside the level, never rungs on it: each is on its own axis, and a policy requires it by name
+     * (`require`), independent of `minimum`. Each is granted only by the check run again on the verifier's machine,
+     * never from a record the holo carries. `reproved`: Lean's kernel accepted, just now, a proof of every theorem the
+     * holo's snapshot states, within its declared axioms. `sources`: LexLean, run on the holo's sources, gave the
+     * holo's snapshot.
+     */
+    CLAIMS: freeze(['reproved', 'sources']),
+    CLAIM_NAMES: freeze({ reproved: 're-proved by the kernel', sources: 'sources give the snapshot' }),
+    /** The predicate type of the statement a claim's check reads: the kernel-proof statement a `reprove` re-checks. */
+    CLAIM_PREDICATES: freeze({ reproved: 'https://uor.foundation/prism/kernel-proof/v1' }),
     /** The default policy: this level or above, and the declared world within the granted capabilities. */
     DEFAULT_MINIMUM: 'P2',
     DEFAULT_POLICY: 'default',
@@ -406,9 +417,35 @@ const __vendor_spec = (() => {
     MAGIC_HEX: '554f52430202',
     MANIFEST_SCHEMA: 'prism/holo/6',
     PROVENANCE_SCHEMA: 'prismpm/model-provenance/3',
+    /**
+     * The provenance of a holo built with nothing compiled, whose guest is the evaluator guest with the model's
+     * program: it names what built it, since such a build has none of the SDK image's crates, commits or manifests.
+     * A holo with this provenance has the source manifest of `HOLO_SCHEMAS.EVALUATOR_SOURCE_MANIFEST`. A reader
+     * accepts either provenance in a holo v6, and checks each document against its own schema.
+     */
+    EVALUATOR_PROVENANCE_SCHEMA: 'prismpm/evaluator-provenance/1',
     ROLES: HOLO_V5.ROLES,
+    /**
+     * The optional objects after `model`, in this order, each present only when the manifest's `objects` rows list
+     * it: the model's LexLean semantic snapshot, and its sources. The attestations object, when any statement is
+     * present, comes after them, always last. A reader takes the layout from the manifest's rows, not the count.
+     */
+    OPTIONAL_ROLES: freeze(['snapshot', 'sources']),
     ROLE_ATTESTATIONS: 'attestations',
     KAPPA_PREFIX: 'blake3:',
+    /** The source manifest's row that names the snapshot; its sha256 must equal the snapshot object's. */
+    SNAPSHOT_SOURCE_KIND: 'lexlean-semantic-snapshot',
+    /**
+     * The sources object: a nested holo v6 container (same magic, BLAKE3 seal) whose object 0 is the canonical JSON
+     * index `{ schema, files: [{ path, kappa, length }] }`, paths unique and sorted by their bytes, and whose objects
+     * 1..n are the files' bytes in index order. Only the files that decide the model, as `PATHS` states them; a
+     * project file outside them is left out by a writer and refused by a reader. An empty index is not a sources object.
+     */
+    SOURCES: freeze({
+      SCHEMA: 'prism/model-sources/1',
+      /** Exact paths and path patterns, forward-slashed: `**` is any number of path segments, `*` any part of one. */
+      PATHS: freeze(['prism.toml', 'lexlean.toml', 'lexlean.lock', 'lakefile.toml', 'lean-toolchain', 'lake-manifest.json', 'src/**/*.lex.tex', 'language/**']),
+    }),
   });
   /**
    * Build provenance of a holo, issue #268 (docs/proposals/268-build-provenance.md). The predicate is SLSA
@@ -473,6 +510,7 @@ const __vendor_spec = (() => {
 
   /** The documents this reader checks, by their `schema` member. The spec's SCHEMAS lists every document. */
   const SCHEMAS = freeze({
+    "prismpm/evaluator-provenance/1": "schemas/documents/evaluator-provenance-v1.schema.json",
     "prismpm/model-document/1": "schemas/documents/model-document-v1.schema.json",
     "prismpm/model-document/2": "schemas/documents/model-document-v2.schema.json",
     "prismpm/model-document/5": "schemas/documents/model-document-v5.schema.json",
@@ -488,6 +526,7 @@ const __vendor_spec = (() => {
     "ARCHIVE": "schemas/holo/archive.schema.json",
     "APP_MANIFEST": "schemas/holo/app-manifest.schema.json",
     "SOURCE_MANIFEST": "schemas/holo/source-manifest.schema.json",
+    "EVALUATOR_SOURCE_MANIFEST": "schemas/holo/evaluator-source-manifest.schema.json",
     "APPLICATION_DIRECTORY": "schemas/holo/application-directory.schema.json",
   });
   return Object.freeze({ FORMAT_REVISION, MAGIC, PHYSICAL_VERSION, FLAGS, HEADER_LENGTH, TABLE_ENTRY_LENGTH, SECTION_COUNT, BODY_OFFSET, FOOTER_LENGTH, SECTION_KIND, SECTION_ORDER, LABEL_PREFIX, LABEL_LENGTH, APP_MANIFEST, CAPABILITY_SET, EXTENSION, CORE_WASM, CORE_WASM_SESSION, CORE_WASM_CHECKPOINT, WORLDS, HOLOVIEW, ATTESTATION, ATTESTATION_BUNDLE, OCI, FORMAT_REVISIONS, HOLO_V5, HOLO_V6, PROVENANCE, POLICY, ASSURANCE, SCHEMAS, HOLO_SCHEMAS });
@@ -923,6 +962,7 @@ const __vendor_schemas = (() => {
   // The JSON Schemas a holo reader needs, keyed by their path in @prism-code/spec, whitespace removed.
 
   const SCHEMA_FILES = Object.freeze({
+    "schemas/documents/evaluator-provenance-v1.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prismpm/evaluator-provenance/1","title":"EvaluatorProvenance","description":"Object 2 of a holo v6 (ADR-018) that prism-code built with nothing compiled: its guest is the evaluator guest with the model's program, not Rust compiled from Lean's export. It names the same objects as the model provenance (prismpm/model-provenance/3) under the same member names, and in place of the SDK image's crates, commits and manifests, which such a build has none of, it names what built it. Every kappa is a blake3: label over the bytes it names; LexLean's ids are kept as LexLean writes them.","type":"object","additionalProperties":false,"required":["application_kappa","builder","cargo_name","cargo_version","compiler_semantics_id","core_wasm_contract","guest_content_kappa","model_content_kappa","model_id","schema","semantic_id","source_id","view_binding"],"properties":{"application_kappa":{"description":"The kappa of the holo's manifest object.","$ref":"#/$defs/Label"},"builder":{"description":"What built the holo, and what it built: the evaluator guest it started from, the guest it linked the model's program into, the model document and the view it wrote, and the semantic snapshot it read when LexLean gave its bytes.","type":"object","additionalProperties":false,"required":["evaluator_guest","guest","model","name","vectors","view"],"properties":{"evaluator_guest":{"$ref":"#/$defs/Label"},"guest":{"$ref":"#/$defs/Label"},"model":{"$ref":"#/$defs/Label"},"name":{"description":"The builder and its revision.","const":"prism-code/evaluator-guest/1"},"snapshot":{"$ref":"#/$defs/Label"},"vectors":{"description":"What the build tested, not proved: the model's acceptance vectors it replayed through the guest, and the requests made from them whose answers it compared with the model's own definitions.","type":"object","additionalProperties":false,"required":["compared","replayed"],"properties":{"compared":{"type":"integer","minimum":0,"maximum":9007199254740991},"replayed":{"type":"integer","minimum":1,"maximum":9007199254740991}}},"view":{"$ref":"#/$defs/Label"}}},"cargo_name":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"cargo_version":{"type":"string","minLength":1,"maxLength":128},"compiler_semantics_id":{"$ref":"#/$defs/Id"},"core_wasm_contract":{"description":"The guest contract, as the manifest's wasm layer names it: the evaluator guest is of the stateless world.","const":"hologram:guest/core-wasm@1"},"guest_content_kappa":{"$ref":"#/$defs/Label"},"model_content_kappa":{"$ref":"#/$defs/Label"},"model_id":{"description":"The sha256 of the model document object.","$ref":"#/$defs/Id"},"schema":{"const":"prismpm/evaluator-provenance/1"},"semantic_id":{"$ref":"#/$defs/Id"},"source_id":{"$ref":"#/$defs/Id"},"view_binding":{"description":"The view object the holo carries. The page is written from the model's view, so there is no browser projection and no view model to name.","type":"object","additionalProperties":false,"required":["tag","view_content_kappa"],"properties":{"tag":{"const":"present"},"view_content_kappa":{"$ref":"#/$defs/Label"}}}},"$defs":{"Label":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},"Id":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
     "schemas/documents/model-document-v1.schema.json": {"$id":"prismpm/model-document/1","$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"application":{"$ref":"#/$defs/application"},"architecture":{"$ref":"#/$defs/architecture"},"provenance":{"$ref":"#/$defs/provenance"},"quality":{"$ref":"#/$defs/quality"},"schema":{"const":"prismpm/model-document/1"},"security":{"$ref":"#/$defs/security"},"standards_profile":{"oneOf":[{"const":[]},{"const":["ISO-25010-2023","ISO-27005-2022","ISO-27034-1-2011","ISO-27034-5-2017","ISO-42010-2022"]}]}},"required":["architecture","provenance","quality","schema","security","standards_profile"],"title":"ModelDocument","type":"object","$defs":{"application":{"additionalProperties":false,"properties":{"acceptance_vectors":{"items":{"$ref":"#/$defs/application_acceptance_vector"},"minItems":1,"type":"array"},"actions":{"items":{"type":"string"},"minItems":1,"type":"array","uniqueItems":true},"capabilities_empty":{"const":true},"cargo_name":{"pattern":"^[a-z][a-z0-9_-]{0,63}$","type":"string"},"cargo_description":{"minLength":1,"type":"string"},"cargo_homepage":{"format":"uri","pattern":"^https://","type":"string"},"cargo_repository":{"format":"uri","pattern":"^https://","type":"string"},"cargo_version":{"pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$","type":"string"},"color":{"type":"string"},"core_contract":{"type":"string"},"entry_root":{"type":"string"},"fat_archive":{"const":true},"guest_allocation_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"input_grammar":{"type":"string"},"layout":{"type":"string"},"library_roots":{"items":{"type":"string"},"minItems":1,"type":"array","uniqueItems":true},"operation_type":{"pattern":"^[A-Za-z_][A-Za-z0-9_]*$","type":"string"},"error_type":{"pattern":"^[A-Za-z_][A-Za-z0-9_]*$","type":"string"},"function_name":{"pattern":"^[A-Za-z_][A-Za-z0-9_]*$","type":"string"},"live_mode":{"type":"string"},"name":{"minLength":1,"type":"string"},"primary_layer":{"const":0},"request_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"response_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"targets":{"items":{"type":"string"},"minItems":1,"type":"array","uniqueItems":true},"typography":{"type":"string"},"view":{"$ref":"#/$defs/application_view"},"view_layer":{"const":1}},"required":["acceptance_vectors","actions","capabilities_empty","cargo_description","cargo_homepage","cargo_name","cargo_repository","cargo_version","color","core_contract","entry_root","error_type","fat_archive","function_name","guest_allocation_maximum","input_grammar","layout","library_roots","live_mode","name","operation_type","primary_layer","request_maximum","response_maximum","targets","typography","view","view_layer"],"type":"object"},"application_acceptance_vector":{"additionalProperties":false,"properties":{"request":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"},"response":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"}},"required":["request","response"],"type":"object"},"application_view":{"additionalProperties":false,"properties":{"division_error":{"type":"string"},"heading":{"type":"string"},"hologram_intent":{"const":true},"input_error":{"type":"string"},"initial_operation":{"maximum":255,"minimum":0,"type":"integer"},"left_label":{"type":"string"},"live_polite":{"const":true},"operation_label":{"type":"string"},"operations":{"items":{"$ref":"#/$defs/application_view_operation"},"minItems":1,"type":"array","uniqueItems":true},"overflow_error":{"type":"string"},"pages_adapter":{"const":true},"retain_focus":{"const":true},"right_label":{"type":"string"},"submit_label":{"type":"string"},"submit_on_enter":{"const":true},"title":{"type":"string"}},"required":["division_error","heading","hologram_intent","initial_operation","input_error","left_label","live_polite","operation_label","operations","overflow_error","pages_adapter","retain_focus","right_label","submit_label","submit_on_enter","title"],"type":"object"},"application_view_operation":{"additionalProperties":false,"properties":{"discriminant":{"maximum":255,"minimum":0,"type":"integer"},"label":{"minLength":1,"type":"string"},"request_name":{"pattern":"^[a-z][a-z-]*$","type":"string"},"rust_variant":{"pattern":"^[A-Za-z_][A-Za-z0-9_]*$","type":"string"}},"required":["discriminant","label","request_name","rust_variant"],"type":"object"},"activity":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["control_index","id","index"],"type":"object"},"architecture":{"additionalProperties":false,"properties":{"component_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"components":{"items":{"$ref":"#/$defs/component"},"type":"array"},"concerns":{"items":{"$ref":"#/$defs/described"},"type":"array"},"edge_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"edges":{"items":{"$ref":"#/$defs/edge"},"type":"array"},"model_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"stakeholders":{"items":{"$ref":"#/$defs/described"},"type":"array"},"viewpoints":{"items":{"$ref":"#/$defs/viewpoint"},"type":"array"},"views":{"items":{"$ref":"#/$defs/view"},"type":"array"}},"required":["component_kinds","components","concerns","edge_kinds","edges","model_kinds","stakeholders","viewpoints","views"],"type":"object"},"asset":{"additionalProperties":false,"properties":{"component_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["component_index","id","index"],"type":"object"},"catalog":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"component":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index","kind_id"],"type":"object"},"control":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"risk_index":{"$ref":"#/$defs/index"}},"required":["id","index","risk_index"],"type":"object"},"described":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index"],"type":"object"},"edge":{"additionalProperties":false,"properties":{"from_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"to_index":{"$ref":"#/$defs/index"}},"required":["from_index","id","index","kind_id","to_index"],"type":"object"},"facet":{"additionalProperties":false,"properties":{"content_id":{"$ref":"#/$defs/sha256"},"package":{"enum":["prism.arch","prism.qual","prism.sec"]},"version":{"const":"1.0.0"}},"required":["content_id","package","version"],"type":"object"},"index":{"maximum":18446744073709552000,"minimum":0,"type":"integer"},"indexed":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"measure":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"requirement_index":{"$ref":"#/$defs/index"},"threshold":{"$ref":"#/$defs/index"}},"required":["id","index","requirement_index","threshold"],"type":"object"},"measurement":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"passed":{"type":"boolean"}},"required":["control_index","id","index","passed"],"type":"object"},"provenance":{"additionalProperties":false,"properties":{"compiler_semantics_id":{"$ref":"#/$defs/sha256"},"emitter_semantics_id":{"$ref":"#/$defs/sha256"},"facet_packages":{"items":{"$ref":"#/$defs/facet"},"maxItems":3,"type":"array"},"semantic_id":{"$ref":"#/$defs/sha256"},"snapshot_id":{"$ref":"#/$defs/sha256"},"source_id":{"$ref":"#/$defs/sha256"}},"required":["compiler_semantics_id","emitter_semantics_id","facet_packages","semantic_id","snapshot_id","source_id"],"type":"object"},"quality":{"additionalProperties":false,"properties":{"characteristics":{"items":{"$ref":"#/$defs/indexed"},"type":"array"},"measures":{"items":{"$ref":"#/$defs/measure"},"type":"array"},"requirements":{"items":{"$ref":"#/$defs/requirement"},"type":"array"},"subcharacteristics":{"items":{"$ref":"#/$defs/subcharacteristic"},"type":"array"}},"required":["characteristics","measures","requirements","subcharacteristics"],"type":"object"},"qualified_catalog":{"pattern":"^prism\\.(arch|qual|sec)@1\\.0\\.0::[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$","type":"string"},"qualified_entity":{"pattern":"^[A-Za-z][A-Za-z0-9_.]*::[A-Za-z][A-Za-z0-9_]*$","type":"string"},"requirement":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"subcharacteristic_index":{"$ref":"#/$defs/index"}},"required":["id","index","subcharacteristic_index"],"type":"object"},"risk":{"additionalProperties":false,"properties":{"asset_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"impact_id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"},"likelihood_id":{"$ref":"#/$defs/qualified_catalog"},"threat_index":{"$ref":"#/$defs/index"}},"required":["asset_index","id","impact_id","index","likelihood_id","threat_index"],"type":"object"},"security":{"additionalProperties":false,"properties":{"activities":{"items":{"$ref":"#/$defs/activity"},"type":"array"},"assets":{"items":{"$ref":"#/$defs/asset"},"type":"array"},"controls":{"items":{"$ref":"#/$defs/control"},"type":"array"},"impacts":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"likelihoods":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"measurements":{"items":{"$ref":"#/$defs/measurement"},"type":"array"},"risks":{"items":{"$ref":"#/$defs/risk"},"type":"array"},"threats":{"items":{"$ref":"#/$defs/indexed"},"type":"array"}},"required":["activities","assets","controls","impacts","likelihoods","measurements","risks","threats"],"type":"object"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"},"subcharacteristic":{"additionalProperties":false,"properties":{"characteristic_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["characteristic_index","id","index"],"type":"object"},"view":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"viewpoint_index":{"$ref":"#/$defs/index"}},"required":["id","index","model_kind_index","viewpoint_index"],"type":"object"},"viewpoint":{"additionalProperties":false,"properties":{"concern_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"stakeholder_index":{"$ref":"#/$defs/index"}},"required":["concern_index","id","index","model_kind_index","stakeholder_index"],"type":"object"}}},
     "schemas/documents/model-document-v2.schema.json": {"$id":"prismpm/model-document/2","$schema":"https://json-schema.org/draft/2020-12/schema","title":"TextModelDocument","type":"object","additionalProperties":false,"properties":{"application":{"$ref":"#/$defs/application"},"architecture":{"$ref":"#/$defs/architecture"},"provenance":{"$ref":"#/$defs/provenance"},"quality":{"$ref":"#/$defs/quality"},"schema":{"const":"prismpm/model-document/2"},"security":{"$ref":"#/$defs/security"},"standards_profile":{"oneOf":[{"const":[]},{"const":["ISO-25010-2023","ISO-27005-2022","ISO-27034-1-2011","ISO-27034-5-2017","ISO-42010-2022"]}]}},"required":["application","architecture","provenance","quality","schema","security","standards_profile"],"$defs":{"application":{"type":"object","additionalProperties":false,"properties":{"profile":{"const":"prismpm/text-application/1"},"name":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9](?:[A-Za-z0-9_. -]*[A-Za-z0-9_-])?$"},"cargo_name":{"pattern":"^[a-z][a-z0-9_-]{0,63}$","type":"string"},"cargo_version":{"pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$","type":"string"},"cargo_description":{"minLength":1,"type":"string"},"cargo_repository":{"format":"uri","pattern":"^https://","type":"string"},"cargo_homepage":{"format":"uri","pattern":"^https://","type":"string"},"library_roots":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"}},"acceptance_vectors":{"items":{"$ref":"#/$defs/application_acceptance_vector"},"minItems":1,"type":"array"},"entry_root":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"},"core_contract":{"const":"hologram:guest/core-wasm@1"},"request_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"response_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"guest_allocation_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"capabilities_empty":{"const":true},"fat_archive":{"const":true},"primary_layer":{"const":0},"view_layer":{"const":1},"view":{"$ref":"#/$defs/text_view"}},"required":["acceptance_vectors","capabilities_empty","cargo_description","cargo_homepage","cargo_name","cargo_repository","cargo_version","core_contract","entry_root","fat_archive","guest_allocation_maximum","library_roots","name","primary_layer","profile","request_maximum","response_maximum","view","view_layer"]},"application_acceptance_vector":{"additionalProperties":false,"properties":{"request":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"},"response":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"}},"required":["request","response"],"type":"object"},"provenance":{"additionalProperties":false,"properties":{"compiler_semantics_id":{"$ref":"#/$defs/sha256"},"emitter_semantics_id":{"$ref":"#/$defs/sha256"},"facet_packages":{"items":{"$ref":"#/$defs/facet"},"maxItems":3,"type":"array"},"semantic_id":{"$ref":"#/$defs/sha256"},"snapshot_id":{"$ref":"#/$defs/sha256"},"source_id":{"$ref":"#/$defs/sha256"}},"required":["compiler_semantics_id","emitter_semantics_id","facet_packages","semantic_id","snapshot_id","source_id"],"type":"object"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"},"text_view":{"type":"object","additionalProperties":false,"properties":{"title":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"heading":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"input_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"submit_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"output_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"input_error":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"response_error":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"}},"required":["title","heading","input_label","submit_label","output_label","input_error","response_error"]},"activity":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["control_index","id","index"],"type":"object"},"architecture":{"additionalProperties":false,"properties":{"component_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"components":{"items":{"$ref":"#/$defs/component"},"type":"array"},"concerns":{"items":{"$ref":"#/$defs/described"},"type":"array"},"edge_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"edges":{"items":{"$ref":"#/$defs/edge"},"type":"array"},"model_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"stakeholders":{"items":{"$ref":"#/$defs/described"},"type":"array"},"viewpoints":{"items":{"$ref":"#/$defs/viewpoint"},"type":"array"},"views":{"items":{"$ref":"#/$defs/view"},"type":"array"}},"required":["component_kinds","components","concerns","edge_kinds","edges","model_kinds","stakeholders","viewpoints","views"],"type":"object"},"asset":{"additionalProperties":false,"properties":{"component_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["component_index","id","index"],"type":"object"},"catalog":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"component":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index","kind_id"],"type":"object"},"control":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"risk_index":{"$ref":"#/$defs/index"}},"required":["id","index","risk_index"],"type":"object"},"described":{"type":"object","additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index"]},"edge":{"additionalProperties":false,"properties":{"from_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"to_index":{"$ref":"#/$defs/index"}},"required":["from_index","id","index","kind_id","to_index"],"type":"object"},"facet":{"additionalProperties":false,"properties":{"content_id":{"$ref":"#/$defs/sha256"},"package":{"enum":["prism.arch","prism.qual","prism.sec"]},"version":{"const":"1.0.0"}},"required":["content_id","package","version"],"type":"object"},"index":{"maximum":18446744073709552000,"minimum":0,"type":"integer"},"indexed":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"measure":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"requirement_index":{"$ref":"#/$defs/index"},"threshold":{"$ref":"#/$defs/index"}},"required":["id","index","requirement_index","threshold"],"type":"object"},"measurement":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"passed":{"type":"boolean"}},"required":["control_index","id","index","passed"],"type":"object"},"qualified_catalog":{"pattern":"^prism\\.(arch|qual|sec)@1\\.0\\.0::[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$","type":"string"},"qualified_entity":{"pattern":"^[A-Za-z][A-Za-z0-9_.]*::[A-Za-z][A-Za-z0-9_]*$","type":"string"},"quality":{"additionalProperties":false,"properties":{"characteristics":{"items":{"$ref":"#/$defs/indexed"},"type":"array"},"measures":{"items":{"$ref":"#/$defs/measure"},"type":"array"},"requirements":{"items":{"$ref":"#/$defs/requirement"},"type":"array"},"subcharacteristics":{"items":{"$ref":"#/$defs/subcharacteristic"},"type":"array"}},"required":["characteristics","measures","requirements","subcharacteristics"],"type":"object"},"requirement":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"subcharacteristic_index":{"$ref":"#/$defs/index"}},"required":["id","index","subcharacteristic_index"],"type":"object"},"risk":{"additionalProperties":false,"properties":{"asset_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"impact_id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"},"likelihood_id":{"$ref":"#/$defs/qualified_catalog"},"threat_index":{"$ref":"#/$defs/index"}},"required":["asset_index","id","impact_id","index","likelihood_id","threat_index"],"type":"object"},"security":{"additionalProperties":false,"properties":{"activities":{"items":{"$ref":"#/$defs/activity"},"type":"array"},"assets":{"items":{"$ref":"#/$defs/asset"},"type":"array"},"controls":{"items":{"$ref":"#/$defs/control"},"type":"array"},"impacts":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"likelihoods":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"measurements":{"items":{"$ref":"#/$defs/measurement"},"type":"array"},"risks":{"items":{"$ref":"#/$defs/risk"},"type":"array"},"threats":{"items":{"$ref":"#/$defs/indexed"},"type":"array"}},"required":["activities","assets","controls","impacts","likelihoods","measurements","risks","threats"],"type":"object"},"subcharacteristic":{"additionalProperties":false,"properties":{"characteristic_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["characteristic_index","id","index"],"type":"object"},"view":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"viewpoint_index":{"$ref":"#/$defs/index"}},"required":["id","index","model_kind_index","viewpoint_index"],"type":"object"},"viewpoint":{"additionalProperties":false,"properties":{"concern_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"stakeholder_index":{"$ref":"#/$defs/index"}},"required":["concern_index","id","index","model_kind_index","stakeholder_index"],"type":"object"}}},
     "schemas/documents/model-document-v5.schema.json": {"$id":"prismpm/model-document/5","$schema":"https://json-schema.org/draft/2020-12/schema","title":"BoundedTextModelDocument","type":"object","additionalProperties":false,"properties":{"application":{"$ref":"#/$defs/application"},"architecture":{"$ref":"#/$defs/architecture"},"provenance":{"$ref":"#/$defs/provenance"},"quality":{"$ref":"#/$defs/quality"},"schema":{"const":"prismpm/model-document/5"},"security":{"$ref":"#/$defs/security"},"standards_profile":{"oneOf":[{"const":[]},{"const":["ISO-25010-2023","ISO-27005-2022","ISO-27034-1-2011","ISO-27034-5-2017","ISO-42010-2022"]}]}},"required":["application","architecture","provenance","quality","schema","security","standards_profile"],"$defs":{"application":{"type":"object","additionalProperties":false,"properties":{"profile":{"const":"prismpm/text-application/2"},"name":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9](?:[A-Za-z0-9_. -]*[A-Za-z0-9_-])?$"},"cargo_name":{"pattern":"^[a-z][a-z0-9_-]{0,63}$","type":"string"},"cargo_version":{"pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$","type":"string"},"cargo_description":{"minLength":1,"type":"string"},"cargo_repository":{"format":"uri","pattern":"^https://","type":"string"},"cargo_homepage":{"format":"uri","pattern":"^https://","type":"string"},"library_roots":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"}},"acceptance_vectors":{"items":{"$ref":"#/$defs/application_acceptance_vector"},"minItems":1,"type":"array"},"entry_root":{"type":"string","pattern":"^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$"},"core_contract":{"const":"hologram:guest/core-wasm@1"},"request_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"response_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"guest_allocation_maximum":{"maximum":4294967295,"minimum":1,"type":"integer"},"capabilities_empty":{"const":true},"fat_archive":{"const":true},"primary_layer":{"const":0},"view_layer":{"const":1},"view":{"$ref":"#/$defs/text_view"},"core_memory_pages":{"maximum":32767,"minimum":1,"type":"integer"},"core_stack_bytes":{"maximum":4294967295,"minimum":16,"multipleOf":16,"type":"integer"}},"required":["acceptance_vectors","capabilities_empty","cargo_description","cargo_homepage","cargo_name","cargo_repository","cargo_version","core_contract","core_memory_pages","core_stack_bytes","entry_root","fat_archive","guest_allocation_maximum","library_roots","name","primary_layer","profile","request_maximum","response_maximum","view","view_layer"]},"application_acceptance_vector":{"additionalProperties":false,"properties":{"request":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"},"response":{"items":{"maximum":255,"minimum":0,"type":"integer"},"type":"array"}},"required":["request","response"],"type":"object"},"provenance":{"additionalProperties":false,"properties":{"compiler_semantics_id":{"$ref":"#/$defs/sha256"},"emitter_semantics_id":{"$ref":"#/$defs/sha256"},"facet_packages":{"items":{"$ref":"#/$defs/facet"},"maxItems":3,"type":"array"},"semantic_id":{"$ref":"#/$defs/sha256"},"snapshot_id":{"$ref":"#/$defs/sha256"},"source_id":{"$ref":"#/$defs/sha256"}},"required":["compiler_semantics_id","emitter_semantics_id","facet_packages","semantic_id","snapshot_id","source_id"],"type":"object"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"},"text_view":{"type":"object","additionalProperties":false,"properties":{"title":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"heading":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"input_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"submit_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"output_label":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"input_error":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"},"response_error":{"type":"string","minLength":1,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$"}},"required":["title","heading","input_label","submit_label","output_label","input_error","response_error"]},"activity":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["control_index","id","index"],"type":"object"},"architecture":{"additionalProperties":false,"properties":{"component_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"components":{"items":{"$ref":"#/$defs/component"},"type":"array"},"concerns":{"items":{"$ref":"#/$defs/described"},"type":"array"},"edge_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"edges":{"items":{"$ref":"#/$defs/edge"},"type":"array"},"model_kinds":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"stakeholders":{"items":{"$ref":"#/$defs/described"},"type":"array"},"viewpoints":{"items":{"$ref":"#/$defs/viewpoint"},"type":"array"},"views":{"items":{"$ref":"#/$defs/view"},"type":"array"}},"required":["component_kinds","components","concerns","edge_kinds","edges","model_kinds","stakeholders","viewpoints","views"],"type":"object"},"asset":{"additionalProperties":false,"properties":{"component_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["component_index","id","index"],"type":"object"},"catalog":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"component":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index","kind_id"],"type":"object"},"control":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"risk_index":{"$ref":"#/$defs/index"}},"required":["id","index","risk_index"],"type":"object"},"described":{"type":"object","additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"name":{"type":"string","maxLength":256,"pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]*$"},"text":{"type":"string","maxLength":4096,"pattern":"^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]*$"}},"required":["id","index"]},"edge":{"additionalProperties":false,"properties":{"from_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"kind_id":{"$ref":"#/$defs/qualified_catalog"},"to_index":{"$ref":"#/$defs/index"}},"required":["from_index","id","index","kind_id","to_index"],"type":"object"},"facet":{"additionalProperties":false,"properties":{"content_id":{"$ref":"#/$defs/sha256"},"package":{"enum":["prism.arch","prism.qual","prism.sec"]},"version":{"const":"1.0.0"}},"required":["content_id","package","version"],"type":"object"},"index":{"maximum":18446744073709552000,"minimum":0,"type":"integer"},"indexed":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["id","index"],"type":"object"},"measure":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"requirement_index":{"$ref":"#/$defs/index"},"threshold":{"$ref":"#/$defs/index"}},"required":["id","index","requirement_index","threshold"],"type":"object"},"measurement":{"additionalProperties":false,"properties":{"control_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"passed":{"type":"boolean"}},"required":["control_index","id","index","passed"],"type":"object"},"qualified_catalog":{"pattern":"^prism\\.(arch|qual|sec)@1\\.0\\.0::[A-Za-z][A-Za-z0-9_]*\\.[A-Za-z][A-Za-z0-9_]*$","type":"string"},"qualified_entity":{"pattern":"^[A-Za-z][A-Za-z0-9_.]*::[A-Za-z][A-Za-z0-9_]*$","type":"string"},"quality":{"additionalProperties":false,"properties":{"characteristics":{"items":{"$ref":"#/$defs/indexed"},"type":"array"},"measures":{"items":{"$ref":"#/$defs/measure"},"type":"array"},"requirements":{"items":{"$ref":"#/$defs/requirement"},"type":"array"},"subcharacteristics":{"items":{"$ref":"#/$defs/subcharacteristic"},"type":"array"}},"required":["characteristics","measures","requirements","subcharacteristics"],"type":"object"},"requirement":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"subcharacteristic_index":{"$ref":"#/$defs/index"}},"required":["id","index","subcharacteristic_index"],"type":"object"},"risk":{"additionalProperties":false,"properties":{"asset_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"impact_id":{"$ref":"#/$defs/qualified_catalog"},"index":{"$ref":"#/$defs/index"},"likelihood_id":{"$ref":"#/$defs/qualified_catalog"},"threat_index":{"$ref":"#/$defs/index"}},"required":["asset_index","id","impact_id","index","likelihood_id","threat_index"],"type":"object"},"security":{"additionalProperties":false,"properties":{"activities":{"items":{"$ref":"#/$defs/activity"},"type":"array"},"assets":{"items":{"$ref":"#/$defs/asset"},"type":"array"},"controls":{"items":{"$ref":"#/$defs/control"},"type":"array"},"impacts":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"likelihoods":{"items":{"$ref":"#/$defs/catalog"},"type":"array"},"measurements":{"items":{"$ref":"#/$defs/measurement"},"type":"array"},"risks":{"items":{"$ref":"#/$defs/risk"},"type":"array"},"threats":{"items":{"$ref":"#/$defs/indexed"},"type":"array"}},"required":["activities","assets","controls","impacts","likelihoods","measurements","risks","threats"],"type":"object"},"subcharacteristic":{"additionalProperties":false,"properties":{"characteristic_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"}},"required":["characteristic_index","id","index"],"type":"object"},"view":{"additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"viewpoint_index":{"$ref":"#/$defs/index"}},"required":["id","index","model_kind_index","viewpoint_index"],"type":"object"},"viewpoint":{"additionalProperties":false,"properties":{"concern_index":{"$ref":"#/$defs/index"},"id":{"$ref":"#/$defs/qualified_entity"},"index":{"$ref":"#/$defs/index"},"model_kind_index":{"$ref":"#/$defs/index"},"stakeholder_index":{"$ref":"#/$defs/index"}},"required":["concern_index","id","index","model_kind_index","stakeholder_index"],"type":"object"}}},
@@ -934,7 +974,8 @@ const __vendor_schemas = (() => {
     "schemas/holo/app-manifest.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/app-manifest/1","title":"HoloAppManifest","description":"The decoded 356-byte application manifest, section kind 15 (Foundation.Holo.V1.Wire.validAppManifest).","type":"object","additionalProperties":false,"required":["uri","labels","suffix"],"properties":{"uri":{"const":"https://hologram.foundation/realization/app-manifest"},"labels":{"description":"The capability set, the Core-Wasm guest and the HOLOVIEW bundle, in that order.","type":"array","minItems":3,"maxItems":3,"prefixItems":[{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"}],"items":false},"suffix":{"description":"The fixed 86-byte layer suffix as lowercase hex (wireManifestSuffix).","const":"5200000000000000020000000008000000686f6c6f5f72756e1a000000686f6c6f6772616d3a67756573742f636f72652d7761736d4031030a000000696e6465782e68746d6c08000000706f727461626c6500000000"}}},
     "schemas/holo/application-directory.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/application-directory/1","title":"HoloApplicationDirectory","description":"The application-directory/v1 extension payload, section row 2, as PrismPM writes it (Directory in crates/prismpm/src/holo/archive.rs). Hologram owns the extension. Blobs are sorted by kappa.","type":"object","additionalProperties":false,"required":["schema_version","primary_layer","requires_kappa","layers","children","blobs"],"properties":{"schema_version":{"const":1},"primary_layer":{"const":0},"requires_kappa":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},"layers":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"object","additionalProperties":false,"required":["position","kind","content_kappa","entry","contract","architecture","surface","engine"],"properties":{"position":{"const":0},"kind":{"const":"wasm"},"content_kappa":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},"entry":{"const":"holo_run"},"contract":{"const":"hologram:guest/core-wasm@1"},"architecture":{"const":null},"surface":{"const":null},"engine":{"const":null}}},{"type":"object","additionalProperties":false,"required":["position","kind","content_kappa","entry","contract","architecture","surface","engine"],"properties":{"position":{"const":1},"kind":{"const":"view"},"content_kappa":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},"entry":{"const":"index.html"},"contract":{"const":null},"architecture":{"const":null},"surface":{"const":"portable"},"engine":{"const":null}}}],"items":false},"children":{"type":"array","maxItems":0},"blobs":{"type":"array","minItems":4,"maxItems":4,"uniqueItems":true,"items":{"type":"object","additionalProperties":false,"required":["kappa","byte_length"],"properties":{"kappa":{"type":"string","pattern":"^blake3:[0-9a-f]{64}$"},"byte_length":{"type":"integer","minimum":0,"maximum":9007199254740991}}}}}},
     "schemas/holo/archive.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/archive/1","title":"HoloArchive","description":"The decoded header, section table and footer of a holo, format revision 2026-10-23 (Foundation.Holo.V1.Wire). Sections are contiguous from offset 202 and end 32 bytes before the end of the file; JSON Schema cannot state that, so readers check it.","type":"object","additionalProperties":false,"required":["magic","version","flags","sections","footer"],"properties":{"magic":{"const":"HOLO"},"version":{"const":4},"flags":{"const":0},"sections":{"type":"array","minItems":8,"maxItems":8,"prefixItems":[{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":15},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991,"const":202},"length":{"type":"integer","minimum":0,"maximum":9007199254740991,"const":356}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":8},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":0,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":14},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":0,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":14},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":0,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":16},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":71,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":16},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":71,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":16},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":71,"maximum":9007199254740991}}},{"type":"object","additionalProperties":false,"required":["kind","offset","length"],"properties":{"kind":{"const":16},"offset":{"type":"integer","minimum":0,"maximum":9007199254740991},"length":{"type":"integer","minimum":71,"maximum":9007199254740991}}}],"items":false},"footer":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"The 32-byte BLAKE3 footer as lowercase hex: the archive fingerprint."}}},
-    "schemas/holo/source-manifest.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/source-manifest/4","title":"HoloSourceManifest","description":"The metadata section, kind 8: canonical JSON naming the proof and build inputs by SHA-256 (source_manifest in crates/prismpm/src/application_build.rs).","type":"object","additionalProperties":false,"required":["files","semantic_id","source_id","version"],"properties":{"files":{"type":"array","minItems":4,"maxItems":4,"prefixItems":[{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lexlean-build-manifest"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lean4-prod-coverage"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lean4-prod-kernel-ir"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"model-document"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}],"items":false},"semantic_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"version":{"const":4}}},
+    "schemas/holo/evaluator-source-manifest.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/evaluator-source-manifest/4","title":"HoloEvaluatorSourceManifest","description":"Object 1 of a holo v6 (ADR-018) whose provenance is prismpm/evaluator-provenance/1: canonical JSON naming the inputs of a build made with nothing compiled, by SHA-256. Such a build has no LexLean build manifest, coverage or kernel IR to name, so it names the model document and, when the holo carries its semantic snapshot, that snapshot, whose sha256 is the snapshot object's.","type":"object","additionalProperties":false,"required":["files","semantic_id","source_id","version"],"properties":{"files":{"type":"array","description":"The model document, then the semantic snapshot when the holo carries it.","minItems":1,"maxItems":2,"prefixItems":[{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"model-document"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lexlean-semantic-snapshot"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}],"items":false},"semantic_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"version":{"const":4}}},
+    "schemas/holo/source-manifest.schema.json": {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://schemas.uor.foundation/prism/holo/source-manifest/4","title":"HoloSourceManifest","description":"The metadata section, kind 8: canonical JSON naming the proof and build inputs by SHA-256 (source_manifest in crates/prismpm/src/application_build.rs).","type":"object","additionalProperties":false,"required":["files","semantic_id","source_id","version"],"properties":{"files":{"type":"array","description":"The four inputs of a build, in this order, and in a holo v6 that carries its semantic snapshot a fifth row naming it, whose sha256 is the snapshot object's (ADR-018).","minItems":4,"maxItems":5,"prefixItems":[{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lexlean-build-manifest"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lean4-prod-coverage"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lean4-prod-kernel-ir"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"model-document"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},{"type":"object","additionalProperties":false,"required":["kind","sha256"],"properties":{"kind":{"const":"lexlean-semantic-snapshot"},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}}],"items":false},"semantic_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"source_id":{"type":"string","pattern":"^[0-9a-f]{64}$"},"version":{"const":4}}},
   });
   return Object.freeze({ SCHEMA_FILES });
 })();
@@ -1225,7 +1266,71 @@ const __holo5 = (() => {
   const ROLES = Object.freeze(['manifest', 'source-manifest', 'provenance', 'capabilities', 'guest', 'view', 'model']);
   const ROLE_ATTESTATIONS = 'attestations';
   const CONTENT = Object.freeze({ capabilities: 3, guest: 4, view: 5, model: 6 });
+  /** A holo v6's optional objects after `model`, in this order, present when the manifest's rows list them (ADR-018). */
+  const OPTIONAL_ROLES = Object.freeze(['snapshot', 'sources']);
+  const SOURCES_SCHEMA = 'prism/model-sources/1';
+  const SNAPSHOT_SOURCE_KIND = 'lexlean-semantic-snapshot';
+  /** The single files of a sources object: the project's, LexLean's, and the Lake workspace LexLean needs to run again. */
+  const SOURCE_FILES = Object.freeze(['prism.toml', 'lexlean.toml', 'lexlean.lock', 'lakefile.toml', 'lean-toolchain', 'lake-manifest.json']);
+
+  /** The optional roles a v6 manifest's `objects` rows list, in OPTIONAL_ROLES order; none for anything unreadable. */
+  function optionalRolesOf(manifestBytes) {
+    try {
+      const rows = JSON.parse(utf8.decode(manifestBytes))?.objects;
+      if (!Array.isArray(rows)) return [];
+      const listed = new Set(rows.map((row) => row?.role));
+      return OPTIONAL_ROLES.filter((role) => listed.has(role));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Whether a sources path is one that decides the model: forward-slashed, confined, and of the stated set. */
+  function isSourcePath(path) {
+    if (typeof path !== 'string' || path.length === 0 || path.length > 1024 || path.includes('\\') || /[\u0000-\u001f]/.test(path)) return false;
+    const parts = path.split('/');
+    if (parts.some((part) => part === '' || part === '.' || part === '..')) return false;
+    if (SOURCE_FILES.includes(path)) return true;
+    if (parts[0] === 'src' && parts.length >= 2 && path.endsWith('.lex.tex') && parts[parts.length - 1] !== '.lex.tex') return true;
+    return parts[0] === 'language' && parts.length >= 2;
+  }
+
+  const compareBytes = (a, b) => {
+    const x = new TextEncoder().encode(a);
+    const y = new TextEncoder().encode(b);
+    for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return x.length - y.length;
+  };
+
+  /**
+   * The problem with a holo v6's sources object, or null when it holds: a sealed v6 container whose object 0 is the
+   * canonical `prism/model-sources/1` index, every path confined to the stated set, unique and sorted by its bytes,
+   * and every file's κ and length those of the object at its place. An empty index is not a sources object.
+   */
+  function sourcesProblem(bytes) {
+    if (versionOf(bytes) !== 6) return 'the sources object is not a holo v6 container';
+    const nested = readArchive(bytes, SOURCES_BUDGET);
+    if (nested.problem) return `the sources object does not read: ${nested.problem}`;
+    if (!nested.sealed) return 'the sources object\'s BLAKE3 seal does not match';
+    const decoded = decode(nested.objects[0].bytes);
+    if (decoded.error) return `the sources index ${decoded.error}`;
+    const index = decoded.value;
+    if (canonical(index) !== utf8.decode(nested.objects[0].bytes)) return 'the sources index is not canonical JSON';
+    if (index.schema !== SOURCES_SCHEMA || !Array.isArray(index.files) || Object.keys(index).length !== 2) return `the sources index is not ${SOURCES_SCHEMA}`;
+    if (index.files.length === 0) return 'the sources index lists no file';
+    if (index.files.length !== nested.objects.length - 1) return `the sources index lists ${index.files.length} files and the container holds ${nested.objects.length - 1}`;
+    for (const [i, file] of index.files.entries()) {
+      if (!file || typeof file !== 'object' || Object.keys(file).sort().join() !== 'kappa,length,path') return `sources file ${i} is not { path, kappa, length }`;
+      if (!isSourcePath(file.path)) return `sources file ${JSON.stringify(file.path)} is not a file that decides the model`;
+      if (i > 0 && compareBytes(index.files[i - 1].path, file.path) >= 0) return 'the sources paths are not unique and sorted by their bytes';
+      const content = nested.objects[i + 1].bytes;
+      if (file.kappa !== kappa(content, 6) || file.length !== content.length) return `sources file ${file.path} is not the bytes the index names`;
+    }
+    return null;
+  }
   const BUDGET = Object.freeze({ objects: 16, bytes: 2 ** 30 });
+  /** A sources object's budget: one index and up to 4096 files, not the application's sixteen objects. */
+  const SOURCES_BUDGET = Object.freeze({ objects: 4097, bytes: 2 ** 28 });
   const SEAL_LENGTH = 32;
   const TAG = Uint8Array.from('UORC-SHA256-CHAIN-v1\0', (c) => c.charCodeAt(0));
   const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -1281,7 +1386,7 @@ const __holo5 = (() => {
    * with each object `{ index, offset, length, bytes }`, or `{ problem, check }`
    * when its header cannot be read. The seal is reported, not enforced.
    */
-  function readArchive(bytes) {
+  function readArchive(bytes, budget = BUDGET) {
     const refuse = (problem, check = 'archive.table') => ({ problem, check });
     const version = versionOf(bytes);
     if (version === null) return refuse('a holo v5 or v6 file is a UORC archive (format 2, profile 1 or 2)', 'archive.version');
@@ -1292,7 +1397,7 @@ const __holo5 = (() => {
     let read = readUleb(preimage, 8);
     if (!read) return refuse('the object count is not a ULEB128');
     const [count] = read;
-    if (count === 0 || count > BUDGET.objects) return refuse(`the archive declares ${count} objects; a holo holds 1 to ${BUDGET.objects}`);
+    if (count === 0 || count > budget.objects) return refuse(`the archive declares ${count} objects; a holo holds 1 to ${budget.objects}`);
     let at = read[1];
     const lengths = [];
     let total = 0;
@@ -1300,7 +1405,7 @@ const __holo5 = (() => {
       read = readUleb(preimage, at);
       if (!read) return refuse('an object length is not a ULEB128');
       total += read[0];
-      if (total > BUDGET.bytes) return refuse('the archive exceeds the decode budget');
+      if (total > budget.bytes) return refuse('the archive exceeds the decode budget');
       lengths.push(read[0]);
       at = read[1];
     }
@@ -1314,6 +1419,52 @@ const __holo5 = (() => {
       return object;
     });
     return { version, objects, seal, sealed: (version === 6 ? blake3Hex(preimage) : chainHex(preimage)) === seal };
+  }
+
+  function uleb(n) {
+    const out = [];
+    do {
+      let byte = n % 0x80;
+      n = Math.floor(n / 0x80);
+      if (n > 0) byte |= 0x80;
+      out.push(byte);
+    } while (n > 0);
+    return Uint8Array.from(out);
+  }
+
+  /**
+   * A sealed holo v5 or v6 whose every statement is unsigned, as `{ bytes, holo }`: the holo without its attestations
+   * object, sealed again, and the κ of the file as given; or null for any other bytes. An unsigned statement is a
+   * record, such as the kernel-proof statement a build writes (ADR-018): it has no signature to check, and no verifier
+   * takes it as evidence. So such a holo is judged as the holo without them, which is what its statements' subjects
+   * name object by object, and its level is the one its own bytes support. A holo with a signed statement is not this:
+   * its signer has to be named, which is `check`'s to do. A holo whose seal does not match is not this either: taking
+   * its statements off would write a new seal over the damage.
+   */
+  function withoutRecords(bytes) {
+    const version = versionOf(bytes);
+    if (version === null) return null;
+    const archive = readArchive(bytes);
+    if (archive.problem || !archive.sealed) return null;
+    const base = ROLES.length + (version === 6 ? optionalRolesOf(archive.objects[0].bytes).length : 0);
+    if (archive.objects.length !== base + 1) return null;
+    let text;
+    try {
+      text = utf8.decode(archive.objects[base].bytes);
+    } catch {
+      return null;
+    }
+    if (text === '' || !text.endsWith('\n')) return null;
+    for (const line of text.slice(0, -1).split('\n')) {
+      const decoded = decode(new TextEncoder().encode(line));
+      const signatures = decoded.value?.dsseEnvelope?.signatures;
+      if (decoded.error || !Array.isArray(signatures) || signatures.length === 0 || signatures.some((signature) => signature?.sig !== '')) return null;
+    }
+    const kept = archive.objects.slice(0, base).map((object) => object.bytes);
+    const total = kept.reduce((n, object) => n + object.length, 0);
+    const preimage = concat([bytes.subarray(0, 8), uleb(kept.length), ...kept.map((object) => uleb(object.length)), uleb(total), ...kept]);
+    const seal = fromHex(version === 6 ? blake3Hex(preimage) : chainHex(preimage));
+    return { bytes: concat([preimage, seal]), holo: kappa(bytes, version) };
   }
 
   /** JSON as the canonical form of a holo document: keys sorted, no whitespace. */
@@ -1390,10 +1541,14 @@ const __holo5 = (() => {
       archive.sealed ? `the seal is the ${format.seal} of the archive, ${archive.seal}` : `the seal ${archive.seal} is not the ${format.seal} of the archive: the archive was altered`,
     );
 
-    const known = archive.objects.length === ROLES.length || archive.objects.length === ROLES.length + 1;
-    const contentRoles = new Map(Object.entries(CONTENT).map(([role, index]) => [index, role]));
+    // A v6 may carry the optional snapshot and sources after `model`; its manifest's rows say which (ADR-018).
+    const optional = version === 6 ? optionalRolesOf(archive.objects[0]?.bytes ?? new Uint8Array()) : [];
+    const base = ROLES.length + optional.length;
+    const known = archive.objects.length === base || archive.objects.length === base + 1;
+    const contentRoles = new Map([...Object.entries(CONTENT).map(([role, index]) => [index, role]), ...optional.map((role, i) => [ROLES.length + i, role])]);
+    const roleAt = (index) => ROLES[index] ?? (index < base ? optional[index - ROLES.length] : ROLE_ATTESTATIONS);
     facts.sections = archive.objects.map((object) => {
-      const role = ROLES[object.index] ?? ROLE_ATTESTATIONS;
+      const role = roleAt(object.index);
       const section = { index: object.index, kind: null, kindName: role, role, offset: object.offset, length: object.length, payload: object.bytes };
       if (contentRoles.has(object.index)) {
         section.label = kappa(object.bytes, version);
@@ -1416,7 +1571,8 @@ const __holo5 = (() => {
       else {
         if (manifest.schema !== format.manifest) problems.push(`the manifest names schema ${JSON.stringify(manifest.schema)}`);
         if (typeof manifest.name !== 'string' || manifest.name.length === 0) problems.push('the manifest names no application');
-        if (manifest.basis !== undefined && !KAPPA.test(manifest.basis)) problems.push('the manifest basis is not a κ-label');
+        // The basis names the SDK image by its OCI digest, so it is `sha256:` in either format (ADR-018 §3).
+        if (manifest.basis !== undefined && !FORMATS[5].kappa.test(manifest.basis)) problems.push('the manifest basis is not a κ-label');
         if (!KAPPA.test(manifest.requires)) problems.push('the manifest requires no κ-label');
         // The shape of the layers here; whether their κ name the objects is blob.labels.
         const named = (i) => (Array.isArray(manifest.layers) ? manifest.layers[i]?.kappa : undefined);
@@ -1428,7 +1584,7 @@ const __holo5 = (() => {
       add('documents', 'manifest.wire', problems.length === 0, problems.length === 0 ? `the holo manifest is canonical ${format.manifest}` : problems.join('; '));
       if (manifest && problems.length === 0) {
         // The provenance names the manifest, so the manifest lists every object but the provenance.
-        const expected = [1, 3, 4, 5, 6].map((i) => ({ kappa: labelOf(i), length: at(i).length, role: ROLES[i] }));
+        const expected = [1, 3, 4, 5, 6, ...optional.map((_, i) => ROLES.length + i)].map((i) => ({ kappa: labelOf(i), length: at(i).length, role: roleAt(i) }));
         const ok = canonical(manifest.objects) === canonical(expected) && manifest.requires === labelOf(3) && canonical(manifest.layers) === canonical(layersOf(labelOf(4), labelOf(5), manifest.layers[0]?.contract));
         add('archive', 'blob.labels', ok, ok ? `all ${expected.length} objects match the κ the manifest gives them` : "the manifest's κ-labels and lengths are not those of the objects in their roles");
       } else skip('archive', 'blob.labels', 'not checked: manifest.wire failed');
@@ -1448,13 +1604,17 @@ const __holo5 = (() => {
     const revisions = Object.values(spec.FORMAT_REVISIONS);
     const modelSchemas = new Set(revisions.flatMap((r) => r.modelDocumentSchemas));
 
-    documentCheck('metadata.schema', 'the source manifest', at(1), spec.HOLO_SCHEMAS.SOURCE_MANIFEST, 'sourceManifest');
+    // A holo v6 built with nothing compiled names what built it (ADR-018): its provenance and its source manifest are
+    // documents of their own, each checked against its own schema. Which it is, the provenance's `schema` says.
+    const evaluatorProvenance = version === 6 ? spec.HOLO_V6.EVALUATOR_PROVENANCE_SCHEMA : null;
+    const byEvaluator = evaluatorProvenance !== null && at(2) !== undefined && decode(at(2).payload).value?.schema === evaluatorProvenance;
+    documentCheck('metadata.schema', 'the source manifest', at(1), byEvaluator ? spec.HOLO_SCHEMAS.EVALUATOR_SOURCE_MANIFEST : spec.HOLO_SCHEMAS.SOURCE_MANIFEST, 'sourceManifest');
     skip('documents', 'directory.schema', `not checked: a holo v${version} names its layers in the manifest`);
     documentCheck(
       'provenance.schema',
       'the model provenance',
       at(2),
-      (v) => (v?.schema === format.provenance ? spec.SCHEMAS[format.provenance] : null),
+      (v) => (v?.schema === format.provenance || (evaluatorProvenance !== null && v?.schema === evaluatorProvenance) ? spec.SCHEMAS[v.schema] : null),
       'provenance',
       (v) => (canonical(v) === utf8.decode(at(2).payload) ? '' : 'it is not canonical JSON'),
     );
@@ -1465,9 +1625,32 @@ const __holo5 = (() => {
 
     if (known) for (const [role, index] of Object.entries(CONTENT)) facts.roles[role] = labelOf(index);
 
+    // The optional snapshot and sources hold whether or not the provenance does: they bind to the source manifest, not
+    // to the provenance, so a holo whose provenance fails its schema still has them checked and still reports its sources.
+    const optionalProblems = [];
+    if (known) {
+      const optionalAt = (role) => (optional.includes(role) ? at(ROLES.length + optional.indexOf(role)) : undefined);
+      const snapshot = optionalAt('snapshot');
+      if (snapshot) {
+        // Read from the source manifest's own JSON: the row binds the snapshot whether or not the document meets its schema.
+        const files = at(1) ? decode(at(1).payload).value?.files : undefined;
+        const row = Array.isArray(files) ? files.find((f) => f?.kind === SNAPSHOT_SOURCE_KIND) : undefined;
+        if (!row) optionalProblems.push(`the holo carries a snapshot, and its source manifest names no ${SNAPSHOT_SOURCE_KIND}`);
+        else if (row.sha256 !== sha256Hex(snapshot.payload)) optionalProblems.push(`the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND} ${row.sha256}`);
+      }
+      const sources = optionalAt('sources');
+      if (sources) {
+        const problem = sourcesProblem(sources.payload);
+        if (problem) optionalProblems.push(problem);
+        else facts.sourcesPresent = true;
+      }
+    }
+
     // references: the provenance names the objects in their roles.
-    if (!provenance || !known) skip('documents', 'references', 'not checked: the provenance did not decode');
-    else {
+    if (!provenance || !known) {
+      if (optionalProblems.length > 0) add('documents', 'references', false, optionalProblems.join('; '));
+      else skip('documents', 'references', 'not checked: the provenance did not decode');
+    } else {
       const problems = [];
       for (const [role, recorded, actual] of [
         ['guest', provenance.guest_content_kappa, labelOf(4)],
@@ -1478,6 +1661,7 @@ const __holo5 = (() => {
       }
       const binding = provenance.view_binding;
       if (binding?.tag === 'present' && binding.view_content_kappa !== labelOf(5)) problems.push(`the provenance view ${binding.view_content_kappa} is not the view object ${labelOf(5)}`);
+      problems.push(...optionalProblems);
       add('documents', 'references', problems.length === 0, problems.length === 0 ? 'the manifest and the provenance name the same objects' : problems.join('; '));
     }
 
@@ -1509,7 +1693,7 @@ const __holo5 = (() => {
         const differences = [];
         if (!known) differences.push(`the archive holds ${archive.objects.length} objects, expected ${ROLES.length} or ${ROLES.length + 1} when signed`);
         // As for v4: this package judges the unsigned holo, and `check` reads the attestations and strips them first.
-        if (archive.objects.length === ROLES.length + 1) differences.push(`the archive carries an ${ROLE_ATTESTATIONS} object, which this package does not read; check reads it`);
+        if (archive.objects.length === base + 1) differences.push(`the archive carries an ${ROLE_ATTESTATIONS} object, which this package does not read; check reads it`);
         if (contract && !revision.coreWasmContracts.includes(contract)) differences.push(`the guest contract is ${contract}, expected one of ${revision.coreWasmContracts.join(', ')}`);
         const modelDocument = facts.documents.modelDocument;
         if (modelDocument?.schema && !revision.modelDocumentSchemas.includes(modelDocument.schema)) differences.push(`the model document schema ${modelDocument.schema} is not packed by this revision`);
@@ -1534,7 +1718,7 @@ const __holo5 = (() => {
         if (date === spec.FORMAT_REVISION) differences = found;
       }
       // A signed holo has no layout revision, so verdict refuses it as for v4; check strips the attestations first.
-      if (known && archive.objects.length === ROLES.length) facts.layoutRevision = matched ?? spec.FORMAT_REVISION;
+      if (known && archive.objects.length === base) facts.layoutRevision = matched ?? spec.FORMAT_REVISION;
       if (matched !== null) {
         facts.revision = matched;
         differences = [];
@@ -1546,7 +1730,7 @@ const __holo5 = (() => {
     checks.sort((a, b) => context.order.indexOf(a.id) - context.order.indexOf(b.id));
     return { checks, facts };
   }
-  return Object.freeze({ MANIFEST_SCHEMA, PROVENANCE_SCHEMA, ROLES, ROLE_ATTESTATIONS, isUorc, kappa, versionOf, chainHex, readArchive, analyzeV5 });
+  return Object.freeze({ MANIFEST_SCHEMA, PROVENANCE_SCHEMA, ROLES, ROLE_ATTESTATIONS, OPTIONAL_ROLES, isSourcePath, sourcesProblem, isUorc, kappa, versionOf, chainHex, readArchive, withoutRecords, analyzeV5 });
 })();
 
 // src/asn1.mjs
@@ -4225,7 +4409,7 @@ const __index = (() => {
   const { SCHEMA_FILES } = __vendor_schemas;
   const { sha256Hex } = __sha256;
   const { readStructure } = __reader;
-  const { analyzeV5, isUorc } = __holo5;
+  const { analyzeV5, isUorc, withoutRecords } = __holo5;
   const assurance = __vendor_assurance_levels;
   const transparency = __transparency;
   const { levelOf } = __level;
@@ -4989,16 +5173,16 @@ const __index = (() => {
   function checkPolicy(policy) {
     const { LEVELS, DEFAULT_POLICY } = ASSURANCE;
     // `program` is the policy that decides; `minimum` is only ever a caller's override of the default policy's.
-    if (policy === undefined || policy === null) return { name: DEFAULT_POLICY, program: policies.shippedPolicy(DEFAULT_POLICY), minimum: null, digests: {}, world: undefined, capabilities: null, effects: null };
+    if (policy === undefined || policy === null) return { name: DEFAULT_POLICY, program: policies.shippedPolicy(DEFAULT_POLICY), minimum: null, digests: {}, world: undefined, capabilities: null, effects: null, require: [] };
     if (typeof policy !== 'object') throw new VerifyError('policy.invalid', 'the policy must be an object');
     for (const key of Object.keys(policy)) {
-      if (!['name', 'rego', 'minimum', 'digests', 'world', 'capabilities', 'effects', 'replay', 'statements'].includes(key)) throw new VerifyError('policy.invalid', `unknown policy member ${key}; expected name, rego, minimum, digests, world, capabilities or effects`);
+      if (!['name', 'rego', 'minimum', 'digests', 'world', 'capabilities', 'effects', 'replay', 'statements', 'require'].includes(key)) throw new VerifyError('policy.invalid', `unknown policy member ${key}; expected name, rego, minimum, digests, world, capabilities, effects or require`);
     }
     if (policy.rego !== undefined) {
       // A policy file is the whole policy. What it decides, a level or a pin, it says in Rego, where a reader can see it.
       const other = Object.keys(policy).find((key) => !['name', 'rego', 'capabilities', 'replay', 'statements'].includes(key));
       if (other) throw new VerifyError('policy.invalid', `policy.${other} cannot be given with policy.rego; a Rego policy states it itself`);
-      return { name: checkName(policy.name ?? 'policy'), program: parsePolicy(policy.rego), minimum: null, digests: {}, world: undefined, capabilities: checkCapabilities(policy.capabilities), effects: null, replay: policy.replay, statements: policy.statements };
+      return { name: checkName(policy.name ?? 'policy'), program: parsePolicy(policy.rego), minimum: null, digests: {}, world: undefined, capabilities: checkCapabilities(policy.capabilities), effects: null, replay: policy.replay, statements: policy.statements, require: checkRequire(policy.require) };
     }
     const name = checkName(policy.name ?? DEFAULT_POLICY);
     const minimum = policy.minimum ?? null;
@@ -5021,7 +5205,7 @@ const __index = (() => {
       if (!Array.isArray(effects) || effects.some((e) => !IMPURE_EFFECTS.includes(e))) throw new VerifyError('policy.invalid', `policy.effects must be an array of ${IMPURE_EFFECTS.join(', ')}`);
       if (new Set(effects).size !== effects.length) throw new VerifyError('policy.invalid', 'policy.effects repeats an effect');
     }
-    return { name, program: policies.shippedPolicy(DEFAULT_POLICY), minimum, digests, world: checkWorldPin(policy.world), capabilities, effects, replay: policy.replay, statements: policy.statements };
+    return { name, program: policies.shippedPolicy(DEFAULT_POLICY), minimum, digests, world: checkWorldPin(policy.world), capabilities, effects, replay: policy.replay, statements: policy.statements, require: checkRequire(policy.require) };
   }
 
   /**
@@ -5191,6 +5375,69 @@ const __index = (() => {
     return inputOf(bytes, evidenceOf(bytes, capabilities, options?.replay, options?.statements), capabilities);
   }
 
+  /** The claims a policy requires beside its minimum: none, or a list of ASSURANCE.CLAIMS, each once. */
+  function checkRequire(require) {
+    if (require === undefined || require === null) return [];
+    if (!Array.isArray(require) || require.some((claim) => !ASSURANCE.CLAIMS.includes(claim)) || new Set(require).size !== require.length) {
+      throw new VerifyError('policy.invalid', `policy.require must list each of ${ASSURANCE.CLAIMS.join(', ')} at most once`);
+    }
+    return [...require];
+  }
+
+  const LABEL = /^blake3:[0-9a-f]{64}$/;
+  const ID = /^[0-9a-f]{64}$/;
+  const orNullOf = (pattern, value) => (typeof value === 'string' && pattern.test(value) ? value : null);
+
+  /**
+   * The `reproved` claim from a caller's `reprove(holoBytes)`, in the verdict's shape. Lean's kernel runs in the
+   * caller's function, not in this package, so a function that throws or answers in another shape gives a claim that
+   * did not pass, with the reason, never a verdict that trusts it.
+   */
+  async function reprovedOf(reprove, bytes) {
+    const refused = (reason) => ({ passed: false, theorems: [], semantic_id: null, kernel: null, library: null, reason });
+    let result;
+    try {
+      result = await reprove(bytes);
+    } catch (error) {
+      return refused(sentence(`the re-proof did not finish: ${error?.message ?? error}`));
+    }
+    if (!result || typeof result !== 'object' || typeof result.passed !== 'boolean' || !Array.isArray(result.theorems)) {
+      return refused('The re-proof returned no result of the stated shape.');
+    }
+    const theorems = result.theorems.map((t) => ({
+      name: String(t?.name ?? ''),
+      status: ['proved', 'refused', 'unsupported'].includes(t?.status) ? t.status : 'refused',
+      axioms: Array.isArray(t?.axioms) ? [...new Set(t.axioms.map(String))].sort() : [],
+    }));
+    // A pass the theorems do not carry is not a pass: every theorem proved, and at least one theorem.
+    const passed = result.passed === true && theorems.length > 0 && theorems.every((t) => t.status === 'proved');
+    const reason = passed ? null : typeof result.reason === 'string' && result.reason !== '' ? result.reason : 'The kernel did not accept a proof of every theorem.';
+    return { passed, theorems, semantic_id: orNullOf(ID, result.semantic_id), kernel: orNullOf(LABEL, result.kernel), library: orNullOf(LABEL, result.library), reason };
+  }
+
+  /** The `sources` claim: whether the holo carries sources, and, with a caller's `relex(holoBytes)`, whether they give its snapshot. */
+  async function sourcesOf(relex, bytes, present) {
+    const claim = { present, matchesSnapshot: null, semantic_id: null, lexlean: null, reason: present ? null : 'The holo carries no sources object.' };
+    if (typeof relex !== 'function' || !present) return claim;
+    let result;
+    try {
+      result = await relex(bytes);
+    } catch (error) {
+      return { ...claim, matchesSnapshot: false, reason: sentence(`LexLean did not finish on the sources: ${error?.message ?? error}`) };
+    }
+    if (!result || typeof result !== 'object' || typeof result.matchesSnapshot !== 'boolean') {
+      return { ...claim, matchesSnapshot: false, reason: 'LexLean on the sources returned no result of the stated shape.' };
+    }
+    const matches = result.matchesSnapshot === true;
+    return {
+      present,
+      matchesSnapshot: matches,
+      semantic_id: orNullOf(ID, result.semantic_id),
+      lexlean: orNullOf(LABEL, result.lexlean),
+      reason: matches ? null : typeof result.reason === 'string' && result.reason !== '' ? result.reason : "The sources do not give the holo's snapshot.",
+    };
+  }
+
   /**
    * Check a holo and return its verdict, a `prism/verdict/1` object
    * (docs/proposals/269-assurance-levels.md). The level is computed from the
@@ -5208,12 +5455,27 @@ const __index = (() => {
    * format revision this package does not know. Asynchronous so that bundle
    * signature verification (issue #267), which needs WebCrypto, can join without an API change.
    *
+   * A holo whose statements are all unsigned (a build's kernel-proof record, ADR-018) is judged as the holo without
+   * them, and its verdict names the file as given: a record has no signature to check and raises no level. The
+   * claims' functions are given the holo as it came, record included.
+   *
+   * The claims beside the level (ASSURANCE.CLAIMS) are checks run again on this machine, by functions the caller
+   * supplies, so this package never loads a kernel or a compiler: `reprove(holoBytes)` runs Lean's kernel on the
+   * holo's carried snapshot and gives the `reproved` member, and `relex(holoBytes)` runs LexLean on its carried sources
+   * and fills `sources.matchesSnapshot`. Without them there is no `reproved` member and `matchesSnapshot` is null, and
+   * a policy that requires the claim fails with a reason that names it.
+   *
    * @param {Uint8Array | ArrayBuffer} source the whole holo
-   * @param {{ name?: string, rego?: string, minimum?: 'P0' | 'P1' | 'P2' | 'P3', digests?: Record<string, { sha256?: string, blake3?: string }>, world?: { contract?: string, sha256?: string, blake3?: string } | null }} [policy]
+   * @param {{ name?: string, rego?: string, minimum?: 'P0' | 'P1' | 'P2' | 'P3', digests?: Record<string, { sha256?: string, blake3?: string }>, world?: { contract?: string, sha256?: string, blake3?: string } | null, require?: Array<'reproved' | 'sources'> }} [policy]
+   * @param {{ reprove?: (holo: Uint8Array) => Promise<object>, relex?: (holo: Uint8Array) => Promise<object> }} [options]
    */
-  async function verify(source, policy) {
-    const bytes = asBytes(source);
+  async function verify(source, policy, options = {}) {
+    const given = asBytes(source);
     const wanted = checkPolicy(policy);
+    // Statements that are all unsigned are records, never evidence: the holo is judged without them, and named as given.
+    // A caller that hands in statements it read and checked itself has taken them off already.
+    const records = wanted.statements === undefined ? withoutRecords(given) : null;
+    const bytes = records ? records.bytes : given;
     const evidence = evidenceOf(bytes, wanted.capabilities, wanted.replay, wanted.statements);
     const { facts, level, contract, world: worldPolicy } = evidence;
     const reasons = [...evidence.reasons];
@@ -5267,12 +5529,34 @@ const __index = (() => {
 
     for (const { rule, message } of decision.denials) reasons.push({ check: rule, withholds: null, message: sentence(message) });
 
+    // The claims beside the level: each from its check run again here, never from what the holo records.
+    const reproved = typeof options?.reprove === 'function' ? await reprovedOf(options.reprove, given) : undefined;
+    const sources = facts.sourcesPresent || typeof options?.relex === 'function' ? await sourcesOf(options?.relex, given, facts.sourcesPresent === true) : undefined;
+    for (const claim of wanted.require) {
+      const held = claim === 'reproved' ? reproved?.passed === true : sources?.matchesSnapshot === true;
+      if (held) continue;
+      passed = false;
+      const why =
+        claim === 'reproved'
+          ? reproved
+            ? reproved.reason
+            : "the verifier did not run Lean's kernel on the holo (no reprove)"
+          : sources?.present
+            ? sources.matchesSnapshot === null
+              ? 'the verifier did not run LexLean on the sources (no relex)'
+              : sources.reason
+            : 'the holo carries no sources object';
+      reasons.push({ check: `policy.${claim}`, withholds: null, message: sentence(`the policy requires ${ASSURANCE.CLAIM_NAMES[claim]}, and ${why}`) });
+    }
+
     return {
       schema: ASSURANCE.VERDICT,
-      holo: facts.fingerprint,
+      holo: records ? records.holo : facts.fingerprint,
       level,
-      policy: { name: wanted.name, minimum },
+      policy: wanted.require.length > 0 ? { name: wanted.name, minimum, require: wanted.require } : { name: wanted.name, minimum },
       passed,
+      ...(reproved ? { reproved } : {}),
+      ...(sources ? { sources } : {}),
       reasons,
     };
   }
