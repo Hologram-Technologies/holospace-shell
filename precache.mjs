@@ -1,15 +1,36 @@
 // Writes precache.json: every file the shell serves, and a version that is
 // the SHA-256 of their paths and bytes. Run after any change: `npm run precache`.
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 // What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
 // the page's own modules and the machine's worker are few and stay as they are.
 const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs"];
 const TREES = ["kernels"];
+// The page that opens one app in its own holospace (space.html). It imports the library as its own
+// modules, not as the bundle, so every module it can reach is listed: a module the page loads before
+// the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
+// answered only from a whole release. The store's worker is started by address, so it is named here.
+const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs"];
+const HOST_ENTRIES = ["space.mjs"];
+
+/** Every module reachable from `entries` by an import of a relative address written out as text, static or dynamic. A file the site does not have (prism-code's Node-only parts) is left out. */
+async function closure(entries) {
+  const seen = new Set();
+  const visit = async (file) => {
+    if (seen.has(file) || !existsSync(file)) return;
+    seen.add(file);
+    const text = await readFile(file, "utf8");
+    const named = [...text.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g), ...text.matchAll(/(?:^|\n)\s*import\s*['"](\.[^'"]+)['"]/g), ...text.matchAll(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/g)];
+    for (const match of named) await visit(resolve(dirname(file), match[1]));
+  };
+  for (const entry of entries) await visit(join(root, entry));
+  return [...seen].map((file) => relative(root, file).split("\\").join("/"));
+}
 
 async function walk(dir) {
   const out = [];
@@ -22,7 +43,7 @@ async function walk(dir) {
 }
 
 export async function precache() {
-  const files = [...ROOT_FILES, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()].sort();
+  const files = [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
   const hash = createHash("sha256");
   for (const file of files) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
   // "./" is the page under the name a visitor navigates to.

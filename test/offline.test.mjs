@@ -1,0 +1,34 @@
+// What the service worker keeps at install is what a page needs with no network. A navigation is
+// answered only from that list, so a page missing from it does not open offline at all.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { precache } from "../precache.mjs";
+
+const root = new URL("../", import.meta.url);
+const text = (path) => readFile(new URL(path, root), "utf8");
+
+test("the release kept at install holds both pages and every module the host page can reach", async () => {
+  const { files } = await precache();
+  for (const needed of ["./", "./space.html", "./space.mjs", "./ide.mjs", "./holospace.mjs", "./store.mjs", "./store-worker.bundle.mjs", "./kernels/kernel.json", "./kernels/holospace-kernel.holo", "./vendor/prism-code/src/index.mjs", "./vendor/prism-code/src/browser.mjs", "./vendor/prism-code/src/blake3.mjs"]) assert.ok(files.includes(needed), `${needed} is not kept`);
+  // Every relative import written in a kept module is itself kept, or is a file the site does not have.
+  for (const file of files.filter((name) => name.endsWith(".mjs") && !name.includes(".bundle."))) {
+    const source = await text(file);
+    for (const match of source.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+      const target = new URL(match[1], new URL(file, root));
+      if (!existsSync(target)) continue;
+      const name = `./${target.href.slice(root.href.length)}`;
+      // The shell page's own modules are listed by hand and load its worker as one bundle.
+      if (["./shell.mjs", "./machine-worker.mjs", "./view.mjs", "./workspace.mjs"].includes(file)) continue;
+      assert.ok(files.includes(name), `${file} imports ${name}, which is not kept`);
+    }
+  }
+});
+
+test("every file the release lists is one the site build publishes: a listed file that is not there would stop the worker installing", async () => {
+  const { files } = await precache();
+  const line = (await text(".github/workflows/pages.yml")).split("\n").find((entry) => entry.includes("cp -r index.html"));
+  const copied = line.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1);
+  for (const file of files.filter((name) => name !== "./").map((name) => name.slice(2))) assert.ok(copied.some((entry) => file === entry || file.startsWith(`${entry}/`)), `${file} is listed and not published`);
+});
