@@ -284,6 +284,45 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       });
   }
 
+  /**
+   * The running build of a holospace that has no published app of its own (a project's), for a page
+   * that builds it. replace(holoBytes) judges the bytes here, with this library's own open(): the launch
+   * verdict, then the proof record re-proved by Lean's kernel (openHolospace's reprove). Only a build
+   * that verifies and is proved here runs: the first is started as a container, each later one replaces
+   * the running one, an app's session carried. The answers are those of a holospace page's replace():
+   *   { replaced: true, label, carried, judged, started }   (and reason "state.reset", why, when a session could not be carried)
+   *   { replaced: false, reason, judged }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
+   * step(request) asks the running build (container.none when nothing runs); running() says what runs.
+   */
+  function builds(space) {
+    let container = null;
+    let queue = Promise.resolve();
+    const replace = (holoBytes) => {
+      const turn = queue.then(async () => {
+        const bytes = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
+        const judgedApp = await open(bytes);
+        const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
+        if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
+        if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+        try {
+          if (container === null) {
+            container = await contain({ bytes, opened: judgedApp, space });
+            return { replaced: true, started: true, label: container.label, carried: 0, judged };
+          }
+          const swapped = await container.replace(bytes, judgedApp);
+          return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+        } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+      });
+      queue = turn.catch(() => {});
+      return turn;
+    };
+    return {
+      replace,
+      async step(request) { if (container === null) refuse("container.none", "no build runs here yet: a build runs once it is proved here"); return container.step(request); },
+      running: () => (container === null ? null : { label: container.label, stateful: container.stateful, phase: container.phase, limits: container.limits }),
+    };
+  }
+
   // ── an app as a container ────────────────────────────────────────────────────────────────────────
   const kappa = kappaStore(store);
   // Where a container's saved history is found again: the κ of its newest journal object, kept as a tag
@@ -497,7 +536,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       if (id === null) refuse("project.id", `${PROJECT_FILE} does not hold exactly one line id = "<64 lowercase hex>"; run \`npx prism-code@latest init\` in the folder to report it`);
       const held = await holospaceOf({ project: id }, "proj", { project: id }, { arch, capabilities, trusted });
       await held.workspace.writeFiles(entries.map(([path, bytes]) => [path.replace(/^\/+/, ""), bytes]));
-      return held;
+      return Object.freeze({ ...held, ...builds(held.space) });
     },
     /**
      * A holospace's own storage: a folder kept in the store under its identity, behind the gate. The

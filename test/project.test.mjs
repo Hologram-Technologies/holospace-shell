@@ -81,3 +81,35 @@ test("entering with prism.project alone writes that one file and nothing else, s
   const fresh = await (await open()).project({ files: { [PROJECT_FILE]: marker("ef".repeat(32)) } });
   assert.deepEqual((await fresh.workspace.readDirectory("")).map((entry) => entry.name), [PROJECT_FILE]);
 });
+
+test("a project's builds run only when proved here: the first starts, the next replaces it, and a session is carried", async () => {
+  const map = new Map();
+  // A stand-in for prism-code's reprove: what it answers is the test's; the library decides from it.
+  let proves = false;
+  const reprove = async () => (proves ? { passed: true, theorems: [{ name: "t", status: "proved" }], reason: null } : { passed: false, theorems: [], reason: "the kernel refused t" });
+  const h = await openHolospace({ base: root, fetchBytes: fromDisk, backing: memoryBacking(map), locks: null, reprove });
+  const project = await h.project({ files: folder(ID) });
+  assert.equal(project.running(), null);
+  await assert.rejects(project.step("x"), refuses("container.none"));
+  const probe = await fromDisk(new URL("fixtures/SessionProbe.holo", root));
+  // Not proved here: nothing runs, and the reason is the re-prover's own.
+  assert.deepEqual(await project.replace(probe).then((r) => [r.replaced, r.reason, r.why]), [false, "proof.refused", "the kernel refused t"]);
+  assert.equal(project.running(), null);
+  // An altered build is refused before any proof.
+  const altered = probe.slice();
+  altered[altered.length >> 1] ^= 1;
+  assert.equal((await project.replace(altered)).reason, "holo.blocked");
+  proves = true;
+  const first = await project.replace(probe);
+  assert.deepEqual([first.replaced, first.started, first.label, first.carried], [true, true, labelOf(probe), 0]);
+  assert.deepEqual(await project.step("ab"), ["hex:00000001", "ab"]);
+  assert.deepEqual(await project.step("c"), ["hex:00000002", "abc"]);
+  // The next proved build replaces it, and the session's two steps are carried.
+  const next = await project.replace(probe);
+  assert.deepEqual([next.replaced, next.started, next.carried], [true, false, 2]);
+  assert.deepEqual(await project.step("d"), ["hex:00000003", "abcd"]);
+  assert.deepEqual(project.running(), { label: labelOf(probe), stateful: true, phase: "running", limits: { memoryMaxBytes: 64 * 1024 * 1024, cpuTimePerEventMs: 2000, storageQuotaBytes: 64 * 1024 * 1024 } });
+  // With no re-prover at all, a build is unjudged and nothing replaces what runs.
+  const unjudged = await (await open(map)).project({ files: folder(ID) });
+  assert.equal((await unjudged.replace(probe)).reason, "proof.unjudged");
+});
