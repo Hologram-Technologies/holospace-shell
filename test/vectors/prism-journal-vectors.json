@@ -1,0 +1,39 @@
+{
+  "schema": "holospace/prism-journal-vectors/1",
+  "iri": "https://uor.foundation/prism/journal/v1",
+  "version": 1,
+  "encoding": "IRI bytes, 0x00, u32 refs (1 or 2, each 71 ASCII bytes blake3:<64 hex>: operand 0 the container's id, operand 1 the journal object before this one when there is one), u32 payload length, payload. Payload: u32 version, u32 steps, then per step u32 length + request bytes, u32 length + answer bytes. All numbers little-endian. kappa is blake3 of the whole bytes.",
+  "produced_by": "holospace-shell hologram.mjs journalBytes; not yet read by a Hologram host",
+  "cases": [
+    {
+      "name": "two steps, the first object of a container",
+      "container_id": "blake3:faa823ea5a14eeb4145bba75372fd07f05edc0b200177acfe77c8fa9508ac645",
+      "previous": null,
+      "steps": [
+        {
+          "request_hex": "61736b2d31",
+          "answer_hex": "616e737765722d31"
+        },
+        {
+          "request_hex": "61736b2d32",
+          "answer_hex": ""
+        }
+      ],
+      "bytes_hex": "68747470733a2f2f756f722e666f756e646174696f6e2f707269736d2f6a6f75726e616c2f76310001000000626c616b65333a666161383233656135613134656562343134356262613735333732666430376630356564633062323030313737616366653737633866613935303861633634352a00000001000000020000000500000061736b2d3108000000616e737765722d310500000061736b2d3200000000",
+      "kappa": "blake3:7a0faf0742799136c929a468d32f45a8a3870bd18023f6039a04df5fd075fd49"
+    },
+    {
+      "name": "one step, naming the object before it",
+      "container_id": "blake3:faa823ea5a14eeb4145bba75372fd07f05edc0b200177acfe77c8fa9508ac645",
+      "previous": "blake3:7a0faf0742799136c929a468d32f45a8a3870bd18023f6039a04df5fd075fd49",
+      "steps": [
+        {
+          "request_hex": "61736b2d33",
+          "answer_hex": "616e737765722d33"
+        }
+      ],
+      "bytes_hex": "68747470733a2f2f756f722e666f756e646174696f6e2f707269736d2f6a6f75726e616c2f76310002000000626c616b65333a66616138323365613561313465656234313435626261373533373266643037663035656463306232303031373761636665373763386661393530386163363435626c616b65333a376130666166303734323739393133366339323961343638643332663435613861333837306264313830323366363033396130346466356664303735666434391d00000001000000010000000500000061736b2d3308000000616e737765722d33",
+      "kappa": "blake3:f625b48b0894698f64c6519f286b733911881b03884bd8d9b637a6e7e0b19ea6"
+    }
+  ]
+}

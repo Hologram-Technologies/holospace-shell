@@ -26,14 +26,15 @@ import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
 import { ARCHITECTURES, createHost, identityOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
-import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
+import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
+import { HOLOSPACE_LIMITS } from "./hologram.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { viewDocument, viewFiles, serveIntents, VIEW_POLICY } from "./view.mjs";
 
 export {
-  ARCHITECTURES, FILE_RESOURCE, STEPS_MAXIMUM, VIEW_POLICY,
+  ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, STEPS_MAXIMUM, VIEW_POLICY,
   asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   openApp, openKernels, openStore, ownStorageOf, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
@@ -217,10 +218,17 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     });
   }
 
-  const ownStorage = (space) => {
+  // An app's own storage: behind the gate, and held to the quota a holospace grants. The gate is asked
+  // first, so what may not be written is refused as that and is never weighed. `quota` may be less than
+  // the holospace's limit, never more.
+  const ownStorage = (space, { quota = HOLOSPACE_LIMITS.storageQuotaBytes } = {}) => {
     const prefix = ownStorageOf(space);
     const folder = storeFolder(store, `own-${prefix.slice(4, 62)}`);
-    return Object.assign(Object.create(null), gatedProvider(workspaceProvider(folder), (resource, path) => host.gate(space, resource, `${prefix}${path}`)), { label: folder.label, [STORED]: true });
+    const most = BigInt(quota) === 0n || BigInt(quota) > HOLOSPACE_LIMITS.storageQuotaBytes ? HOLOSPACE_LIMITS.storageQuotaBytes : BigInt(quota);
+    const files = workspaceProvider(folder);
+    const held = quotaProvider(files, { quota: most });
+    const gated = gatedProvider(held, (resource, path) => host.gate(space, resource, `${prefix}${path}`));
+    return Object.assign(Object.create(null), gated, { label: folder.label, used: held.used, quota: most, [STORED]: true });
   };
 
   return Object.freeze({
@@ -291,7 +299,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
      * kernel allows a holospace to read and write there with no grant, when it declares read and write
      * and the user has not refused it; nothing else of the store is reached through it.
      */
-    storage: (space) => ownStorage(space),
+    storage: (space, options) => ownStorage(space, options),
     /** Any provider behind the gate, for a holospace: `target(path)` is what the gate's scope is matched against. */
     gated: (provider, space, target = (path) => path) => gatedProvider(provider, (resource, path) => host.gate(space, resource, target(path))),
     /**

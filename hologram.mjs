@@ -27,6 +27,8 @@ export const IRI = Object.freeze({
   containerManifest: "https://hologram.foundation/realization/container-manifest",
   snapshot: "https://hologram.foundation/realization/snapshot",
   appManifest: "https://hologram.foundation/realization/app-manifest",
+  // Not one of Hologram's, and not in its namespace: the journal of a Prism guest, a Prism format (README, "The journal object").
+  journal: "https://uor.foundation/prism/journal/v1",
 });
 
 // ── bytes ────────────────────────────────────────────────────────────────────────────────────────
@@ -171,10 +173,10 @@ export function bounded(given, limits = HOLOSPACE_LIMITS) {
  * and `restore` puts it back: for a guest with linear memory that is its memory; for a Prism guest
  * it is the journal.
  */
-export function containerRuntime({ store, engine }) {
+export function containerRuntime({ store, engine, names = null }) {
   const put = (bytes) => store.put("blake3", bytes);
   const need = async (kappa, what) => (await store.get(kappa)) ?? refuse("runtime.absent", `${what} ${kappa} is not in the store`);
-  const instances = new Map(); // handle -> { id, caps, instance, phase, previous, used }
+  const instances = new Map(); // handle -> { id, caps, instance, phase, previous, used, storage }
   const revoked = new Set(); // capability-set κ
   const delegatedFrom = new Map(); // child capability-set κ -> parent's
   let next = 1;
@@ -183,16 +185,19 @@ export function containerRuntime({ store, engine }) {
   const allowed = (caps) => { if (isRevoked(caps)) refuse("runtime.revoked", `the capability set ${caps} is revoked, itself or through the one it was delegated from`); };
   const capsOf = async (kappa) => capabilitySetOf(await need(kappa, "the capability set"));
 
-  async function start(id, caps, snapshot = null) {
+  async function start(id, caps, snapshot = null, storage = null, name = null) {
     allowed(caps);
     const grant = await capsOf(caps);
     const manifest = containerManifestOf(await need(id, "the container"));
-    const instance = await engine.instantiate(await need(manifest.code, "the container's code"), { capabilities: grant, store });
+    // What the engine has made durable is remembered under the container's name, if it has one: a tab
+    // that is gone before any suspend is then recovered from there (recover).
+    const onSaved = name === null || names === null ? null : ({ state }) => names.set(name, dec.decode(state));
+    const instance = await engine.instantiate(await need(manifest.code, "the container's code"), { capabilities: grant, store, onSaved, containerId: id });
     let used = 0n;
     if (snapshot === null) await engine.init(instance, await need(manifest.initialState, "the container's initial state"));
     else { await engine.restore(instance, snapshot.state); used = snapshot.storageUsed; }
     const handle = next++;
-    instances.set(handle, { id, caps, instance, phase: "running", previous: snapshot?.kappa ?? null, used });
+    instances.set(handle, { id, caps, instance, phase: "running", previous: snapshot?.kappa ?? null, used, storage, name });
     return handle;
   }
 
@@ -203,19 +208,37 @@ export function containerRuntime({ store, engine }) {
     },
     /** Store a capability set. Its κ is the authority a container is spawned under. */
     grant: (caps) => put(capabilitySetBytes(caps)),
-    spawn: (id, caps) => start(id, caps),
+    /**
+     * Spawn a container. `storage` is the container's own storage, if it has one: anything with used(),
+     * as holospace.mjs's storage(space) has. A snapshot then carries what it holds at the suspend.
+     * `name` is the caller's name for it (a holospace's id, say): with `names` given to the runtime, what the
+     * engine saves as the container runs is remembered under it.
+     */
+    spawn: (id, caps, { storage = null, name = null } = {}) => start(id, caps, null, storage, name),
+    /**
+     * A container whose tab was gone before it was suspended: started again from what its engine had saved
+     * under `name`. What it has is every step that was saved, each whole; a step that was answered and not
+     * yet saved is not there. Nothing saved under the name is refused (runtime.absent), and so is a journal
+     * that is another container's (engine.container): a name never carries one app's steps into another.
+     */
+    async recover(name, id, caps, { storage = null } = {}) {
+      const saved = names === null ? null : await names.get(name);
+      if (typeof saved !== "string" || saved === "") refuse("runtime.absent", `nothing is saved under the name ${name}`);
+      return start(id, caps, { state: enc.encode(saved), storageUsed: 0n, kappa: null }, storage, name);
+    },
+    /** How far a container's steps are saved: { steps, saved }. A step counts as saved only once the store has answered. */
+    saved(handle) { const held = live(handle); return engine.savedOf?.(held.instance) ?? null; },
+    /** Wait until everything answered so far is saved. A page calls this when it is hidden; suspend does it itself. */
+    flush: async (handle) => { for (const held of handle === undefined ? instances.values() : [live(handle)]) await engine.flush?.(held.instance); },
     /** A child under a running parent. Its capability set must be one the parent's admits. */
-    async spawnChild(parent, id, caps) {
+    async spawnChild(parent, id, caps, { storage = null } = {}) {
       const holder = live(parent);
       allowed(holder.caps);
       if (!admits(await capsOf(holder.caps), await capsOf(caps))) refuse("runtime.containment", "a child cannot hold more than its parent");
       delegatedFrom.set(caps, holder.caps);
-      return start(id, caps);
+      return start(id, caps, null, storage);
     },
-    /**
-     * Deliver one event. Nothing is written to the store for it: what an engine must keep of an event
-     * it keeps itself, and it reaches the store when the container is suspended.
-     */
+    /** Deliver one event. The runtime writes nothing for it: what an engine keeps of an event, and when it saves it, is the engine's. */
     async event(handle, bytes) {
       const held = live(handle);
       if (held.phase !== "running") refuse("runtime.phase", `the container is ${held.phase}`);
@@ -226,18 +249,21 @@ export function containerRuntime({ store, engine }) {
     async suspend(handle) {
       const held = live(handle);
       if (held.phase !== "running") refuse("runtime.phase", `the container is ${held.phase}`);
+      if (held.storage) held.used = BigInt(await held.storage.used());
       const kappa = await put(snapshotBytes({ containerId: held.id, previous: held.previous, storageUsed: held.used, state: await engine.state(held.instance) }));
       held.phase = "suspended";
       held.previous = kappa;
+      await engine.dispose?.(held.instance);
       return kappa;
     },
     /** Resume from a snapshot's κ, into a new handle. Nothing but content is needed: any store that holds it will do. */
-    async resume(snapshotKappa, caps) {
+    async resume(snapshotKappa, caps, { storage = null, name = null } = {}) {
       const snapshot = snapshotOf(await need(snapshotKappa, "the snapshot"));
-      return start(snapshot.containerId, caps, { ...snapshot, kappa: snapshotKappa });
+      return start(snapshot.containerId, caps, { ...snapshot, kappa: snapshotKappa }, storage, name);
     },
-    terminate(handle) { live(handle); instances.delete(handle); },
-    info(handle) { const held = instances.get(handle); return held ? { id: held.id, capabilities: held.caps, phase: held.phase } : null; },
+    /** Remove the instance. A handle that is not held is refused at once; what is answered is the engine's release of it. */
+    terminate(handle) { const held = live(handle); instances.delete(handle); return Promise.resolve(engine.dispose?.(held.instance)).then(() => {}); },
+    info(handle) { const held = instances.get(handle); return held ? { id: held.id, capabilities: held.caps, phase: held.phase, storageUsed: held.used } : null; },
     list: () => [...instances.keys()],
     /** Revoke a capability set. Everything spawned under it, or under one delegated from it, is refused from now on. */
     revoke(caps) { revoked.add(caps); },
@@ -284,73 +310,241 @@ export function capMemory(wasm, maximumBytes) {
   return join(parts);
 }
 
-const PAIR = KAPPA * 2;
+// ── the journal object ───────────────────────────────────────────────────────────────────────────
+export const JOURNAL_VERSION = 1;
+/**
+ * The steps of one suspend, as one object. A realization like the others: the journal's IRI, a zero
+ * byte, the labels it refers to, a payload. It refers first to its container (the container
+ * manifest's κ), as a snapshot does, and then to the one journal object before it, if there is one:
+ * a container's whole history is a chain read back from the newest, and every object in it says whose
+ * it is, so one app's steps are never taken for another's. The payload is
+ *   u32 version (1), u32 steps, then for each step in order: u32 length, the request; u32 length, the answer
+ * with every number little-endian. A step's bytes are in the object itself, so a suspend is one write.
+ */
+export function journalBytes({ containerId, previous = null, steps }) {
+  if (steps.length === 0) refuse("hologram.journal", "a journal object holds at least one step");
+  return encode(IRI.journal, previous === null ? [containerId] : [containerId, previous], join([u32(JOURNAL_VERSION), u32(steps.length), ...steps.flatMap(({ request, answer }) => [u32(request.length), request, u32(answer.length), answer])]));
+}
+/** The inverse: { containerId, previous, steps: [{ request, answer }] }. Another version, or bytes that do not end where they say, are refused. */
+export function journalOf(bytes) {
+  const { refs, payload } = decode(IRI.journal, bytes);
+  if (refs.length < 1 || refs.length > 2) refuse("hologram.journal", "a journal object refers to its container, and then to the one before it or to nothing more");
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (payload.length < 8) refuse("hologram.truncated", "the journal object is cut short");
+  if (view.getUint32(0, true) !== JOURNAL_VERSION) refuse("hologram.journal", `this is journal version ${view.getUint32(0, true)}; version ${JOURNAL_VERSION} is read here`);
+  const count = view.getUint32(4, true);
+  if (count === 0) refuse("hologram.journal", "a journal object holds at least one step");
+  let at = 8;
+  const take = () => {
+    if (at + 4 > payload.length) refuse("hologram.truncated", "the journal object is cut short");
+    const length = view.getUint32(at, true);
+    at += 4;
+    if (at + length > payload.length) refuse("hologram.truncated", "the journal object is cut short");
+    const part = payload.slice(at, at + length);
+    at += length;
+    return part;
+  };
+  const steps = [];
+  for (let i = 0; i < count; i++) steps.push({ request: take(), answer: take() });
+  if (at !== payload.length) refuse("hologram.truncated", "the journal object holds more than its steps");
+  return { containerId: refs[0], previous: refs[1] ?? null, steps };
+}
+const CHAIN_MAXIMUM = 100000;
+/**
+ * A Prism container's history, read from a store: `state` is a snapshot's state, which is empty for
+ * a container that has answered nothing, or else the κ of its newest journal object. The answer is
+ * every step in order, oldest first, with the labels of its request and its answer. With
+ * `containerId` given, every object of the chain must name that container: a journal that is another
+ * container's, anywhere in its chain, is refused (engine.container) and nothing of it is answered.
+ */
+export async function journalFrom(store, state, { containerId = null } = {}) {
+  if (state.length === 0) return [];
+  let at = dec.decode(state);
+  if (state.length !== KAPPA || !LABEL.test(at)) refuse("engine.state", "a Prism guest's state is the κ of its newest journal object, or nothing");
+  const segments = [];
+  for (let hops = 0; at !== null; hops++) {
+    if (hops >= CHAIN_MAXIMUM) refuse("engine.state", "the journal's chain does not end");
+    const { containerId: owner, previous, steps } = journalOf((await store.get(at)) ?? refuse("runtime.absent", `the journal object ${at} is not in the store`));
+    if (containerId !== null && owner !== containerId) refuse("engine.container", `the journal object ${at} is the journal of the container ${owner}, not of ${containerId}`);
+    segments.push(steps);
+    at = previous;
+  }
+  return segments.reverse().flat().map(({ request, answer }) => ({ request, answer, labels: [labelOf(request), labelOf(answer)] }));
+}
+
 /**
  * The engine for a Prism guest: `memory`, `holo_alloc`, `holo_run`, no imports, on the host's own
  * WebAssembly. Each request runs on a fresh instance, so a guest keeps nothing between requests. Its
- * state is therefore its journal: the κ of each request and of the answer it was given, in order.
- * A snapshot carries that journal, and a container resumed from it has the same history.
+ * state is therefore its journal: each request and the answer it was given, in order. A suspend
+ * writes the steps since the last one as one journal object (journalBytes) that names the object
+ * before it, and the snapshot carries the κ of the newest: a container resumed from it reads the
+ * chain back and has the same history.
  *
- * The journal is kept in memory while the container runs and is written to the store when it is
- * suspended, by the owner's choice: a request then costs what the guest costs and no write. What a
- * tab loses if it dies before a suspend is the steps since the last one, never a state, because an
- * app that answers each request alone carries its state in the request.
+ * When the journal is saved is `journal`, by the owner's choice:
+ *   "step"     (the default) the answer is given at once and the step is written right after, in
+ *              order, without the caller waiting. Steps answered while a write is under way go in
+ *              the next object together. A step is saved only once the store has answered (savedOf);
+ *              a tab that is gone loses at most the steps answered and not yet saved.
+ *   "suspend"  nothing is written until the container is suspended: a tab that is gone loses the
+ *              steps since the last suspend.
+ * Either way no state is lost, only history: an app that answers each request alone carries its
+ * state in the request.
  *
- * Enforced from the capability set: the memory limit, by the module's own stated maximum (capMemory).
- * Not enforced here: the time limit. One request cannot be stopped from the thread it runs on; that
- * needs the guest in a worker of its own, which this engine does not do yet. It reports the time.
+ * Enforced from the capability set:
+ *   memory  by the module's own stated maximum (capMemory): the engine's limit, not a request.
+ *   time    by running the guest in a worker of its own. A request that has not answered when the
+ *           limit passes has its worker ended and is refused (engine.time); it leaves no step in the
+ *           journal, and the next request starts a new worker. The limit is time on the clock from
+ *           the moment the request is handed to an idle, ready worker: a thread cannot be timed from
+ *           outside by the processor time it used, so a machine that is busy elsewhere counts against
+ *           the guest. A grant of 0 is no limit.
+ * A caller releases a container's worker with dispose(); the runtime does it on suspend and terminate.
  */
-export function prismEngine({ now = () => performance.now() } = {}) {
+const GUEST = `
+let compiled = null;
+on(async (message) => {
+  if (message.code) {
+    try { compiled = await WebAssembly.compile(message.code); post({ ready: true }); }
+    catch (error) { post({ ready: false, message: String(error && error.message || error) }); }
+    return;
+  }
+  try {
+    const exports = new WebAssembly.Instance(compiled, {}).exports;
+    const request = message.request;
+    const at = exports.holo_alloc(request.length) >>> 0;
+    new Uint8Array(exports.memory.buffer).set(request, at);
+    const packed = BigInt.asUintN(64, exports.holo_run(at, request.length));
+    const from = Number(packed >> 32n), length = Number(packed & 0xffffffffn);
+    if (from + length > exports.memory.buffer.byteLength) { post({ id: message.id, code: "engine.answer", message: "the guest's answer lies outside its memory" }); return; }
+    const answer = new Uint8Array(exports.memory.buffer, from, length).slice();
+    post({ id: message.id, answer }, [answer.buffer]);
+  } catch (error) { post({ id: message.id, code: "engine.trap", message: "the guest stopped: " + (error && error.message || error) }); }
+});
+`;
+const NODE_PORT = `const port = require("node:worker_threads").parentPort; const on = (take) => port.on("message", take); const post = (message, transfer) => port.postMessage(message, transfer);`;
+const PAGE_PORT = `const on = (take) => { self.onmessage = (event) => take(event.data); }; const post = (message, transfer) => self.postMessage(message, transfer || []);`;
+const SETUP_MS = 10000;
+/** A worker running GUEST, as { post, end, onmessage, onerror }: a page's Worker, or Node's. */
+async function guestWorker() {
+  if (typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function") {
+    const address = URL.createObjectURL(new Blob([PAGE_PORT, GUEST], { type: "text/javascript" }));
+    const worker = new Worker(address);
+    const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { worker.terminate(); URL.revokeObjectURL(address); }, hold() {}, release() {}, onmessage: null, onerror: null };
+    worker.onmessage = (event) => port.onmessage?.(event.data);
+    worker.onerror = (event) => { event.preventDefault?.(); port.onerror?.(new Error(event.message ?? "the guest's worker failed")); };
+    return port;
+  }
+  const threads = "node:worker_threads";
+  const { Worker: NodeWorker } = await import(/* @vite-ignore */ threads);
+  const worker = new NodeWorker(NODE_PORT + GUEST, { eval: true });
+  const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { worker.terminate(); }, hold: () => worker.ref(), release: () => worker.unref(), onmessage: null, onerror: null };
+  worker.on("message", (message) => port.onmessage?.(message));
+  worker.on("error", (error) => port.onerror?.(error));
+  // An idle guest's worker never keeps Node alive; one that owes an answer does (hold, release).
+  // After the listeners: adding one holds the process open again.
+  worker.unref();
+  return port;
+}
+
+export function prismEngine({ now = () => performance.now(), journal = "step" } = {}) {
+  if (journal !== "step" && journal !== "suspend") refuse("engine.journal", `the journal is saved after each "step" or at "suspend", not ${JSON.stringify(journal)}`);
+  // Write what is answered and not yet saved, as one object after the one before. One write at a time,
+  // in order. A write that fails leaves its steps waiting, first in line, and is tried again by the next.
+  const save = (instance) => (instance.writing = instance.writing.then(async () => {
+    if (instance.pending.length === 0) return;
+    const steps = instance.pending;
+    instance.pending = [];
+    try {
+      const head = await instance.store.put("blake3", journalBytes({ containerId: instance.containerId, previous: instance.head, steps }));
+      instance.head = head;
+      instance.saved += steps.length;
+      instance.failed = null;
+      await instance.onSaved?.({ state: enc.encode(head), saved: instance.saved });
+    } catch (error) {
+      if (instance.saved + instance.pending.length < instance.journal.length) instance.pending = [...steps, ...instance.pending];
+      instance.failed = error;
+    }
+  }));
+  // The instance's worker, started and holding the compiled guest. One is made when there is none.
+  const ready = (instance) => (instance.worker ??= (async () => {
+    const port = await guestWorker();
+    port.hold();
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Object.assign(new Error(`the guest was not ready to run in ${SETUP_MS} ms`), { code: "engine.time" })), SETUP_MS);
+        port.onmessage = (message) => { clearTimeout(timer); message.ready ? resolve() : reject(Object.assign(new Error(`the guest did not compile: ${message.message}`), { code: "engine.module" })); };
+        port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`the guest's worker failed: ${error?.message ?? error}`), { code: "engine.trap" })); };
+        port.post({ code: instance.code });
+      });
+    } catch (error) { port.end(); instance.worker = null; throw error; }
+    port.release();
+    return port;
+  })());
+  const drop = async (instance) => { const worker = instance.worker; instance.worker = null; if (worker) try { (await worker).end(); } catch { /* it never started */ } };
+  // One request on the instance's worker, ended at the limit.
+  const run = async (instance, request) => {
+    const port = await ready(instance);
+    const id = ++instance.asked;
+    const started = now();
+    port.hold();
+    try {
+      return await new Promise((resolve, reject) => {
+        const timer = instance.cpuLimitMs > 0 ? setTimeout(() => reject(Object.assign(new Error(`the guest did not answer in the ${instance.cpuLimitMs} ms this holospace grants one request; it was stopped`), { code: "engine.time", limitMs: instance.cpuLimitMs })), instance.cpuLimitMs) : null;
+        const settle = (work) => { if (timer !== null) clearTimeout(timer); work(); };
+        port.onmessage = (message) => { if (message.id !== id) return; settle(() => (message.answer ? resolve(message.answer) : reject(Object.assign(new Error(message.message), { code: message.code })))); };
+        port.onerror = (error) => settle(() => reject(Object.assign(new Error(`the guest stopped: ${error?.message ?? error}`), { code: "engine.trap", lost: true })));
+        const copy = request.slice();
+        port.post({ id, request: copy }, [copy.buffer]);
+      });
+    } catch (error) {
+      // A guest that ran out of time, or took its worker down with it, does not keep the worker.
+      if (error?.code === "engine.time" || error?.lost) await drop(instance);
+      throw error;
+    } finally { if (instance.worker !== null) port.release(); instance.last = { ms: now() - started }; }
+  };
   return Object.freeze({
-    async instantiate(code, { capabilities: grant, store }) {
+    async instantiate(code, { capabilities: grant, store, onSaved = null, containerId }) {
       const limit = grant.memoryMaxBytes === 0n ? null : grant.memoryMaxBytes;
-      const module = await WebAssembly.compile(limit === null ? code : capMemory(code, limit));
+      const capped = limit === null ? code.slice() : capMemory(code, limit);
+      const module = await WebAssembly.compile(capped);
       const exported = WebAssembly.Module.exports(module).map((entry) => entry.name);
       if (WebAssembly.Module.imports(module).length > 0 || !["memory", "holo_alloc", "holo_run"].every((name) => exported.includes(name))) refuse("engine.contract", "the guest is not a Prism guest: it exports memory, holo_alloc and holo_run and imports nothing");
-      return { module, store, journal: [], unwritten: new Map(), cpuLimitMs: Number(grant.cpuTimePerEventMs), last: null };
+      const instance = { code: capped, store, containerId, journal: [], pending: [], head: null, saved: 0, failed: null, writing: Promise.resolve(), onSaved, cpuLimitMs: Number(grant.cpuTimePerEventMs), last: null, worker: null, asked: 0, queue: Promise.resolve() };
+      await ready(instance);
+      return instance;
     },
     async init(instance, state) { if (state.length !== 0) refuse("engine.state", "a Prism guest starts with no state"); },
-    /** One request in, its answer out. The step goes into the journal, by the labels of both; their bytes wait for a suspend. */
-    async event(instance, request) {
-      const started = now();
-      let answer;
-      try {
-        const { exports } = new WebAssembly.Instance(instance.module, {});
-        const at = exports.holo_alloc(request.length) >>> 0;
-        new Uint8Array(exports.memory.buffer).set(request, at);
-        const packed = BigInt.asUintN(64, exports.holo_run(at, request.length));
-        const [from, length] = [Number(packed >> 32n), Number(packed & 0xffffffffn)];
-        if (from + length > exports.memory.buffer.byteLength) refuse("engine.answer", "the guest's answer lies outside its memory");
-        answer = new Uint8Array(exports.memory.buffer, from, length).slice();
-      } catch (error) {
-        if (error?.code) throw error;
-        refuse("engine.trap", `the guest stopped: ${error?.message ?? error}`);
-      }
-      const ms = now() - started;
-      instance.last = { ms, overTime: instance.cpuLimitMs > 0 && ms > instance.cpuLimitMs };
-      const step = [labelOf(request), labelOf(answer)];
-      instance.unwritten.set(step[0], request.slice());
-      instance.unwritten.set(step[1], answer.slice());
-      instance.journal.push(step);
-      return answer;
+    /** One request in, its answer out. The step goes into the journal, by the labels of both, and is saved after the answer or at suspend (`journal`). Requests to one container run one at a time, in the order they came. */
+    event(instance, request) {
+      const turn = instance.queue.then(async () => {
+        const answer = await run(instance, request);
+        const step = [labelOf(request), labelOf(answer)];
+        instance.pending.push({ request: request.slice(), answer: answer.slice() });
+        instance.journal.push(step);
+        if (journal === "step") save(instance);
+        return answer;
+      });
+      instance.queue = turn.catch(() => {});
+      return turn;
     },
-    /** The journal, with every request and answer it names written to the store first: a snapshot never names content the store lacks. */
+    /** End the instance's worker. Its journal stays; a later request would start a new worker. */
+    dispose: (instance) => drop(instance),
+    /** The κ of the newest journal object, after writing the steps since the last one as one object. Nothing, for a container that has answered nothing. */
     async state(instance) {
-      for (const [kappa, bytes] of instance.unwritten) if ((await instance.store.put("blake3", bytes)) !== kappa) refuse("engine.state", "the store named a step otherwise than the journal does");
-      instance.unwritten.clear();
-      return enc.encode(instance.journal.map(([request, answer]) => request + answer).join(""));
+      await save(instance);
+      if (instance.pending.length > 0) throw instance.failed ?? Object.assign(new Error("the journal could not be saved"), { code: "engine.state" });
+      return instance.head === null ? new Uint8Array() : enc.encode(instance.head);
     },
     async restore(instance, bytes) {
-      if (bytes.length % PAIR !== 0) refuse("engine.state", "a Prism guest's state is a journal of request and answer labels");
-      const text = dec.decode(bytes);
-      instance.journal = [];
-      instance.unwritten.clear();
-      for (let at = 0; at < text.length; at += PAIR) {
-        const [request, answer] = [text.slice(at, at + KAPPA), text.slice(at + KAPPA, at + PAIR)];
-        if (!LABEL.test(request) || !LABEL.test(answer)) refuse("engine.state", "a journal entry is not two κ-labels");
-        instance.journal.push([request, answer]);
-      }
+      instance.journal = (await journalFrom(instance.store, bytes, { containerId: instance.containerId })).map((step) => step.labels);
+      instance.pending = [];
+      instance.saved = instance.journal.length;
+      instance.head = bytes.length === 0 ? null : dec.decode(bytes);
     },
+    /** How far the journal is saved: { steps, saved, failed }. `failed` is the last write's error while steps still wait on it. */
+    savedOf: (instance) => ({ steps: instance.journal.length, saved: instance.saved, failed: instance.saved < instance.journal.length ? instance.failed : null }),
+    /** Wait for everything answered so far to be saved; refused with the store's own error if it cannot be. */
+    async flush(instance) { await save(instance); if (instance.pending.length > 0) throw instance.failed ?? Object.assign(new Error("the journal could not be saved"), { code: "engine.state" }); },
     /** The journal as it stands: [[request κ, answer κ]]. */
     journalOf: (instance) => instance.journal.map((step) => [...step]),
   });

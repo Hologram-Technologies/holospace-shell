@@ -151,6 +151,36 @@ export function gatedProvider(provider, ask) {
 }
 
 /**
+ * A provider that holds a folder to a quota. `quota` is the most bytes the folder's files may hold
+ * together. A write that would pass it is refused whole (fs.quota) before anything is written, and
+ * says what it would have come to. `used()` gives what the folder holds now. Reads, and removing
+ * things, are never refused: a full folder can always be read and emptied.
+ */
+export function quotaProvider(provider, { quota, limit = 100000 } = {}) {
+  const most = BigInt(quota);
+  const sizes = async () => new Map((await walk(provider, { limit })).filter((entry) => !entry.dir).map((entry) => [entry.path, entry.size]));
+  const used = async () => { let sum = 0n; for (const size of (await sizes()).values()) sum += BigInt(size); return sum; };
+  const room = async (entries) => {
+    const held = await sizes();
+    for (const [path, bytes] of entries) held.set(checkPath(path), bytes.length);
+    let would = 0n;
+    for (const size of held.values()) would += BigInt(size);
+    if (would > most) throw Object.assign(new Error(`this would bring the folder to ${would} bytes; it may hold ${most}`), { code: "fs.quota", quota: most, would });
+  };
+  return Object.freeze({
+    ...provider,
+    async writeFile(path, bytes, options) { if (isBytes(bytes)) await room([[path, bytes]]); return provider.writeFile(path, bytes, options); },
+    async writeFiles(files) {
+      const entries = files instanceof Map || Array.isArray(files) ? [...files] : Object.entries(files ?? {});
+      if (entries.every(([, bytes]) => isBytes(bytes))) await room(entries);
+      return provider.writeFiles(entries);
+    },
+    used,
+    quota: most,
+  });
+}
+
+/**
  * The state of a folder, to compare with a later one: path -> "dir", or a file's size and version.
  * A version is the label the folder gives for the file (a stored workspace does), or `digest` of its
  * content for a folder that gives none (a machine's), for files of at most `digestMaximum` bytes.

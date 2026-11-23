@@ -264,3 +264,36 @@ test("planted: a store that is busy is not an empty workspace", async () => {
   held = false;
   assert.equal(dec.decode(await files.readFile("a.txt")), "a");
 });
+
+test("an app's own storage is held to a quota: a write past it is refused whole, and reading and removing never are", async () => {
+  const h = await open();
+  const a = await h.app({ address: A });
+  // What a holospace grants, when nothing less is asked; more than that is never given.
+  assert.equal(a.storage.quota, 64n * 1024n * 1024n);
+  assert.equal(h.storage(a.space, { quota: 2n ** 40n }).quota, 64n * 1024n * 1024n);
+  const small = h.storage(a.space, { quota: 100 });
+  assert.equal(await small.used(), 0n);
+  await small.writeFile("a", new Uint8Array(60));
+  assert.equal(await small.used(), 60n);
+  // 60 + 41 is past 100: refused, saying what it would have come to, and nothing is written.
+  await assert.rejects(small.writeFile("b", new Uint8Array(41)), (error) => error.code === "fs.quota" && error.would === 101n && error.quota === 100n);
+  await assert.rejects(small.readFile("b"), refuses("fs.absent"));
+  await small.writeFile("b", new Uint8Array(40));
+  assert.equal(await small.used(), 100n);
+  // A file written again is weighed as what it becomes, not added to what it was.
+  await small.writeFile("a", new Uint8Array(10));
+  assert.equal(await small.used(), 50n);
+  // Several at once are weighed together and written together or not at all.
+  await assert.rejects(small.writeFiles({ c: new Uint8Array(30), d: new Uint8Array(30) }), refuses("fs.quota"));
+  assert.deepEqual((await small.readDirectory("")).map((entry) => entry.name).sort(), ["a", "b"]);
+  // The same storage through the app's own handle shows the same figure: the quota is on the folder, not the handle.
+  assert.equal(await a.storage.used(), 50n);
+  // A full folder is still read and emptied.
+  await small.writeFile("c", new Uint8Array(50));
+  assert.equal((await small.readFile("c")).length, 50);
+  await small.delete("c");
+  assert.equal(await small.used(), 50n);
+  // The gate is asked first: what may not be written is refused as that, whatever its size.
+  const reader = await h.app({ address: labelOf(enc.encode("reader")), capabilities: ["read"] });
+  await assert.rejects(h.storage(reader.space, { quota: 1 }).writeFile("x", new Uint8Array(5)), refuses("fs.denied", "deny"));
+});

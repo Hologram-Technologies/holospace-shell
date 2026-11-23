@@ -23,7 +23,7 @@ export const CAPABILITIES = 2 | 1024;
 export const READONLY = 2048;
 
 // What Holospace's refusals are called in the workbench, which reads the name of the error.
-const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.conflict": "Unavailable", "store.locked": "Unavailable", "store.busy": "Unavailable", "machine.not-running": "Unavailable" });
+const NAMES = Object.freeze({ "fs.absent": "EntryNotFound", "fs.exists": "EntryExists", "fs.is-folder": "EntryIsADirectory", "fs.path": "NoPermissions", "fs.denied": "NoPermissions", "fs.quota": "EntryExceedsStorageQuota", "fs.conflict": "Unavailable", "store.locked": "Unavailable", "store.busy": "Unavailable", "machine.not-running": "Unavailable" });
 function asWorkbenchError(error) {
   const code = NAMES[error?.code] ?? "Unknown";
   const out = new Error(error?.message ?? String(error));
