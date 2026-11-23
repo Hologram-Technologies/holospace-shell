@@ -100,7 +100,7 @@ test("planted: a history that is another container's, left under this holospace'
   assert.equal((await container.journal()).length, 0);
 });
 
-test("only a verified app that answers each request alone is contained, and only its own guest", async () => {
+test("only a verified app is contained, and only its own guest", async () => {
   const h = await open();
   const bytes = await holo("loan.v6.holo");
   const opened = await h.open(bytes);
@@ -110,5 +110,83 @@ test("only a verified app that answers each request alone is contained, and only
   await assert.rejects(h.contain({ bytes: altered, opened: await h.open(altered), space: app.space }), refuses("shell.not-verified"));
   // The record names the guest; bytes whose module is not that one are not run, whatever was said of them.
   await assert.rejects(h.contain({ bytes: await holo("Calculator.v5.holo"), opened, space: app.space }), refuses("container.guest"));
-  await assert.rejects(h.contain({ bytes, opened: { ...opened, stateful: true }, space: app.space }), refuses("container.stateful"));
+  await assert.rejects(h.contain({ bytes, opened: { ...opened, dispatch: null }, space: app.space }), refuses("container.kind"));
+});
+
+// An app that keeps a session: fixtures/SessionProbe.holo, a counter and an accumulating buffer.
+const n = (count) => "hex:" + count.toString(16).padStart(8, "0");
+const u32 = (value) => { const out = new Uint8Array(4); new DataView(out.buffer).setUint32(0, value, true); return out; };
+const answersBytes = (answers) => Uint8Array.from([0, ...u32(answers.length), ...answers.flatMap((answer) => [...u32(answer.length), ...answer])]);
+
+test("an app that keeps a session runs as a container: its state carries across requests and across a visit, rebuilt from its steps", async () => {
+  const bytes = await holo("SessionProbe.holo");
+  const map = new Map();
+  const first = await started(await open(map), bytes);
+  assert.equal(first.container.stateful, true);
+  assert.deepEqual(await first.container.step("ab"), [n(1), "ab"]);
+  assert.deepEqual(await first.container.step("c"), [n(2), "abc"]);
+  await first.container.flush();
+  // A later visit: the session is where its steps left it, though no guest memory was saved.
+  const again = await started(await open(map), bytes);
+  assert.deepEqual([again.container.recovered, again.container.lost], [true, null]);
+  assert.deepEqual(await again.container.step("d"), [n(3), "abcd"]);
+  assert.equal((await again.container.journal()).length, 3);
+  // Suspend and resume, on the kernel's word: the session goes on.
+  await again.container.suspend();
+  await again.container.resume();
+  assert.deepEqual(await again.container.step("e"), [n(4), "abcde"]);
+  // Its holospace's stateless history is not its own, and the other way round: they are kept apart.
+  assert.equal(again.container.id, first.container.id);
+  await again.container.terminate();
+});
+
+test("planted: a session history that does not answer as it says it did is refused, and the session starts clean", async () => {
+  const bytes = await holo("SessionProbe.holo");
+  const map = new Map();
+  const h = await open(map);
+  const { app, container } = await started(h, bytes);
+  await container.terminate();
+  const { journalBytes } = await import("../hologram.mjs");
+  const forged = await h.kappa.put("blake3", journalBytes({ containerId: container.id, steps: [{ request: enc.encode("ab"), answer: answersBytes([enc.encode("hex:00000009"), enc.encode("ab")]) }] }));
+  await h.store.setTag("holospace/containers", `${app.id.slice(app.id.indexOf(":") + 1)}-session`, forged);
+  const again = await started(await open(map), bytes);
+  assert.deepEqual([again.container.recovered, again.container.lost], [false, "session.diverged"]);
+  assert.deepEqual(await again.container.step("x"), [n(1), "x"]);
+});
+
+test("a running build is replaced by another, on the kernel's word, and an app's session is carried to it", async () => {
+  const map = new Map();
+  const h = await open(map);
+  const probe = await holo("SessionProbe.holo");
+  const { container } = await started(h, probe);
+  assert.deepEqual(await container.step("ab"), [n(1), "ab"]);
+  assert.deepEqual(await container.step("c"), [n(2), "abc"]);
+  const before = container.id;
+  // The same build again stands in for a rebuilt one: the session's two requests are given to it, and it goes on.
+  const swapped = await container.replace(probe, await h.open(probe));
+  assert.deepEqual([swapped.carried, swapped.reset, swapped.label], [2, null, labelOf(probe)]);
+  assert.deepEqual(await container.step("d"), [n(3), "abcd"]);
+  assert.equal(container.phase, "running");
+  // Only a verified build replaces it.
+  const altered = probe.slice();
+  altered[altered.length >> 1] ^= 1;
+  await assert.rejects(container.replace(altered, await h.open(altered)), refuses("shell.not-verified"));
+  assert.deepEqual(await container.step("e"), [n(4), "abcde"]);
+  // A reload opens the app as published: the published build's history is there, not the replacement's.
+  const again = await started(await open(map), probe);
+  assert.deepEqual([again.container.recovered, (await again.container.journal()).length], [true, 2]);
+  assert.equal(again.container.id, before);
+});
+
+test("an app that answers each request alone is replaced by another build, and answers as that build does", async () => {
+  const h = await open();
+  const loan = await holo("loan.v6.holo");
+  const { opened, container } = await started(h, loan);
+  await container.step(asText(opened.vectors[0].request));
+  const calculator = await holo("Calculator.v5.holo");
+  const judged = await h.open(calculator);
+  const swapped = await container.replace(calculator, judged);
+  assert.deepEqual([swapped.label, swapped.carried, swapped.reset], [labelOf(calculator), 0, null]);
+  assert.equal(container.label, labelOf(calculator));
+  for (const vector of judged.vectors.slice(0, 3)) assert.deepEqual(await container.step(asText(vector.request)), [asText(vector.response)]);
 });

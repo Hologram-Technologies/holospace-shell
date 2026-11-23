@@ -43,6 +43,9 @@ const SHIM = `(() => {
       parent.postMessage({ holospaceIntent: id, body: typeof init.body === "string" ? init.body : "" }, "*");
     });
   };
+  // How tall the page is, so the frame can be as tall and the View never scrolls inside it. A number, nothing else.
+  const tell = () => parent.postMessage({ holospaceHeight: Math.ceil(document.documentElement.scrollHeight) }, "*");
+  addEventListener("load", () => { tell(); if (typeof ResizeObserver === "function") new ResizeObserver(tell).observe(document.documentElement); });
 })();`;
 
 // Images a View may carry, by the ending of the file's name. SVG is shown as an image, where it cannot run script.
@@ -126,6 +129,21 @@ export function viewDocument({ entry, files }) {
  * from this frame's own window are read, and only a well-formed intent is
  * passed on; anything else is answered with an error and never reaches the app.
  */
+/**
+ * Size a View's frame to the View's own page, as the View reports it: a number of pixels, held
+ * between `least` and `most`. Only messages from that frame's window are read. Returns the remover.
+ */
+export function serveHeight(frame, { least = 240, most = 4000 } = {}) {
+  const onMessage = (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null) return;
+    const height = event.data.holospaceHeight;
+    if (!Number.isFinite(height)) return;
+    frame.style.height = `${Math.min(most, Math.max(least, Math.ceil(height)))}px`;
+  };
+  addEventListener("message", onMessage);
+  return () => removeEventListener("message", onMessage);
+}
+
 export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
   const onMessage = async (event) => {
     if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null) return;

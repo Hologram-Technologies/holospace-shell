@@ -1,0 +1,71 @@
+// A project's own holospace, for an app being written: named by the ID init wrote into prism.project,
+// read here from the project's own files, never from a holo.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { PROJECT_FILE, labelOf, memoryBacking, openHolospace, projectIdOf } from "../holospace.mjs";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const root = new URL("../", import.meta.url);
+const fromDisk = async (url) => new Uint8Array(await readFile(fileURLToPath(url)));
+const open = (map = new Map()) => openHolospace({ base: root, fetchBytes: fromDisk, backing: memoryBacking(map), locks: null });
+const refuses = (code) => (error) => error.code === code;
+const ID = "ab".repeat(32);
+// prism.project as init writes it: comment lines, then one id line.
+const marker = (id) => enc.encode(`# Written by prism-code init. A copied folder is the same project to a holospace.\n${id === undefined ? "" : `id = "${id}"\n`}`);
+const MODEL = "\\begin{lexlean}{Contract}";
+const folder = (id, extra = {}) => ({ [PROJECT_FILE]: marker(id), "prism.toml": enc.encode('[application]\nname = "contract"\n'), "src/Contract.lex.tex": enc.encode(MODEL), "lexlean.toml": enc.encode("x = 1"), ...extra });
+
+test("a project's holospace is named by its ID: the same ID is the same holospace, another is another, and its files are the project's", async () => {
+  const map = new Map();
+  const first = await (await open(map)).project({ files: folder(ID) });
+  assert.match(first.id, /^blake3:[0-9a-f]{64}$/);
+  assert.equal(first.project, ID);
+  assert.equal(dec.decode(await first.workspace.readFile("src/Contract.lex.tex")), MODEL);
+  // A later visit, the folder brought in again: the same holospace, and what it kept is there.
+  await first.storage.writeFile("notes", enc.encode("kept"));
+  const again = await (await open(map)).project({ files: folder(ID) });
+  assert.equal(again.id, first.id);
+  assert.equal(dec.decode(await again.storage.readFile("notes")), "kept");
+  // Two apps started from one template, each with its own ID: two holospaces, sharing nothing.
+  const other = await (await open(map)).project({ files: folder("cd".repeat(32)) });
+  assert.notEqual(other.id, first.id);
+  assert.deepEqual(await other.storage.readDirectory(""), []);
+  // A project's holospace is never an app's, even one whose address has the same hex.
+  const app = await (await open(map)).app({ address: `blake3:${ID}` });
+  assert.notEqual(app.id, first.id);
+  // A Map of files is taken as well, and a leading slash is the root.
+  const byMap = await (await open(map)).project({ files: new Map([[`/${PROJECT_FILE}`, marker(ID)]]) });
+  assert.equal(byMap.id, first.id);
+});
+
+test("a folder with no ID, or an ID that is not well formed, gets no holospace", async () => {
+  const h = await open();
+  await assert.rejects(h.project({ files: { "src/Contract.lex.tex": enc.encode("x") } }), (error) => error.code === "project.id" && /init/.test(error.message));
+  await assert.rejects(h.project({ files: folder(undefined) }), refuses("project.id"));
+  for (const bad of ["AB".repeat(32), "ab".repeat(31), "ab".repeat(33), `blake3:${ID}`]) await assert.rejects(h.project({ files: folder(bad) }), refuses("project.id"), bad);
+  // An ID in prism.toml is not the project's: init writes it to prism.project, which no build reads.
+  await assert.rejects(h.project({ files: { "prism.toml": enc.encode(`[application]\nid = "${ID}"\n`) } }), refuses("project.id"));
+  await assert.rejects(h.project({ files: { [PROJECT_FILE]: "not bytes" } }), refuses("project.id"));
+  await assert.rejects(h.project({ files: { [PROJECT_FILE]: new Uint8Array([0xff, 0xfe]) } }), refuses("project.id"));
+});
+
+test("planted: a holo is opened by its address, never by a project's ID", async () => {
+  // The rule is structural: app() takes an address, and nothing reads an ID from a holo.
+  const h = await open();
+  const bytes = await fromDisk(new URL("fixtures/loan.v6.holo", root));
+  const space = await h.app({ address: labelOf(bytes) });
+  const project = await h.project({ files: folder(ID) });
+  assert.notEqual(space.id, project.id);
+  assert.equal("project" in space, false);
+});
+
+test("prism.project's rule: comments and blank lines, then exactly one id line", () => {
+  const id = "0f".repeat(32);
+  assert.equal(projectIdOf(`# a comment\n\nid = "${id}"\n`), id);
+  assert.equal(projectIdOf(`id="${id}"`), id);
+  assert.equal(projectIdOf(`id = "${id}"\r\n`), id);
+  for (const bad of ["", "# only a comment", `id = "${id}"\nid = "${id}"`, `id = ${id}`, `name = "x"\nid = "${id}"`, `ID = "${id}"`, `id = "${id.toUpperCase()}"`, null]) assert.equal(projectIdOf(bad), null, JSON.stringify(bad));
+});

@@ -13,7 +13,7 @@
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
-import { openHolospace, labelOf, viewDocument, viewFiles, serveIntents } from "./holospace.mjs";
+import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -36,27 +36,36 @@ async function begin() {
   const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   if (bytes === null) {
     const from = asked.get("holo");
-    if (!from) refuse("app.absent", "this browser does not hold the app, and the link does not say where it is published");
-    const response = await fetch(new URL(from, location.href), { cache: "no-store" });
-    if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
-    bytes = new Uint8Array(await response.arrayBuffer());
-    if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
+    if (from) {
+      const response = await fetch(new URL(from, location.href), { cache: "no-store" });
+      if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
+      bytes = new Uint8Array(await response.arrayBuffer());
+      if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
+    } else {
+      // No address to fetch from: the person gives the file. How the bytes arrive changes nothing about
+      // whether they are taken: the label in the link decides, and other bytes are refused, as for a fetch.
+      say("verdict", "Waiting for the app's file.");
+      bytes = await chosenFile(address);
+    }
     if (h.store.writable !== false) await h.store.putBlob(bytes);
   }
   const opened = await h.open(bytes);
   state.verdict = opened.verdict;
-  say("verdict", opened.verdict === "verified" ? `${opened.name}: verified. ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
+  say("verdict", opened.verdict === "verified" ? `Verified: ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
+  $("verdict").dataset.state = opened.verdict === "verified" ? "good" : "bad";
+  if (opened.name) { say("name", opened.name); document.title = opened.name; }
   if (opened.verdict !== "verified") return;
   const space = await h.app({ address });
   state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
-  say("identity", `Holospace ${space.id}`);
+  say("identity", space.id);
+  $("about").hidden = false;
 
-  // The running app. One that answers each request alone runs as a container in this holospace: in a
-  // worker of its own, under the holospace's limits, every move the lifecycle kernel's, each step saved
-  // after its answer and taken up again on the next visit. An app that keeps a session runs as before.
+  // The running app runs as a container in this holospace: in a worker of its own, under the holospace's
+  // limits, every move the lifecycle kernel's, each step saved after its answer and taken up again on the
+  // next visit. An app that keeps a session is rebuilt from its steps, never from saved guest memory.
   let runner;
   let container = null;
-  if (!opened.stateful && opened.dispatch) {
+  if (opened.dispatch || opened.open) {
     container = await h.contain({ bytes, opened, space: space.space });
     runner = container;
     state.container = { id: container.id, limits: container.limits, recovered: container.recovered, lost: container.lost };
@@ -70,6 +79,7 @@ async function begin() {
   if (opened.view) {
     const frame = $("view");
     serveIntents(frame, async (request) => (await runner.step(request)).at(-1) ?? "");
+    serveHeight(frame);
     frame.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
@@ -78,13 +88,27 @@ async function begin() {
 
   /**
    * Interface 7. The holospace judges the bytes itself: the launch verdict, then the proof record,
-   * with its own kernel. No page's word stands in for that, so until a holo carries a proof record
-   * and it can be re-checked here, nothing replaces the running app, and this says why.
+   * re-proved by Lean's kernel here (open() with the library's reprove). No page's word stands in for
+   * that. Only a build that verifies and is proved here replaces the running app; it runs in a container
+   * of its own, an app's session is carried over by giving it every earlier request, and the old build
+   * is ended. Until this page can re-prove (prism-code's reprove, opened here), every build answers
+   * proof.unjudged and the running app stays.
    */
   async function replace(holoBytes) {
-    const judgedApp = await h.open(new Uint8Array(holoBytes)); // a copy made here: the bytes may be another page's
+    const copy = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
+    const judgedApp = await h.open(copy);
     const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
-    const result = judgedApp.verdict !== "verified" ? { replaced: false, reason: `holo.${judgedApp.verdict}`, judged } : judgedApp.proved !== true ? { replaced: false, reason: "proof.unjudged", judged } : { replaced: false, reason: "replace.unbuilt", judged };
+    let result;
+    if (judgedApp.verdict !== "verified") result = { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
+    else if (judgedApp.proved !== true) result = { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+    else if (!container) result = { replaced: false, reason: "replace.unbuilt", judged };
+    else {
+      try {
+        const swapped = await container.replace(copy, judgedApp);
+        result = { replaced: true, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+        say("container", swapped.reset ? `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here. ${swapped.reset}.` : `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here${swapped.carried ? `, its session carried over ${swapped.carried} steps` : ""}.`);
+      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+    }
     state.replaced.push(result);
     return result;
   }
@@ -131,6 +155,29 @@ async function begin() {
     return state.ide;
   };
   edit.addEventListener("click", () => { window.holospace.edit(); });
+}
+
+/**
+ * The app's .holo, given by the person: a file chosen or dropped. A file that is not the app the link
+ * names is refused and the page waits for another; nothing of it is kept or run.
+ */
+function chosenFile(address) {
+  const area = $("choose");
+  area.hidden = false;
+  return new Promise((done) => {
+    const take = async (file) => {
+      if (!file) return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const label = labelOf(bytes);
+      if (label !== address) { say("verdict", `${file.name} is ${label}, not the app this link names. Choose another.`); $("verdict").dataset.state = "bad"; return; }
+      area.hidden = true;
+      done(bytes);
+    };
+    $("pick").addEventListener("change", (event) => take(event.target.files?.[0]));
+    area.addEventListener("dragover", (event) => { event.preventDefault(); area.classList.add("over"); });
+    area.addEventListener("dragleave", () => area.classList.remove("over"));
+    area.addEventListener("drop", (event) => { event.preventDefault(); area.classList.remove("over"); take(event.dataTransfer?.files?.[0]); });
+  });
 }
 
 try { await begin(); } catch (error) {

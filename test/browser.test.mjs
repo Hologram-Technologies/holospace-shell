@@ -1255,3 +1255,63 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     } finally { await browser.close(); }
   });
 }
+
+// A holo built here and at no address a page can fetch: the link names it, the person gives the file.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: with no address in the link, the page takes the app's file from the person, refuses another, and sizes the View to its page`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const file = join(root, "fixtures/evaluator-loan.holo");
+      const address = standIn.labelOf(new Uint8Array(await readFile(file)));
+      await page.goto(`${url}space.html#app=${address}`);
+      await page.waitForFunction(() => !document.getElementById("choose").hidden, null, { timeout: 60_000 });
+      // Another app's file is refused by name, and the page goes on waiting.
+      await page.setInputFiles("#pick", join(root, "fixtures/Calculator.holo"));
+      await page.waitForFunction(() => /not the app this link names/.test(document.getElementById("verdict").textContent), null, { timeout: 20_000 });
+      assert.equal(await page.evaluate(() => [window.holospace.ready, document.getElementById("choose").hidden].join()), "false,false");
+      // The app's own file opens it, judged as ever.
+      await page.setInputFiles("#pick", file);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const seen = await page.evaluate(() => ({ verdict: window.holospace.verdict, name: document.getElementById("name").textContent, title: document.title, chosen: document.getElementById("choose").hidden, about: document.getElementById("about").hidden, status: document.getElementById("verdict").textContent }));
+      assert.deepEqual([seen.verdict, seen.chosen, seen.about], ["verified", true, false]);
+      assert.equal(seen.name, seen.title);
+      assert.notEqual(seen.name, "A holospace");
+      assert.match(seen.status, /^Verified: \d+ of \d+ /);
+      // The View's frame takes the height of the View's page.
+      await page.waitForFunction(() => parseInt(getComputedStyle(document.getElementById("view")).height, 10) !== 240 && document.getElementById("view").style.height !== "", null, { timeout: 20_000 });
+      const height = await page.evaluate(() => parseInt(document.getElementById("view").style.height, 10));
+      assert.ok(height > 240 && height < 4000, `the frame is ${height} px`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// An app that keeps a session, on the host page: a container on the session engine, its worker loading
+// the package's reader, and its state rebuilt from its steps after a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app that keeps a session runs as a container on the page, and a reload takes up where it was`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/SessionProbe.holo"))));
+      const n = (count) => "hex:" + count.toString(16).padStart(8, "0");
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/SessionProbe.holo`);
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      await ready();
+      const first = await page.evaluate(async () => ({ error: window.holospace.error, container: window.holospace.container, a: await window.holospace.ask("ab"), b: await window.holospace.ask("c") }));
+      assert.equal(first.error, null);
+      assert.deepEqual([first.container.recovered, first.a, first.b], [false, [n(1), "ab"], [n(2), "abc"]]);
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+      await page.reload();
+      await ready();
+      const again = await page.evaluate(async () => ({ container: window.holospace.container, c: await window.holospace.ask("d") }));
+      assert.deepEqual([again.container.recovered, again.container.lost, again.c], [true, null, [n(3), "abcd"]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
