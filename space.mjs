@@ -51,15 +51,30 @@ async function begin() {
   state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
   say("identity", `Holospace ${space.id}`);
 
+  // The running app. One that answers each request alone runs as a container in this holospace: in a
+  // worker of its own, under the holospace's limits, every move the lifecycle kernel's, each step saved
+  // after its answer and taken up again on the next visit. An app that keeps a session runs as before.
+  let runner;
+  let container = null;
+  if (!opened.stateful && opened.dispatch) {
+    container = await h.contain({ bytes, opened, space: space.space });
+    runner = container;
+    state.container = { id: container.id, limits: container.limits, recovered: container.recovered, lost: container.lost };
+    say("container", container.recovered ? `Running as a container, from the ${container.saved().saved} steps saved on an earlier visit.` : container.lost ? `Running as a container. The history saved earlier could not be taken up (${container.lost}); it starts afresh.` : "Running as a container.");
+    // A page that is hidden or left keeps what it answered: the steps not yet saved are written now.
+    const keep = () => { container.flush().catch(() => {}); };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
+    addEventListener("pagehide", keep);
+  } else runner = h.run(opened);
   // The running app: its own View, sealed off from this page and from the network.
-  const runner = h.run(opened);
   if (opened.view) {
     const frame = $("view");
     serveIntents(frame, async (request) => (await runner.step(request)).at(-1) ?? "");
     frame.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
-  window.holospace.ask = (request) => runner.step(request);
+  // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
+  window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
 
   /**
    * Interface 7. The holospace judges the bytes itself: the launch verdict, then the proof record,
@@ -81,6 +96,8 @@ async function begin() {
     run: Object.freeze({ open: (holoBytes) => h.open(holoBytes), runner: (app) => h.run(app) }),
     view: Object.freeze({ viewFiles, viewDocument, serveIntents }),
     replace,
+    // What this holospace grants the running app, for a page that shows it: null where the app is not a container.
+    limits: container ? container.limits : null,
     store: Object.freeze({ get writable() { return h.store.writable; }, onWritable: (listener) => h.store.onWritable(listener), persisted: () => h.store.persisted(), persist: () => h.store.persist() }),
   });
 

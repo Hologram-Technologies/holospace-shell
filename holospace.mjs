@@ -23,11 +23,12 @@
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
 import { openKernels, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
-import { ARCHITECTURES, createHost, identityOf, ownStorageOf } from "./host.mjs";
+import { ARCHITECTURES, createHost, identityOf, lifeOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
 import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
-import { HOLOSPACE_LIMITS } from "./hologram.mjs";
+import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine } from "./hologram.mjs";
+import { readObjects } from "./vendor/prism-code/src/uorc.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
@@ -218,6 +219,93 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     });
   }
 
+  // ── an app as a container ────────────────────────────────────────────────────────────────────────
+  const kappa = kappaStore(store);
+  // Where a container's saved history is found again: the κ of its newest journal object, kept as a tag
+  // under the holospace's own identity. A tag is the store's one kind of name; everything else is content.
+  const JOURNALS = "holospace/containers";
+  const names = Object.freeze({
+    get: (name) => store.getTag(JOURNALS, name).catch(() => null),
+    set: (name, value) => store.setTag(JOURNALS, name, value),
+  });
+  const runtime = containerRuntime({ store: kappa, engine: prismEngine(), names });
+  // The guest of an opened app: the one WebAssembly object of the archive whose label is the one the
+  // archive's own record names as its guest. Any other module in the bytes is not it.
+  const guestOf = async (bytes, label) => {
+    const read = readObjects(bytes);
+    for (const object of read.objects ?? read) {
+      const data = object.bytes ?? object.content ?? object;
+      if (!(data instanceof Uint8Array) || data.length < 8 || data[0] !== 0 || data[1] !== 0x61 || data[2] !== 0x73 || data[3] !== 0x6d) continue;
+      const named = String(label).startsWith("sha256:") ? await sha256(data) : labelOf(data);
+      if (named === label) return data;
+    }
+    return refuse("container.guest", `the archive holds no WebAssembly module named ${label}`);
+  };
+  /**
+   * Run an opened, verified app as a container in a holospace: Hologram's lifecycle (hologram.mjs), with
+   * the limits a holospace grants, on a guest in a worker of its own. `bytes` are the holo's, `opened`
+   * what open() said of them, `space` the holospace (from app()).
+   *
+   * Every move is asked of the lifecycle kernel first, and happens only on its word: start, suspend,
+   * resume, terminate. A request that passes its time is stopped (engine.time), one that passes its
+   * memory traps (engine.memory, engine.trap), and each answered step is saved right after its answer,
+   * so a tab that goes away loses at most the steps not yet saved. On a later visit the saved history
+   * is found under the holospace's identity and the container goes on from it.
+   *
+   * Gives { id, limits, recovered, lost, phase, step(request), saved(), flush(), suspend(), resume(), terminate(), journal() }.
+   * An app that keeps a session across requests is not run this way yet (container.stateful): use run().
+   */
+  async function contain({ bytes, opened, space } = {}) {
+    if (opened?.verdict !== "verified") refuse("shell.not-verified", "only a verified app runs");
+    if (opened.stateful || !opened.dispatch) refuse("container.stateful", "an app that keeps a session across requests does not run as a container yet; run() carries its session");
+    if (typeof opened.guest !== "string") refuse("container.guest", "the archive does not name its guest");
+    const name = space.id.slice(space.id.indexOf(":") + 1);
+    const grant = bounded({});
+    const storage = ownStorage(space, { quota: grant.storageQuotaBytes });
+    const id = await runtime.provision({ code: await guestOf(bytes, opened.guest) });
+    const caps = await runtime.grant(grant);
+    const life = lifeOf(kernels);
+    // The kernel's word for a move, or the move is not made.
+    const decide = async (action, wanted) => {
+      const answer = await life.step(action);
+      if (answer !== wanted) refuse("lifecycle.refused", `the lifecycle kernel answered ${JSON.stringify(answer)} to ${action} while ${life.state.phase}`);
+    };
+    await decide("start", "started");
+    // A history saved on an earlier visit is taken up; one that cannot be read is said, and the container starts clean.
+    let handle = null;
+    let lost = null;
+    if ((await names.get(name)) !== null) {
+      try { handle = await runtime.recover(name, id, caps, { storage }); } catch (error) { lost = error?.code ?? "container.history"; }
+    }
+    const recovered = handle !== null;
+    handle ??= await runtime.spawn(id, caps, { name, storage });
+    let snapshot = null;
+    const running = () => { if (life.state.phase !== "running") refuse("runtime.phase", `the container is ${life.state.phase}`); };
+    return Object.freeze({
+      id,
+      limits: Object.freeze({ memoryMaxBytes: Number(grant.memoryMaxBytes), cpuTimePerEventMs: Number(grant.cpuTimePerEventMs), storageQuotaBytes: Number(grant.storageQuotaBytes) }),
+      recovered, lost,
+      get phase() { return life.state.phase; },
+      /** One request in, its answer out, as run() gives it: text, or "hex:…" for bytes that are not text. */
+      async step(request) { running(); return [asText(await runtime.event(handle, asBytes(request)))]; },
+      /** How far the steps are saved: { steps, saved, failed }. */
+      saved: () => runtime.saved(handle),
+      /** Wait until every answered step is saved. A page calls this when it is hidden. */
+      flush: () => runtime.flush(handle),
+      /** Suspend to a snapshot's κ, on the kernel's word. */
+      async suspend() { running(); await runtime.flush(handle); await decide("suspend", "paused"); snapshot = await runtime.suspend(handle); return snapshot; },
+      /** Resume from the snapshot the last suspend made, on the kernel's word. */
+      async resume() {
+        if (snapshot === null) refuse("runtime.phase", "nothing was suspended here");
+        await decide("resume", "resumed");
+        handle = await runtime.resume(snapshot, caps, { storage, name });
+      },
+      async terminate() { await decide("terminate", "ended"); await runtime.terminate(handle); },
+      /** The steps so far, oldest first: [[request κ, answer κ]]. */
+      journal: async () => (await journalFrom(kappa, await runtime.stateOf(handle), { containerId: id })).map((step) => step.labels),
+    });
+  }
+
   // An app's own storage: behind the gate, and held to the quota a holospace grants. The gate is asked
   // first, so what may not be written is refused as that and is never weighed. `quota` may be less than
   // the holospace's limit, never more.
@@ -235,7 +323,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
     /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */
-    kappa: kappaStore(store),
+    kappa,
+    contain,
     /**
      * A workspace kept in the store, by name, as a file system provider. `label()` names its current version.
      * With `space`, a holospace of this host (an extension, an app), every request first asks the gate

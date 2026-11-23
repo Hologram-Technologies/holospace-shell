@@ -92,6 +92,8 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     attestations,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
     fingerprint: app?.identities?.archiveFingerprint ?? null,
+    // The label of the app's guest, as the archive's own record names it: what a container is made of.
+    guest: app?.identities?.guestKappa ?? null,
     format: app?.archive?.format ?? app?.archive?.version ?? null,
     world: app?.world?.contract ?? null,
     build: buildOf(app?.provenance?.model ?? null),
