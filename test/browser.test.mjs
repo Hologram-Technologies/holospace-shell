@@ -3,7 +3,7 @@
 // taken from the global install (PLAYWRIGHT_MODULE overrides where).
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -53,6 +53,8 @@ const standIn = await (async () => {
 let down = false;
 // A later release: the same files under another version, as precache.json would say after a deploy.
 let later = false;
+// What /ide.json answers: null is "no default", as a site with no ide.json.
+let ideDefault = null;
 const server = createServer(async (request, response) => {
   if (down) return request.socket.destroy();
   try {
@@ -68,6 +70,13 @@ const server = createServer(async (request, response) => {
       altered[altered.length >> 1] ^= 1;
       response.setHeader("content-type", types[".holo"]);
       return response.end(altered);
+    }
+    // The page's default IDE is answered from here, never from the repository's own ide.json: a test
+    // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname === "/ide.json") {
+      if (ideDefault === null) { response.statusCode = 404; return response.end("no default"); }
+      response.setHeader("content-type", types[".json"]);
+      return response.end(JSON.stringify(ideDefault));
     }
     if (pathname === "/precache.json" && later) {
       const manifest = JSON.parse(await readFile(join(root, "precache.json"), "utf8"));
@@ -860,10 +869,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "no ide.json, no IDE offered");
-      // The file is written beside the page for this check and removed after it: the service worker fetches it, so it must be a real file.
-      const published = join(root, "ide.json");
+      // The test's server answers /ide.json itself (the service worker fetches it, so a page.route would not reach it).
       try {
-      await writeFile(published, JSON.stringify({ label: standIn.label, source: `${url}stand-in-ide/`, commit: "0".repeat(40) }));
+      ideDefault = { label: standIn.label, source: `${url}stand-in-ide/`, commit: "0".repeat(40) };
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice?.from, window.holospace.ideChoice?.label, document.getElementById("edit").hidden]), ["ide.json", standIn.label, false]);
@@ -872,7 +880,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal((await framed()).done, true);
       // The service worker keeps the file with the release it was fetched in: the default changes when the shell's release does.
       // (A default that is not a label is no default: test/ide.test.mjs.)
-      } finally { await rm(published, { force: true }); }
+      } finally { ideDefault = null; }
 
       // Planted: another app's label in the link. The bytes are not that app, and nothing opens.
       // The address differs only after the #, so it is set in the page and the page reloaded: Firefox under Playwright
