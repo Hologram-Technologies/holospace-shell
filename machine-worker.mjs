@@ -46,7 +46,7 @@ function pump() {
   let text = decoder.decode(machine.terminal_delta(), { stream: true });
   // The shell's line editor asks where the cursor is and waits; a terminal answers.
   if (text.includes(CURSOR_QUERY)) {
-    machine.feed_input(enc.encode("[1;1R"));
+    machine.feed_input(enc.encode("\u001b[1;1R"));
     text = text.replaceAll(CURSOR_QUERY, "");
     busyUntil = performance.now() + QUIET_MS;
   }
