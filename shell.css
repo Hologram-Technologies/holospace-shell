@@ -19,7 +19,7 @@ output { display: block; min-height: 1.5rem; font-family: ui-monospace, monospac
 #space-id { font-family: ui-monospace, monospace; font-size: 0.8rem; overflow-wrap: anywhere; }
 #life { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 select { font: inherit; padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); color: inherit; }
-#term { height: 18rem; overflow: auto; margin: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 6px; background: #0b0d10; color: #d8dbe0; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#term { height: 24rem; padding: 0.5rem; border: 1px solid var(--line); border-radius: 6px; background: #0b0d10; overflow: hidden; }
 #linux-life { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 #registry-list li { margin: 0.35rem 0; }
 #registry-list button { text-align: left; }

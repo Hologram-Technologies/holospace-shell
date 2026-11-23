@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Holospace</title>
 <link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./vendor/xterm/xterm.css">
 </head>
 <body>
 <main>
@@ -57,11 +58,11 @@
   </form>
   <section id="linux">
     <h2>Linux</h2>
-    <p>A riscv64 Linux machine, resumed from a published snapshot. It is never booted in your browser.</p>
-    <p><button id="linux-open" type="button" disabled>Open Linux</button></p>
+    <p>A riscv64 Linux machine. Boot Holo Linux to start Debian in this tab and watch the kernel come up, or open the small published machine, resumed at its prompt.</p>
+    <p><button id="linux-boot" type="button" disabled>Boot Holo Linux</button> <button id="linux-open" type="button" disabled>Open the small machine</button></p>
     <p id="linux-state" data-state="wait"></p>
     <div id="linux-running" hidden>
-      <pre id="term" aria-live="off" tabindex="0"></pre>
+      <div id="term"></div>
       <form id="term-form">
         <label for="term-in">Type a command</label>
         <input id="term-in" autocomplete="off" autocapitalize="off" spellcheck="false">

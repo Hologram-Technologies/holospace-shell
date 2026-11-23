@@ -1,6 +1,7 @@
 // The Linux machine's own worker. It holds the emulator (Hologram's, as published) and nothing else:
-// no kernel of ours, no storage, no network. It never cold-boots: it starts by resuming a snapshot the
-// shell fetched or took from its store and checked, and it suspends and resumes only when told to.
+// no kernel of ours, no storage, no network. It starts either by resuming a snapshot the shell fetched
+// or took from its store and checked, or by booting Holo Linux from a kernel and root the shell fetched
+// and checked; it suspends and resumes only when told to.
 // Whether a suspend or resume is allowed is decided before a message reaches this worker, by the
 // lifecycle kernel. A snapshot it takes is handed to the shell to keep; nothing is kept here.
 import { checkPath } from "./workspace.mjs";
@@ -13,6 +14,11 @@ let emulator = null;
 let machine = null;
 let decoder = null;
 let timer = null;
+// Holo Linux: the emulator's boot script starts a BusyBox shell. At its first prompt the machine is
+// told to replace it with Debian's login bash, as Holo Linux runs it. What the guest printed until then
+// is watched for that prompt.
+const BUSYBOX_PROMPT = /holospace:\/workspace# $/;
+let toBash = null;
 
 // Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
 // starved. The yield is a message to this worker itself, which no browser delays the way it delays a
@@ -50,6 +56,13 @@ function pump() {
     text = text.replaceAll(CURSOR_QUERY, "");
     busyUntil = performance.now() + QUIET_MS;
   }
+  if (toBash !== null && text) {
+    toBash = (toBash + text).slice(-200);
+    if (BUSYBOX_PROMPT.test(toBash)) {
+      toBash = null;
+      machine.feed_input(enc.encode("exec bash -l\n"));
+    }
+  }
   if (text) {
     self.postMessage({ kind: "output", text });
     busyUntil = performance.now() + QUIET_MS;
@@ -64,23 +77,49 @@ function stop() {
 }
 function run(snapshot) {
   machine = emulator.Workspace.resume_devcontainer(snapshot);
+  toBash = null;
   decoder = new TextDecoder();
   busyUntil = performance.now() + QUIET_MS;
   soon();
 }
+
+async function load(module, wasm) {
+  if (emulator) return;
+  emulator = await import(module);
+  await emulator.default({ module_or_path: wasm });
+}
+const LAYER = "application/vnd.oci.image.layer.v1.tar+gzip";
 
 const handlers = {
   /** Load the emulator from bytes the shell checked, if it is not loaded yet, and resume a snapshot the shell checked. */
   async start({ module, wasm, snapshot }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
-    if (!emulator) {
-      emulator = await import(module);
-      await emulator.default({ module_or_path: wasm });
-    }
+    await load(module, wasm);
     const loaded = performance.now();
     run(new Uint8Array(snapshot));
     return { loadMs: Math.round(loaded - started), resumeMs: Math.round(performance.now() - loaded) };
+  },
+  /**
+   * Boot Holo Linux: the root's layers are put together into a disk here, in this worker, and the
+   * kernel is started on it. Its messages are printed as it boots. All bytes were checked by the shell.
+   */
+  async boot({ module, wasm, kernel, layers, diskBytes }) {
+    if (machine) refuse("machine.running", "the machine is already running");
+    const started = performance.now();
+    await load(module, wasm);
+    const loaded = performance.now();
+    const image = new emulator.DevcontainerImage();
+    for (const layer of layers) image.add_layer(LAYER, new Uint8Array(layer));
+    const disk = image.assemble_bootable(diskBytes);
+    image.free();
+    const assembled = performance.now();
+    machine = emulator.Workspace.boot_devcontainer(new Uint8Array(kernel), disk);
+    decoder = new TextDecoder();
+    toBash = "";
+    busyUntil = performance.now() + QUIET_MS;
+    soon();
+    return { loadMs: Math.round(loaded - started), assembleMs: Math.round(assembled - loaded), bootMs: Math.round(performance.now() - assembled) };
   },
   input({ text }) {
     if (!machine) refuse("machine.not-running", "the machine is not running");

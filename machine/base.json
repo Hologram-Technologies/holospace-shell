@@ -25,5 +25,14 @@
     "sha256": "4fe0a9da3fdb853587aa5bf066729590e016cdbe51248121ae90266a9397d166",
     "bytes": 539802287,
     "instructions": 158000000
+  },
+  "holoLinux": {
+    "comment": "Holo Linux: the same kernel, booted in the browser on a Debian 13 root. The root is Holo Linux's own, fetched from the mirror that publishes it by BLAKE3 and used only with this SHA-256. The emulator's boot script runs /bin/busybox, which Debian does not have; one file, the BusyBox already pinned in layer.tar.gz, is added as /usr/bin/busybox.",
+    "source": "https://hologram-technologies.github.io/hologram-apps/b/",
+    "rootfs": {
+      "path": "00b5326a4545594a940e078d74bec9064a36162a04eb3fd2a90fe1a4af14d841",
+      "sha256": "8f95f671a596bcbd88e115f388c71df95d2552fb558aed4bebe0234eacca2c0d"
+    },
+    "disk_bytes": 268435456
   }
 }

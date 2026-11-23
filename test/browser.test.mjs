@@ -356,6 +356,24 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// How long one key takes to come back as an echo: 20 keys at random moments, each sent as the terminal
+// sends a key. Logged, not asserted: it depends on the machine. Runs in the page.
+const echoTimes = async () => {
+  const times = [];
+  for (let i = 0; i < 20; i++) {
+    await new Promise((done) => setTimeout(done, 40 + 40 * Math.random()));
+    const before = window.holospace.linux.screen.length;
+    const started = performance.now();
+    window.holospace.linux.type("k");
+    while (window.holospace.linux.screen.length === before) await window.holospace.linux.printed();
+    times.push(performance.now() - started);
+  }
+  // Ctrl-U: the typed keys are taken back off the line.
+  await window.holospace.linux.type(String.fromCharCode(21));
+  times.sort((x, y) => x - y);
+  return { median: times[10], p90: times[18] };
+};
+
 // The Linux machine: resumed from the published snapshot, never booted here, with a life the kernel decides.
 // Needs machine/dist, which `npm run machine` builds.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
@@ -389,31 +407,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await screenHas("hi-5");
 
       // Keys typed at the terminal itself reach the guest's tty one by one: it echoes each and edits the line.
-      await page.focus("#term");
+      await page.click("#term");
       await page.keyboard.type("echo raw-$((6*7))x");
       await page.keyboard.press("Backspace");
       await page.keyboard.press("Enter");
       await screenHas("raw-42\n");
       assert.ok(!(await page.evaluate(() => window.holospace.linux.screen)).includes("raw-42x"), "the guest took the backspace");
       // How long one key takes to come back as an echo. Logged, not asserted: it depends on the machine.
-      const echo = await page.evaluate(async () => {
-        const term = document.getElementById("term");
-        const times = [];
-        for (let i = 0; i < 20; i++) {
-          await new Promise((done) => setTimeout(done, 40 + 40 * Math.random()));
-          const before = window.holospace.linux.screen.length;
-          const started = performance.now();
-          await new Promise((done) => {
-            const seen = new MutationObserver(() => { if (window.holospace.linux.screen.length > before) { seen.disconnect(); done(); } });
-            seen.observe(term, { childList: true, characterData: true, subtree: true });
-            term.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }));
-          });
-          times.push(performance.now() - started);
-        }
-        term.dispatchEvent(new KeyboardEvent("keydown", { key: "u", ctrlKey: true, bubbles: true, cancelable: true }));
-        times.sort((a, b) => a - b);
-        return { median: times[10], p90: times[18] };
-      });
+      const echo = await page.evaluate(echoTimes);
       console.log(`# ${name}: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
 
       // The shared workspace, both ways.
@@ -522,6 +523,77 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([space.id, space.phase, space.saved], [appId, "suspended", 1]);
       assert.equal(await click("#life", "life-answer", "resume"), "resumed");
       await page.waitForFunction(() => window.holospace.space.journal === 2);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Holo Linux: the same kernel booted here on Holo Linux's Debian root, in a real terminal, kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: Holo Linux boots in the tab to Debian's bash, answers in a terminal, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 420_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-boot");
+      // The kernel's own messages are shown as it boots, then Holo Linux's bash prompt.
+      await screenHas("Run /init as init process");
+      await page.waitForFunction(() => window.holospace.linux.readyMs !== undefined, null, long);
+      const booted = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings, readyMs: window.holospace.linux.readyMs }));
+      assert.deepEqual([booted.space.arch, booted.space.phase], ["riscv64", "running"]);
+      assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "kernel, root and layer came in by name, through admission");
+      console.log(`# ${name}: Holo Linux ready in ${booted.readyMs} ms (fetch ${booted.timings.fetchMs}, check ${booted.timings.checkMs}, emulator ${booted.timings.loadMs}, disk ${booted.timings.assembleMs}, then the boot)`);
+      assert.match(await page.textContent("#term"), /root@holo/, "the terminal shows the prompt");
+
+      // It is Debian's bash on Linux 6.6.
+      await type("echo sh=$0; cat /etc/debian_version; uname -sr; echo done-$((2*21))");
+      await screenHas("done-42");
+      const screen = await page.evaluate(() => window.holospace.linux.screen);
+      assert.match(screen, /sh=-?bash/);
+      assert.match(screen, /\n13\.\d+\n/);
+      assert.match(screen, /Linux 6\.6\.0/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: Holo Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // Suspended, kept, and back after a reload with what it had.
+      await type("KEEP=holo-$((5*5)); echo kept > /root/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: Holo Linux suspend kept ${Math.round(kept.storedBytes / 1e6)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = booted.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.phase], [id, "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /root/kept.txt");
+      await screenHas("back-holo-25");
+      await screenHas("kept\n");
+      console.log(`# ${name}: Holo Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

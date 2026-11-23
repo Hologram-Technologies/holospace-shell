@@ -33,6 +33,52 @@ for (const [name, { path, sha256: want }] of Object.entries(base.files)) {
   files[name] = bytes;
 }
 
+// Holo Linux's Debian root, pinned the same way.
+{
+  const { source, rootfs } = base.holoLinux;
+  let bytes = await readFile(at("./cache/holo-rootfs.tar.gz")).catch(() => null);
+  if (!bytes || sha256(bytes) !== rootfs.sha256) {
+    const response = await fetch(source + rootfs.path, { signal: AbortSignal.timeout(300_000) });
+    if (!response.ok) throw new Error(`${source + rootfs.path} answered ${response.status}`);
+    bytes = Buffer.from(await response.arrayBuffer());
+    if (sha256(bytes) !== rootfs.sha256) throw new Error(`the Debian root is ${sha256(bytes)}, not the pinned ${rootfs.sha256}`);
+    await writeFile(at("./cache/holo-rootfs.tar.gz"), bytes);
+  }
+  files["holo-rootfs.tar.gz"] = bytes;
+}
+
+// One file from a tar, by name.
+function fromTar(tar, want) {
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const field = (from, to) => tar.subarray(at + from, at + to).toString("latin1").replace(/\0.*$/s, "");
+    if (tar[at] === 0) break;
+    const size = parseInt(field(124, 136).trim() || "0", 8);
+    if (field(0, 100) === want) return tar.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error(`${want} is not in the layer`);
+}
+// A tar of one file, owned by root, with no time: the same file always gives the same bytes.
+function oneFileTar(name, mode, body) {
+  const header = Buffer.alloc(512);
+  const put = (text, offset) => header.write(text, offset, "latin1");
+  put(name, 0);
+  put(mode.toString(8).padStart(7, "0") + "\0", 100);
+  put("0000000\0", 108);
+  put("0000000\0", 116);
+  put(body.length.toString(8).padStart(11, "0") + "\0", 124);
+  put("00000000000\0", 136);
+  put("        ", 148);
+  put("0", 156);
+  put("ustar\0" + "00", 257);
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  put(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+  return Buffer.concat([header, body, Buffer.alloc(Math.ceil(body.length / 512) * 512 - body.length), Buffer.alloc(1024)]);
+}
+const busybox = fromTar(gunzipSync(files["layer.tar.gz"]), "./bin/busybox");
+const toolLayer = gzipSync(oneFileTar("usr/bin/busybox", 0o755, busybox), { level: 9 });
+
 const emulator = await import(pathToFileURL(at("./cache/emulator.mjs")).href);
 await emulator.default({ module_or_path: files["emulator.wasm"] });
 const image = new emulator.DevcontainerImage();
@@ -76,6 +122,17 @@ const manifest = {
   emulator: { module: "emulator.mjs", wasm: "emulator.wasm", sha256: base.files["emulator.wasm"].sha256 },
   snapshot: { file: "snapshot.gz", name: `blake3:${blake3Hex(new Uint8Array(packed))}`, packed: packed.length, sha256: found.sha256, bytes: found.bytes },
   prompt: out.slice(out.lastIndexOf("\n") + 1),
+};
+// Holo Linux is booted in the browser from these, each fetched by its name and checked by its SHA-256.
+const named = async (file, bytes) => {
+  await writeFile(at(`./dist/${file}`), bytes);
+  return { file, name: `blake3:${blake3Hex(new Uint8Array(bytes))}`, sha256: sha256(bytes), bytes: bytes.length };
+};
+manifest.holoLinux = {
+  kernel: await named("kernel.gz", files["kernel.gz"]),
+  rootfs: await named("holo-rootfs.tar.gz", files["holo-rootfs.tar.gz"]),
+  tool: await named("busybox-layer.tar.gz", toolLayer),
+  disk_bytes: base.holoLinux.disk_bytes,
 };
 await writeFile(at("./dist/machine.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(`machine/dist: snapshot.gz ${packed.length} bytes, ${manifest.snapshot.name}`);

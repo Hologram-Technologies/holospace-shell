@@ -129,21 +129,31 @@ async function runMachine(snapshot) {
   machineLoaded = true;
   return run;
 }
-async function provisionMachine() {
+// Two machines can be opened: the published snapshot, resumed ("snapshot"), or Holo Linux, booted here
+// ("holo"). Holo Linux has its own slot, so a Holo Linux machine is found again after a reload.
+let machineKind = "snapshot";
+const HOLO = "holo-linux";
+async function provisionMachine(kind = null) {
   machineBase ??= await json("./machine/base.json");
-  machineSpace = await host.provision({ machine: machineBase.snapshot.sha256, emulator: machineBase.files["emulator.wasm"].sha256, instance: await instanceOf("machine") }, machineBase.arch);
+  machineKind = kind ?? ((await store.getTag(slotRepository(HOLO), "current")) ? "holo" : "snapshot");
+  const emulator = machineBase.files["emulator.wasm"].sha256;
+  const definition = machineKind === "holo"
+    ? { machine: HOLO, kernel: machineBase.files["kernel.gz"].sha256, rootfs: machineBase.holoLinux.rootfs.sha256, emulator, instance: await instanceOf(HOLO) }
+    : { machine: machineBase.snapshot.sha256, emulator, instance: await instanceOf("machine") };
+  machineSpace = await host.provision(definition, machineBase.arch);
   return machineBase;
 }
 // The emulator's bytes, checked against the pin this shell was released with.
 async function emulatorParts() {
-  const base = await provisionMachine();
+  machineBase ??= await json("./machine/base.json");
+  const base = machineBase;
   const manifest = await json("./machine/dist/machine.json");
   const wasm = await bytesOf(`./machine/dist/${manifest.emulator.wasm}`);
   if ((await sha256(wasm)) !== `sha256:${base.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
   return { manifest, module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href, wasm: wasm.buffer };
 }
 async function openMachine() {
-  const base = await provisionMachine();
+  const base = await provisionMachine("snapshot");
   if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
   const answer = await host.lifecycle(machineSpace, "start");
   if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
@@ -164,6 +174,41 @@ async function openMachine() {
     checkMs: Math.round(checked - fetched),
     ...run,
   };
+}
+const gunzip = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+/**
+ * Boot Holo Linux. As with the snapshot, the lifecycle kernel is asked first; only on "started" are the
+ * kernel, Debian's root and the one-file BusyBox layer fetched by name through admission and each
+ * checked against its SHA-256: the kernel and root against this shell's pins, the layer against the
+ * manifest its build wrote. The machine's worker puts the disk together and boots it.
+ */
+async function bootMachine() {
+  const base = await provisionMachine("holo");
+  if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
+  const answer = await host.lifecycle(machineSpace, "start");
+  if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
+  const started = performance.now();
+  const { holoLinux } = await json("./machine/dist/machine.json");
+  const pins = { kernel: base.files["kernel.gz"].sha256, rootfs: base.holoLinux.rootfs.sha256, tool: holoLinux.tool.sha256 };
+  const trail = [];
+  const parts = {};
+  await Promise.all(Object.keys(pins).map(async (part) => {
+    const admitted = await fetchByName(holoLinux[part].name, [`./machine/dist/${holoLinux[part].file}`], kernels, { stage: "import", fetchBytes: bytesOf });
+    trail.push(...admitted.trail);
+    parts[part] = admitted.bytes;
+  }));
+  const fetched = performance.now();
+  for (const [part, pin] of Object.entries(pins)) {
+    if ((await sha256(parts[part])) !== `sha256:${pin}`) refuse("machine.holo", `the ${part} is not the pinned one`);
+  }
+  const kernel = await gunzip(parts.kernel);
+  const checked = performance.now();
+  const emulator = machineLoaded ? {} : await emulatorParts();
+  const layers = [parts.rootfs.buffer, parts.tool.buffer];
+  const transfer = [kernel.buffer, ...layers, ...(emulator.wasm ? [emulator.wasm] : [])];
+  const run = await machineRpc("boot", { module: emulator.module, wasm: emulator.wasm, kernel: kernel.buffer, layers, diskBytes: holoLinux.disk_bytes }, transfer);
+  machineLoaded = true;
+  return { answer, holospace: stateOf(machineSpace), trail, fetchMs: Math.round(fetched - started), checkMs: Math.round(checked - fetched), ...run };
 }
 
 const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.life.state, journal: host.journalOf(space).length } : null);
@@ -320,6 +365,8 @@ self.onmessage = async ({ data }) => {
       value = { holospace: spaceState() };
     } else if (kind === "machine-open") {
       value = await openMachine();
+    } else if (kind === "machine-boot") {
+      value = await bootMachine();
     } else if (kind === "machine-state") {
       // Look, without starting anything: after a reload a suspended machine is still there.
       await provisionMachine();
@@ -345,7 +392,7 @@ self.onmessage = async ({ data }) => {
         value.kept = { manifest: put.manifest, bytes: put.bytes, chunks: put.chunks, stored: put.stored, storedBytes: put.storedBytes, durable: store.durable, kind: store.kind, ms: Math.round(performance.now() - started) };
       }
       if (answer === "resumed") await runMachine(snapshot());
-      if (answer === "ended") { await machineRpc("terminate").catch(() => {}); await retire("machine"); machineSpace = null; }
+      if (answer === "ended") { await machineRpc("terminate").catch(() => {}); await retire(machineKind === "holo" ? HOLO : "machine"); machineSpace = null; }
     } else if (kind === "machine-connect") {
       connectMachine(data.port);
       value = true;

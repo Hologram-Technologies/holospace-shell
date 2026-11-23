@@ -223,13 +223,43 @@ const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve,
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
 });
-// A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
+// The terminal is xterm.js, the same files Holo Linux shipped, loaded the first time Linux opens. It
+// is 80 columns by 24 rows because that is the size the guest's init tells its tty. What the guest
+// prints is written to it unchanged.
+let term = null;
+const unwritten = [];
+function loadScript(src) {
+  return new Promise((done, fail) => {
+    const script = Object.assign(document.createElement("script"), { src });
+    script.onload = done;
+    script.onerror = () => fail(new Error(`${src} did not load`));
+    document.head.append(script);
+  });
+}
+async function terminal() {
+  if (term) return term;
+  if (!window.Terminal) await loadScript("./vendor/xterm/xterm.js");
+  const opened = new window.Terminal({ cols: 80, rows: 24, scrollback: 5000, cursorBlink: true, fontFamily: "ui-monospace, monospace", fontSize: 13, theme: { background: "#0b0d10", foreground: "#d8dbe0" } });
+  opened.open($("term"));
+  // Keys, pastes and the terminal's own answers go to the guest's tty as they are.
+  opened.onData((text) => { if (machine !== null && !$("term-in").disabled) machineCall("input", { text }).catch(() => {}); });
+  for (const text of unwritten.splice(0)) opened.write(text);
+  term = opened;
+  return term;
+}
+// Beside the terminal, a plain copy of what was printed (control sequences dropped, backspace and
+// newlines honoured), which is what a test reads.
 let screen = "";
+let printWaiters = [];
+// Set while Holo Linux boots: its prompt, once it shows, says it is ready.
+let bootingSince = null;
 // A carriage return alone means "back to the start of this line": the guest's line editor redraws the
 // line after one. It is held until the next piece shows which it was, since a wrapped line sends one
 // before its line feed.
 let returned = false;
 function print(text) {
+  if (term) term.write(text);
+  else unwritten.push(text);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
     if (part === "") continue;
     if (part === "\r") { returned = true; continue; }
@@ -240,10 +270,14 @@ function print(text) {
     else if (part !== "\r" && part !== "\u0007") screen += part;
   }
   if (screen.length > 40000) screen = screen.slice(-30000);
-  $("term").textContent = screen;
-  $("term").scrollTop = $("term").scrollHeight;
   window.holospace.linux.screen = screen;
-  window.holospace.linux.printedAt = performance.now();
+  for (const done of printWaiters.splice(0)) done();
+  if (bootingSince !== null && /root@holo:\S*# $/.test(screen.slice(-80))) {
+    const readyMs = Math.round(performance.now() - bootingSince);
+    bootingSince = null;
+    window.holospace.linux.readyMs = readyMs;
+    say("linux-state", `running, Holo Linux ready in ${(readyMs / 1000).toFixed(1)} s`, "good");
+  }
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
@@ -252,10 +286,13 @@ function showLinux(holospace, note = "") {
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
   $("term-in").disabled = !running;
-  $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
+  $("linux-open").disabled = $("linux-boot").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
+  // What a key does, without a keyboard: for a test that times the way back.
+  type: (text) => machineCall("input", { text }),
+  printed: () => new Promise((done) => printWaiters.push(done)) };
 
 // Start the machine's worker and give it and the shell's worker the two ends of one channel.
 async function startMachineWorker() {
@@ -293,13 +330,43 @@ $("linux-open").addEventListener("click", async () => {
       return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
     }
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
-    print("holospace:/workspace# ");
     showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
-    $("term-in").focus();
+    await terminal();
+    print("holospace:/workspace# ");
+    term.focus();
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
-    $("linux-open").disabled = false;
+    $("linux-open").disabled = $("linux-boot").disabled = false;
+  }
+});
+
+// Holo Linux: booted here, its kernel's messages shown as it comes up.
+$("linux-boot").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching Linux and Debian by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    $("linux-running").hidden = false;
+    await terminal();
+    await startMachineWorker();
+    bootingSince = started;
+    const booted = await call("machine-boot");
+    if (booted.answer !== "started") {
+      bootingSince = null;
+      stopMachineWorker();
+      return showLinux(booted.holospace, booted.answer ? `: start was ${booted.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: booted.fetchMs, checkMs: booted.checkMs, loadMs: booted.loadMs, assembleMs: booted.assembleMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
+    if (bootingSince !== null) showLinux(booted.holospace, ", booting");
+    else showLinux(booted.holospace, `, Holo Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
+    term.focus();
+  } catch (error) {
+    bootingSince = null;
+    stopMachineWorker();
+    say("linux-state", `Could not boot Holo Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = false;
   }
 });
 
@@ -308,27 +375,6 @@ $("term-form").addEventListener("submit", async (event) => {
   const line = $("term-in").value;
   $("term-in").value = "";
   try { await machineCall("input", { text: line + "\n" }); } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
-});
-// Keys typed with the terminal itself focused go to the guest's tty as they are pressed: the guest
-// echoes, edits the line, completes on Tab and recalls history. The text block shows lines, not a
-// screen, so a full-screen program (an editor, a pager) is not drawn correctly.
-const KEYS = { Enter: "\r", Backspace: "\u007f", Tab: "\t", Escape: "\u001b", ArrowUp: "\u001b[A", ArrowDown: "\u001b[B", ArrowRight: "\u001b[C", ArrowLeft: "\u001b[D", Home: "\u001b[H", End: "\u001b[F", Delete: "\u001b[3~" };
-function keyBytes(event) {
-  if (event.metaKey || event.altKey || event.isComposing) return null;
-  if (event.ctrlKey) return /^[a-z]$/i.test(event.key) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : null;
-  return KEYS[event.key] ?? (event.key.length === 1 ? event.key : null);
-}
-$("term").addEventListener("keydown", (event) => {
-  const text = keyBytes(event);
-  if (text === null || machine === null || $("term-in").disabled) return;
-  event.preventDefault();
-  machineCall("input", { text }).catch(() => {});
-});
-$("term").addEventListener("paste", (event) => {
-  const text = event.clipboardData?.getData("text");
-  if (!text || machine === null || $("term-in").disabled) return;
-  event.preventDefault();
-  machineCall("input", { text: text.replace(/\r?\n/g, "\r") }).catch(() => {});
 });
 $("term-interrupt").addEventListener("click", () => machineCall("input", { text: "\u0003" }).catch(() => {}));
 
@@ -340,7 +386,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
     try {
       const started = performance.now();
       // After a reload there is no machine worker yet; a resume needs one to run in.
-      if (action === "resume" && machine === null) await startMachineWorker();
+      if (action === "resume" && machine === null) { await terminal(); await startMachineWorker(); }
       const life = await call("machine-life", { action });
       let note = "";
       if (life.kept) {
@@ -353,7 +399,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
       }
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
-      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = false; }
+      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = false; }
     } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
   });
 }
@@ -364,7 +410,7 @@ try {
   $("registry-load").disabled = false;
   // A machine suspended before a reload is still there: show it, ready to resume.
   const seen = (await call("machine-state")).holospace;
-  if (seen.phase === "provisioned") $("linux-open").disabled = false;
+  if (seen.phase === "provisioned") $("linux-open").disabled = $("linux-boot").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");
