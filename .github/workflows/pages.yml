@@ -32,6 +32,8 @@ jobs:
           mkdir _site
           cp -r index.html space.html space.mjs ide.mjs shell.css shell.mjs worker.bundle.mjs holospace.mjs holospace.bundle.mjs store-worker.bundle.mjs library.json worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs kappa.mjs hologram.mjs store-worker.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs sw.js precache.json kernels vendor fixtures _site/
           mkdir -p _site/machine && cp -r machine/base.json machine/dist _site/machine/
+          # The default IDE of space.html, when the repository names one.
+          if [ -f ide.json ]; then cp ide.json _site/; fi
       # The site serves only its latest build, so a site that pins this library by label could not
       # fetch it again after the next publish. Each build is also a release named by its commit, whose
       # addresses do not change. Asset names are flat; library.json gives each file's path.

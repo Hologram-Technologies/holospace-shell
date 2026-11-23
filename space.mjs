@@ -1,6 +1,6 @@
 // One app's holospace, as a page: the app runs here, and its IDE opens here.
 //
-//   space.html#app=blake3:<label>&holo=<address of the published holo>&ide=blake3:<label>&source=<where the IDE is published>
+//   space.html#app=blake3:<label>&holo=<address of the published holo>&ide=blake3:<label>&source=<where the IDE is published>[&store=kappa/]
 //
 // The app is fetched once, taken only if it is its label, and judged by the launch verdict before
 // anything of it runs. Its holospace is named by that label (holospace.mjs, app()): its files, its
@@ -14,7 +14,7 @@
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
 import { openHolospace, labelOf, viewDocument, viewFiles, serveIntents } from "./holospace.mjs";
-import { openIde, serveAdmissions } from "./ide.mjs";
+import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
@@ -85,14 +85,17 @@ async function begin() {
   });
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.
-  const ideLabel = asked.get("ide");
+  // The link's own, or else this page's default (ide.json, published beside it).
+  const pageDefault = asked.get("ide") ? null : await fetch("./ide.json", { cache: "no-cache" }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
+  const chosen = chooseIde({ label: asked.get("ide"), source: asked.get("source"), store: asked.get("store") }, pageDefault);
+  state.ideChoice = chosen;
   const edit = $("edit");
-  edit.hidden = !LABEL.test(ideLabel ?? "");
+  edit.hidden = chosen === null;
   window.holospace.edit = async () => {
     edit.disabled = true;
     try {
       say("ide-state", "Loading the IDE by its label…");
-      const ide = await openIde({ label: ideLabel, source: asked.get("source") ?? "" });
+      const ide = await openIde({ label: chosen.label, source: chosen.source, byLabel: chosen.byLabel });
       serveAdmissions(ide);
       // What this browser holds is checked again before any of it is opened.
       const checked = await ide.check();

@@ -28,16 +28,23 @@ function listed(path) {
  * Open an IDE by its label.
  *   label    the BLAKE3 label of the listing's bytes
  *   source   where its files are published; used once per file, and for nothing after
+ *   byLabel  a folder under the source that serves every file at the 64 hex of its own BLAKE3 label, the
+ *            listing included ("kappa/"). With it nothing is fetched by path, so a build that is no longer
+ *            the site's newest is still found, for as long as the site keeps its files. Without it the
+ *            listing is <source>offline.json and a file is <source><path as listed>: the newest build only.
  *   root     where this origin serves it: the folder that will hold ide/<hex>/…
  *   cache    a Cache (the Cache API's, by default)
  *   fetchBytes (url) -> Uint8Array
  *   entry    the page to open, as listed
  * Gives { label, hex, base, entry, listing, parts, admit(path), admitPart(name), check(), held() }.
  */
-export async function openIde({ label, source, root = new URL("./", globalThis.location?.href ?? "http://localhost/"), cache, fetchBytes, entry = "edit/ide/index.html" } = {}) {
+export async function openIde({ label, source, byLabel = null, root = new URL("./", globalThis.location?.href ?? "http://localhost/"), cache, fetchBytes, entry = "edit/ide/index.html" } = {}) {
   const hex = LABEL.exec(label ?? "")?.[1] ?? refuse("ide.label", `${JSON.stringify(label)} is not the BLAKE3 label of an IDE`);
   if (typeof source !== "string" || !/^https?:\/\//.test(source)) refuse("ide.source", `${JSON.stringify(source)} is not where an IDE is published`);
   const from = source.endsWith("/") ? source : `${source}/`;
+  if (byLabel !== null && (typeof byLabel !== "string" || !byLabel.endsWith("/") || !listed(byLabel.slice(0, -1)))) refuse("ide.source", `${JSON.stringify(byLabel)} is not a folder of the source that serves files by their label`);
+  // Where the bytes of a label are asked for: by the label's hex in the folder that serves by label, or else by the path given.
+  const addressOf = (kappa, path) => (byLabel === null ? from + path : from + byLabel + kappa.slice(7));
   const base = new URL(`ide/${hex}/`, root).href;
   const store = cache ?? (await caches.open(IDE_CACHE));
   const get = fetchBytes ?? (async (url) => { const response = await fetch(url, { cache: "no-store" }); if (!response.ok) refuse("ide.fetch", `${url} answered ${response.status}`); return new Uint8Array(await response.arrayBuffer()); });
@@ -48,8 +55,8 @@ export async function openIde({ label, source, root = new URL("./", globalThis.l
   let bytes = await kept(LISTING);
   if (bytes !== null && labelOf(bytes) !== label) { await store.delete(base + LISTING); bytes = null; }
   if (bytes === null) {
-    bytes = await get(from + LISTING);
-    if (labelOf(bytes) !== label) refuse("ide.listing", `the listing at ${from} is ${labelOf(bytes)}, not ${label}`);
+    bytes = await get(addressOf(label, LISTING));
+    if (labelOf(bytes) !== label) refuse("ide.listing", `the listing at ${addressOf(label, LISTING)} is ${labelOf(bytes)}, not ${label}`);
     await keep(LISTING, bytes);
   }
   let listing;
@@ -75,7 +82,7 @@ export async function openIde({ label, source, root = new URL("./", globalThis.l
     const held = await kept(path);
     if (held !== null && is(path, held)) return { path, bytes: held.length, from: "kept" };
     if (held !== null) await store.delete(base + path);
-    const data = await get(from + path);
+    const data = await get(addressOf(listing.files[path].kappa, path));
     if (!is(path, data)) refuse("ide.altered", `${path} from ${from} is not the file this IDE lists`);
     await keep(path, data);
     return { path, bytes: data.length, from: "source" };
@@ -92,16 +99,21 @@ export async function openIde({ label, source, root = new URL("./", globalThis.l
    * Every file held, checked against the listing again. A file that is no longer its label is
    * discarded and named: it is never served, and the IDE is not opened on it.
    */
-  async function check() {
+  async function check({ parallel = 8 } = {}) {
     const altered = [];
     let checked = 0;
-    for (const path of Object.keys(listing.files)) {
-      const held = await kept(path);
-      if (held === null) continue;
-      checked += 1;
-      if (!is(path, held)) { altered.push(path); await store.delete(base + path); }
-    }
-    return { checked, altered };
+    const paths = Object.keys(listing.files);
+    // Several at a time: reading a kept file back is a wait on the browser, not work here.
+    const work = async () => {
+      for (let path = paths.pop(); path !== undefined; path = paths.pop()) {
+        const held = await kept(path);
+        if (held === null) continue;
+        checked += 1;
+        if (!is(path, held)) { altered.push(path); await store.delete(base + path); }
+      }
+    };
+    await Promise.all(Array.from({ length: parallel }, work));
+    return { checked, altered: altered.sort() };
   }
   const held = async () => { let count = 0; for (const path of Object.keys(listing.files)) if ((await store.match(base + path)) !== undefined) count += 1; return count; };
   return Object.freeze({ label, hex, base, entry: base + entry, source: from, listing, parts: Object.freeze(parts), admit, admitPart, check, held });
@@ -123,4 +135,23 @@ export function serveAdmissions(ide, container = globalThis.navigator?.serviceWo
   container.addEventListener("message", onMessage);
   container.startMessages?.();
   return () => container.removeEventListener("message", onMessage);
+}
+
+/**
+ * Which IDE a holospace page opens. A link that names one (`ide`, with its `source`) is taken as it
+ * is. A link that names none gets the page's default: `ide.json` at the page's own root,
+ * { label, source, store, commit }, published with the page and so trusted as the page's own code is. The
+ * label is what is trusted either way: the source only says where to fetch, and every file fetched
+ * is held to the listing the label names. The answer is { label, source, from } or null: a default
+ * that is not a BLAKE3 label with an https source is no default, and the page then offers no IDE.
+ */
+export function chooseIde(link, fallback) {
+  const LABEL = /^blake3:[0-9a-f]{64}$/;
+  const folder = (value) => (typeof value === "string" && value !== "" ? value : null);
+  if (typeof link?.label === "string" && link.label !== "") return LABEL.test(link.label) ? { label: link.label, source: link.source ?? "", byLabel: folder(link.store), from: "link" } : null;
+  if (fallback === null || typeof fallback !== "object" || !LABEL.test(fallback.label ?? "")) return null;
+  let source;
+  try { source = new URL(fallback.source); } catch { return null; }
+  if (source.protocol !== "https:" && source.hostname !== "localhost" && source.hostname !== "127.0.0.1") return null;
+  return { label: fallback.label, source: source.href, byLabel: folder(fallback.store), from: "ide.json", commit: typeof fallback.commit === "string" ? fallback.commit : null };
 }

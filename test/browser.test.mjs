@@ -3,7 +3,7 @@
 // taken from the global install (PLAYWRIGHT_MODULE overrides where).
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -853,8 +853,32 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([afresh.error, afresh.fetched], [undefined, 1], JSON.stringify(afresh));
       assert.equal((await framed()).done, true);
 
+      // A link that names no IDE gets the page's default, ide.json, and opens the same IDE by its label.
+      // Set in the page and reloaded, not goto: the address differs only after the #, and Firefox under Playwright does not
+      // report that as a navigation while the IDE's frame is open.
+      await page.evaluate((hash) => { location.hash = hash; }, `app=${address}&holo=./fixtures/evaluator-loan.holo`);
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "no ide.json, no IDE offered");
+      // The file is written beside the page for this check and removed after it: the service worker fetches it, so it must be a real file.
+      const published = join(root, "ide.json");
+      try {
+      await writeFile(published, JSON.stringify({ label: standIn.label, source: `${url}stand-in-ide/`, commit: "0".repeat(40) }));
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice?.from, window.holospace.ideChoice?.label, document.getElementById("edit").hidden]), ["ide.json", standIn.label, false]);
+      const byDefault = await page.evaluate(() => window.holospace.edit());
+      assert.deepEqual([byDefault.error, byDefault.label], [undefined, standIn.label], JSON.stringify(byDefault));
+      assert.equal((await framed()).done, true);
+      // The service worker keeps the file with the release it was fetched in: the default changes when the shell's release does.
+      // (A default that is not a label is no default: test/ide.test.mjs.)
+      } finally { await rm(published, { force: true }); }
+
       // Planted: another app's label in the link. The bytes are not that app, and nothing opens.
-      await page.goto(`${url}space.html#app=blake3:${"cd".repeat(32)}&holo=./fixtures/evaluator-loan.holo`);
+      // The address differs only after the #, so it is set in the page and the page reloaded: Firefox under Playwright
+      // does not report such a change as a navigation while the IDE's frame is open, and goto would wait for one.
+      await page.evaluate((hash) => { location.hash = hash; }, `app=blake3:${"cd".repeat(32)}&holo=./fixtures/evaluator-loan.holo`);
+      assert.match(await page.evaluate(() => location.hash), /^#app=blake3:(cd){32}&/);
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, window.holospace.verdict]), ["app.altered", null, null]);
@@ -865,7 +889,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // A Prism guest as a Hologram container, on this browser's own WebAssembly and storage.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: a Prism guest runs as a container here: its vectors answer, it suspends to a label and resumes, and its memory is bounded by the engine`, async () => {
+  test(`${name}: a Prism guest runs as a container here: its vectors answer, it suspends to a label and resumes, and its memory, time and storage are bounded`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -875,7 +899,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.library !== undefined);
       const run = await page.evaluate(async () => {
         const h = await window.library.openHolospace();
-        const { containerRuntime, prismEngine, bounded } = await import("./hologram.mjs");
+        const { containerRuntime, prismEngine, bounded, journalFrom } = await import("./hologram.mjs");
         const { readObjects } = await import("./vendor/prism-code/src/uorc.mjs");
         const holo = new Uint8Array(await (await fetch("./fixtures/loan.v6.holo")).arrayBuffer());
         const opened = await h.open(holo);
@@ -890,22 +914,51 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const started = performance.now();
         for (const vector of opened.vectors) if (same(await runtime.event(handle, vector.request), vector.response)) answered += 1;
         const each = (performance.now() - started) / opened.vectors.length;
+        // Each step is saved right after its answer, without the request waiting: how far that got, and how long the rest takes.
+        const savedAtOnce = runtime.saved(handle).saved;
+        await runtime.flush(handle);
+        const flushMs = performance.now() - started - each * opened.vectors.length;
+        const savedAll = runtime.saved(handle).saved;
         const before = performance.now();
         const snapshot = await runtime.suspend(handle);
         const suspendMs = performance.now() - before;
         const resumed = await runtime.resume(snapshot, caps);
-        const journal = (await runtime.stateOf(resumed)).length;
+        const journal = (await journalFrom(h.kappa, await runtime.stateOf(resumed))).length;
         // A guest that asks for 100 pages more: given under 64 MiB, refused under 2 MiB.
         const enc = new TextEncoder();
         const greedy = Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 12, 2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e, 3, 3, 2, 0, 1, 5, 3, 1, 0, 1, 7, 34, 3, 6, ...enc.encode("memory"), 2, 0, 10, ...enc.encode("holo_alloc"), 0, 0, 8, ...enc.encode("holo_run"), 0, 1, 10, 25, 2, 4, 0, 0x41, 0, 0x0b, 18, 0, 0x41, 0xe4, 0, 0x40, 0, 0x41, 0x7f, 0x46, 4, 0x7e, 0x42, 1, 5, 0x42, 2, 0x0b, 0x0b]);
         const greedyId = await runtime.provision({ code: greedy });
         const given = (await runtime.event(await runtime.spawn(greedyId, caps), enc.encode("x"))).length;
         const refused = (await runtime.event(await runtime.spawn(greedyId, await runtime.grant(bounded({ memoryMaxBytes: 2 * 1024 * 1024 }))), enc.encode("x"))).length;
-        return { verdict: opened.verdict, vectors: opened.vectors.length, answered, each, suspendMs, snapshot, journal, given, refused, kind: h.store.kind };
+        // A guest that never answers, under 300 ms a request: stopped, and the page and the other container go on.
+        const str = (value) => [value.length, ...enc.encode(value)];
+        const section = (id, body) => [id, body.length, ...body];
+        const spin = Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7e]), ...section(3, [2, 0, 1]), ...section(5, [1, 0, 1]),
+          ...section(7, [3, ...str("memory"), 2, 0, ...str("holo_alloc"), 0, 0, ...str("holo_run"), 0, 1]), ...section(10, [2, 5, 0, 0x41, 0x80, 0x08, 0x0b, 9, 0, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x42, 0x00, 0x0b])]);
+        const slow = await runtime.spawn(await runtime.provision({ code: spin }), await runtime.grant(bounded({ cpuTimePerEventMs: 300 })));
+        const stopStarted = performance.now();
+        const stopped = await runtime.event(slow, enc.encode("x")).then(() => "answered", (error) => error.code);
+        const stoppedMs = performance.now() - stopStarted;
+        const afterStop = same(await runtime.event(resumed, opened.vectors[0].request), opened.vectors[0].response);
+        await runtime.terminate(slow);
+        // The app's own storage, held to 100 bytes: 60 are written, 41 more are refused, and the figure reaches a snapshot.
+        const app = await h.app({ address: id });
+        const small = h.storage(app.space, { quota: 100 });
+        await small.writeFile("a", new Uint8Array(60));
+        const over = await small.writeFile("b", new Uint8Array(41)).then(() => "written", (error) => error.code);
+        const used = Number(await small.used());
+        const withStorage = await runtime.spawn(id, caps, { storage: small });
+        await runtime.suspend(withStorage);
+        const carried = Number(runtime.info(withStorage).storageUsed);
+        await small.delete("a");
+        return { verdict: opened.verdict, vectors: opened.vectors.length, answered, each, savedAtOnce, flushMs, savedAll, suspendMs, snapshot, journal, given, refused, stopped, stoppedMs, afterStop, over, used, carried, kind: h.store.kind };
       });
-      assert.deepEqual([run.verdict, run.vectors, run.answered, run.journal, run.given, run.refused], ["verified", 27, 27, 27 * 142, 2, 1]);
+      assert.deepEqual([run.verdict, run.vectors, run.answered, run.journal, run.given, run.refused], ["verified", 27, 27, 27, 2, 1]);
+      assert.deepEqual([run.stopped, run.afterStop, run.over, run.used, run.carried], ["engine.time", true, "fs.quota", 60, 60]);
+      assert.ok(run.stoppedMs >= 290 && run.stoppedMs < 3000, `stopped after ${run.stoppedMs} ms`);
       assert.match(run.snapshot, /^blake3:[0-9a-f]{64}$/);
-      console.log(`# ${name}: a Prism guest as a container over the ${run.kind} store: ${run.each.toFixed(3)} ms a request with no write; suspending ${run.vectors} steps to the store took ${run.suspendMs.toFixed(0)} ms`);
+      assert.equal(run.savedAll, 27);
+      console.log(`# ${name}: a Prism guest as a container over the ${run.kind} store: ${run.each.toFixed(3)} ms a request, in a worker of its own, with each step saved after its answer (${run.savedAtOnce} of ${run.vectors} saved when the last was answered, all ${run.savedAll} after ${run.flushMs.toFixed(0)} ms more); a guest that never answers was stopped after ${run.stoppedMs.toFixed(0)} ms of the 300 granted; suspending, with the steps already saved, took ${run.suspendMs.toFixed(0)} ms`);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
