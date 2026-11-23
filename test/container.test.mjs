@@ -22,7 +22,7 @@ async function started(h, bytes) {
   return { opened, app, container: await h.contain({ bytes, opened, space: app.space }) };
 }
 
-for (const fixture of ["loan.v6.holo", "Calculator.v5.holo", "template.v6.holo"]) {
+for (const fixture of ["loan.v6.holo", "Calculator.v5.holo", "template.proof.holo"]) {
   test(`${fixture}: a verified app runs as a container and gives every one of its own examples its recorded answer`, async (t) => {
     const bytes = await holo(fixture).catch(() => null);
     if (bytes === null) return t.skip("this fixture is not in the repository at this commit");
