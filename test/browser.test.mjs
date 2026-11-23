@@ -1066,7 +1066,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     const { labelOf } = await import("../store.mjs");
     const library = JSON.parse(await readFile(join(root, "library.json"), "utf8"));
     assert.equal(library.schema, "holospace/library/1");
-    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
+    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
     for (const file of library.files) {
       const bytes = new Uint8Array(await readFile(join(root, file.path)));
       assert.deepEqual([labelOf(bytes), bytes.length], [file.blake3, file.size], file.path);
@@ -1082,7 +1082,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.library !== undefined);
       const result = await page.evaluate(async () => {
         const enc = new TextEncoder();
-        const holospace = await window.library.openHolospace();
+        const holospace = (window.opened = await window.library.openHolospace());
         const files = holospace.workspace("carried");
         await files.writeFiles({ "src/A.lex.tex": enc.encode("a"), "lexlean.toml": enc.encode("t") });
         const provider = holospace.workbench(files);
@@ -1095,6 +1095,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // An editor extension's own storage, written with no grant and untrusted; and the planted undeclared request.
       assert.deepEqual(result.extension, { answer: "allow", place: "storage", line: "write yes no no yes no tab yes" });
       assert.equal(result.undeclared, "deny");
+      // An app that keeps a session runs as a container here too: its worker's one file is among the carried ones.
+      const session = await page.evaluate(async () => {
+        // The same library: a second one in this tab would only read, the first holding the store's lock.
+        const holospace = window.opened;
+        const bytes = new Uint8Array(await (await fetch("/fixtures/SessionProbe.holo")).arrayBuffer());
+        const opened = await holospace.open(bytes);
+        const app = await holospace.app({ address: window.library.labelOf(bytes) });
+        const container = await holospace.contain({ bytes, opened, space: app.space });
+        return { stateful: container.stateful, a: await container.step("ab"), b: await container.step("c") };
+      });
+      assert.deepEqual(session, { stateful: true, a: ["hex:00000001", "ab"], b: ["hex:00000002", "abc"] });
       // The store's worker came from the carried files too: nothing the page asked for was missing.
       assert.deepEqual(missing.filter((path) => path !== "/favicon.ico"), []);
       assert.deepEqual(errors, []);

@@ -562,12 +562,11 @@ let session = null;
 on(async (message) => {
   if (message.holo) {
     try {
-      const { capMemory } = await import(message.hologram);
+      const { capMemory, loadArchive } = await import(message.entry);
       if (message.memory) {
         const compile = WebAssembly.compile.bind(WebAssembly);
         WebAssembly.compile = (bytes) => compile(capMemory(new Uint8Array(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes), BigInt(message.memory)));
       }
-      const { loadArchive } = await import(message.loader);
       const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
       session = await app.open();
       post({ ready: true });
@@ -604,10 +603,12 @@ const sameBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte =
  * suspend, and after a request that ran out of time and took its worker with it, the session is where
  * the journal says it was. A step that fails ends the session, and that end is journaled.
  *
- * `loader` is the address of prism-code's reader (index.mjs) and `hologram` of this module, for the
- * worker to import; by default the copies beside this file.
+ * `entry` is the address of what the worker imports (session-worker.mjs: the package's reader and
+ * capMemory). By default, in a page, session-worker.bundle.mjs beside this module or the bundle that
+ * holds it; in Node, session-worker.mjs, which needs no build.
  */
-export function sessionEngine({ loader = new URL("./vendor/prism-code/src/index.mjs", import.meta.url).href, hologram = import.meta.url, now = () => performance.now() } = {}) {
+const SESSION_ENTRY = () => new URL(typeof Worker === "function" ? "./session-worker.bundle.mjs" : "./session-worker.mjs", import.meta.url).href;
+export function sessionEngine({ entry = SESSION_ENTRY(), now = () => performance.now() } = {}) {
   const save = (instance) => (instance.writing = instance.writing.then(async () => {
     if (instance.pending.length === 0) return;
     const steps = instance.pending;
@@ -635,7 +636,7 @@ export function sessionEngine({ loader = new URL("./vendor/prism-code/src/index.
     const port = await guestWorker(SESSION_GUEST, { module: true });
     port.hold();
     try {
-      const opened = await ask(port, { holo: instance.code, loader, hologram, memory: instance.memory }, SETUP_MS);
+      const opened = await ask(port, { holo: instance.code, entry, memory: instance.memory }, SETUP_MS);
       if (!opened.ready) refuse(opened.code === "engine.memory" ? "engine.memory" : "engine.module", `the session did not open: ${opened.message}`);
       for (const [index, step] of instance.history.entries()) {
         const expected = answersOf(step.answer);

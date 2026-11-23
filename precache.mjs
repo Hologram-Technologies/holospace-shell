@@ -15,7 +15,7 @@ const TREES = ["kernels"];
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
 // answered only from a whole release. The store's worker is started by address, so it is named here.
-const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs"];
+const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
 
 /** Every module reachable from `entries` by an import of a relative address written out as text, static or dynamic. A file the site does not have (prism-code's Node-only parts) is left out. */
