@@ -225,8 +225,16 @@ const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve,
 });
 // A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
 let screen = "";
+// A carriage return alone means "back to the start of this line": the guest's line editor redraws the
+// line after one. It is held until the next piece shows which it was, since a wrapped line sends one
+// before its line feed.
+let returned = false;
 function print(text) {
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
+    if (part === "") continue;
+    if (part === "\r") { returned = true; continue; }
+    if (returned && part !== "\n" && part !== "\r\n" && part !== "\u0007") screen = screen.slice(0, screen.lastIndexOf("\n") + 1);
+    returned = false;
     if (part === "\r\n" || part === "\n") screen += "\n";
     else if (part === "\u0008") { if (screen.length && !screen.endsWith("\n")) screen = screen.slice(0, -1); }
     else if (part !== "\r" && part !== "\u0007") screen += part;
@@ -235,6 +243,7 @@ function print(text) {
   $("term").textContent = screen;
   $("term").scrollTop = $("term").scrollHeight;
   window.holospace.linux.screen = screen;
+  window.holospace.linux.printedAt = performance.now();
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
@@ -299,6 +308,27 @@ $("term-form").addEventListener("submit", async (event) => {
   const line = $("term-in").value;
   $("term-in").value = "";
   try { await machineCall("input", { text: line + "\n" }); } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
+});
+// Keys typed with the terminal itself focused go to the guest's tty as they are pressed: the guest
+// echoes, edits the line, completes on Tab and recalls history. The text block shows lines, not a
+// screen, so a full-screen program (an editor, a pager) is not drawn correctly.
+const KEYS = { Enter: "\r", Backspace: "\u007f", Tab: "\t", Escape: "\u001b", ArrowUp: "\u001b[A", ArrowDown: "\u001b[B", ArrowRight: "\u001b[C", ArrowLeft: "\u001b[D", Home: "\u001b[H", End: "\u001b[F", Delete: "\u001b[3~" };
+function keyBytes(event) {
+  if (event.metaKey || event.altKey || event.isComposing) return null;
+  if (event.ctrlKey) return /^[a-z]$/i.test(event.key) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : null;
+  return KEYS[event.key] ?? (event.key.length === 1 ? event.key : null);
+}
+$("term").addEventListener("keydown", (event) => {
+  const text = keyBytes(event);
+  if (text === null || machine === null || $("term-in").disabled) return;
+  event.preventDefault();
+  machineCall("input", { text }).catch(() => {});
+});
+$("term").addEventListener("paste", (event) => {
+  const text = event.clipboardData?.getData("text");
+  if (!text || machine === null || $("term-in").disabled) return;
+  event.preventDefault();
+  machineCall("input", { text: text.replace(/\r?\n/g, "\r") }).catch(() => {});
 });
 $("term-interrupt").addEventListener("click", () => machineCall("input", { text: "\u0003" }).catch(() => {}));
 

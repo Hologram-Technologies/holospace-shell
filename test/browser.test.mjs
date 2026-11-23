@@ -388,6 +388,34 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await type("echo hi-$((2+3)); KEEP=kept-$((4*4))");
       await screenHas("hi-5");
 
+      // Keys typed at the terminal itself reach the guest's tty one by one: it echoes each and edits the line.
+      await page.focus("#term");
+      await page.keyboard.type("echo raw-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("raw-42\n");
+      assert.ok(!(await page.evaluate(() => window.holospace.linux.screen)).includes("raw-42x"), "the guest took the backspace");
+      // How long one key takes to come back as an echo. Logged, not asserted: it depends on the machine.
+      const echo = await page.evaluate(async () => {
+        const term = document.getElementById("term");
+        const times = [];
+        for (let i = 0; i < 20; i++) {
+          await new Promise((done) => setTimeout(done, 40 + 40 * Math.random()));
+          const before = window.holospace.linux.screen.length;
+          const started = performance.now();
+          await new Promise((done) => {
+            const seen = new MutationObserver(() => { if (window.holospace.linux.screen.length > before) { seen.disconnect(); done(); } });
+            seen.observe(term, { childList: true, characterData: true, subtree: true });
+            term.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }));
+          });
+          times.push(performance.now() - started);
+        }
+        term.dispatchEvent(new KeyboardEvent("keydown", { key: "u", ctrlKey: true, bubbles: true, cancelable: true }));
+        times.sort((a, b) => a - b);
+        return { median: times[10], p90: times[18] };
+      });
+      console.log(`# ${name}: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
       // The shared workspace, both ways.
       await page.evaluate(() => window.holospace.linux.write("note.txt", "from the page\n"));
       // The marker is computed by the shell, so it appears only once the command has run, not when it is echoed.

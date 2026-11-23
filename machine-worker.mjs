@@ -14,22 +14,49 @@ let machine = null;
 let decoder = null;
 let timer = null;
 
-// Run the guest in short slices so input and messages are never starved, and pass on what it printed.
+// Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
+// starved. The yield is a message to this worker itself, which no browser delays the way it delays a
+// timer. While the guest is busy (it was typed to, or it printed) the slices follow one another; after
+// QUIET_MS without either they are spaced IDLE_GAP_MS apart, so a prompt nobody types at holds half a
+// core, not a whole one; the emulator does not say when the guest is idle, so a silent computation is
+// slowed the same way. A key ends the gap at once (see input).
+const SLICE_MS = 8;
+const QUIET_MS = 400;
+const IDLE_GAP_MS = 8;
+let budget = 250_000;
+let busyUntil = 0;
+let queued = false;
+const beat = new MessageChannel();
+beat.port1.onmessage = () => { queued = false; pump(); };
+function soon() {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  if (queued || !machine) return;
+  queued = true;
+  beat.port2.postMessage(0);
+}
 function pump() {
   timer = null;
   if (!machine) return;
   const started = performance.now();
-  let halted = false;
-  while (!halted && performance.now() - started < 12) halted = machine.run(250_000);
+  const halted = machine.run(budget);
+  const took = performance.now() - started;
+  // Aim the next slice at SLICE_MS, whatever this device's speed.
+  if (took > 0.1) budget = Math.max(50_000, Math.min(20_000_000, Math.round((budget * SLICE_MS) / took)));
   let text = decoder.decode(machine.terminal_delta(), { stream: true });
   // The shell's line editor asks where the cursor is and waits; a terminal answers.
   if (text.includes(CURSOR_QUERY)) {
-    machine.feed_input(enc.encode("\u001b[1;1R"));
+    machine.feed_input(enc.encode("[1;1R"));
     text = text.replaceAll(CURSOR_QUERY, "");
+    busyUntil = performance.now() + QUIET_MS;
   }
-  if (text) self.postMessage({ kind: "output", text });
+  if (text) {
+    self.postMessage({ kind: "output", text });
+    busyUntil = performance.now() + QUIET_MS;
+  }
   if (halted) return self.postMessage({ kind: "halted" });
-  timer = setTimeout(pump, 16);
+  if (performance.now() < busyUntil) soon();
+  else timer = setTimeout(pump, IDLE_GAP_MS);
 }
 function stop() {
   if (timer !== null) clearTimeout(timer);
@@ -38,7 +65,8 @@ function stop() {
 function run(snapshot) {
   machine = emulator.Workspace.resume_devcontainer(snapshot);
   decoder = new TextDecoder();
-  pump();
+  busyUntil = performance.now() + QUIET_MS;
+  soon();
 }
 
 const handlers = {
@@ -57,6 +85,9 @@ const handlers = {
   input({ text }) {
     if (!machine) refuse("machine.not-running", "the machine is not running");
     machine.feed_input(enc.encode(text));
+    // Do not wait out an idle gap: the next slice carries this key.
+    busyUntil = performance.now() + QUIET_MS;
+    soon();
     return true;
   },
   /** Take the machine's whole state, stop it, and hand the bytes to the shell to keep. */
