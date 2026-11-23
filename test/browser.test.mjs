@@ -55,6 +55,8 @@ let down = false;
 let later = false;
 // What /ide.json answers: null is "no default", as a site with no ide.json.
 let ideDefault = null;
+// What /origin.json answers: null is "no domain", every holospace at the shell's one origin.
+let originSetting = null;
 // A Prism store as prism-code push writes one: objects at /store/<64 hex of their label>.
 const storeObjects = new Map();
 const server = createServer(async (request, response) => {
@@ -80,6 +82,11 @@ const server = createServer(async (request, response) => {
       if (!bytes) { response.statusCode = 404; return response.end("not in the store"); }
       response.setHeader("content-type", "application/octet-stream");
       return response.end(bytes);
+    }
+    if (pathname === "/origin.json") {
+      if (originSetting === null) { response.statusCode = 404; return response.end("no domain"); }
+      response.setHeader("content-type", types[".json"]);
+      return response.end(JSON.stringify(originSetting));
     }
     if (pathname === "/ide.json") {
       if (ideDefault === null) { response.statusCode = 404; return response.end("no default"); }
@@ -1402,5 +1409,43 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       storeObjects.set(fileLabel, kept);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
+  });
+}
+
+// One origin per holospace, on a local stand-in for the owner's domain: every name under "localhost" is this
+// machine, as a wildcard domain's subdomains are one host. The browser then keeps each holospace's storage apart.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: with a domain set, a holospace opens at its app's own origin, refuses another app there, and keeps its storage from other holospaces`, async () => {
+    const { hostOf } = await import("../origin.mjs");
+    const loan = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+    const calculator = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/Calculator.v5.holo"))));
+    const port = new URL(url).port;
+    originSetting = { domain: "localhost" };
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const ready = (target) => target.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // From the shell's own origin, the page goes to the app's.
+      await page.goto(`http://localhost:${port}/space.html#app=${loan}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForURL((at) => at.hostname === hostOf(loan, "localhost"), { timeout: 30_000 });
+      await ready(page);
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, origin: window.holospace.origin }));
+      assert.deepEqual(opened, { error: null, verdict: "verified", origin: `http://${hostOf(loan, "localhost")}:${port}` });
+      await page.evaluate(() => localStorage.setItem("mine", "the loan app's"));
+      // Planted: another app's link at this holospace's origin. Refused; nothing of it opens here.
+      const other = await browser.newPage();
+      await other.goto(`http://${hostOf(loan, "localhost")}:${port}/space.html#app=${calculator}&holo=./fixtures/Calculator.v5.holo`);
+      await ready(other);
+      assert.deepEqual(await other.evaluate(() => [window.holospace.error, window.holospace.verdict]), ["app.origin", null]);
+      // Another app's holospace is another origin: what the first keeps is not there.
+      const second = await browser.newPage();
+      await second.goto(`http://localhost:${port}/space.html#app=${calculator}&holo=./fixtures/Calculator.v5.holo`);
+      await second.waitForURL((at) => at.hostname === hostOf(calculator, "localhost"), { timeout: 30_000 });
+      await ready(second);
+      assert.deepEqual(await second.evaluate(() => [window.holospace.verdict, localStorage.getItem("mine"), location.origin === window.holospace.origin]), ["verified", null, true]);
+      assert.deepEqual(errors, []);
+    } finally { originSetting = null; await browser.close(); }
   });
 }

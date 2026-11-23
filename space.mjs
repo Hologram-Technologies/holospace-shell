@@ -15,6 +15,7 @@
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
 import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
+import { labelOfHost, placeOf } from "./origin.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
@@ -27,8 +28,6 @@ const asked = new URLSearchParams(location.hash.slice(1));
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 
 async function begin() {
-  // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
-  const h = await openHolospace({ reprove: "pinned" });
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
   // #bundle=<κ of an app bundle>&from=<store>, or #app=<κ of a holo>&from=<store>. Every object is held to its label.
   const store = asked.get("from") ? new URL(asked.get("from").replace(/\/*$/, "/"), location.href) : null;
@@ -37,6 +36,20 @@ async function begin() {
   const address = pulled?.holo ?? asked.get("app");
   if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
   if (pulled && asked.get("app") && asked.get("app") !== address) refuse("app.altered", `the bundle's app is ${address}, not the ${asked.get("app")} this link names`);
+  // One origin per holospace, where the shell is published at a domain that serves every subdomain
+  // (origin.json): the page goes to the app's own origin before it opens anything, and a page at a
+  // holospace's origin opens that holospace's app and no other.
+  const setting = await fetch("./origin.json", { cache: "no-cache" }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
+  const domain = typeof setting?.domain === "string" && setting.domain !== "" ? setting.domain : null;
+  if (domain !== null) {
+    const owner = labelOfHost(location.hostname, domain);
+    if (owner !== null && owner !== address) refuse("app.origin", `this is the holospace of ${owner}; ${address} opens at its own origin`);
+    const there = placeOf(location.href, address, domain);
+    if (there !== null) { state.moving = there; say("verdict", "Opening the app at its own origin…"); location.replace(there); return; }
+  }
+  state.origin = domain === null ? "shared" : location.origin;
+  // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
+  const h = await openHolospace({ reprove: "pinned" });
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = await h.store.getBlob(address).catch(() => null);
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
