@@ -158,3 +158,22 @@ test("a v5 container relabelled by hand, its manifest not a v6 manifest, is not 
   assert.notEqual(opened.verdict, "verified");
   assert.equal(opened.dispatch, null);
 });
+
+// A holo with its proof record (prismpm#853): the canonical template as the IDE's site published it at
+// prismpm cfdfac22. It carries its snapshot, its sources and one unsigned kernel-proof statement.
+test("a holo carrying its proof record opens verified: three more objects, and an unsigned record that is not a signature", async () => {
+  const holo = await bytes("../fixtures/template.proof.holo");
+  const { labelOf } = await import("../store.mjs");
+  assert.equal(labelOf(holo), "blake3:e775ec187a948708664edf88202264b014ff747bf42d6c53dc003a225910c595");
+  const opened = await openApp(holo, kernels);
+  assert.deepEqual([opened.verdict, opened.kind, opened.error, opened.attestations], ["verified", "prism-v6", null, 1]);
+  assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" });
+  assert.deepEqual(opened.replay, { total: 9, passed: 9 });
+  // A statement that carries signature bytes is still a signature this shell cannot judge, and blocks.
+  const signed = await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels);
+  assert.deepEqual([signed.verdict, signed.facts.signature], ["blocked", "unjudged"]);
+  // One changed byte and it is not that app.
+  const altered = holo.slice();
+  altered[holo.length >> 1] ^= 1;
+  assert.notEqual((await openApp(altered, kernels)).verdict, "verified");
+});
