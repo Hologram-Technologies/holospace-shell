@@ -75,6 +75,20 @@ export async function buildX64(base, { pinning = false } = {}) {
     if (ready >= 0 && /\n[^\n]*[#$] /.test(out.slice(ready))) break;
     if (performance.now() - started > 600_000) throw new Error("no prompt after ten minutes:\n" + out.slice(-400));
   }
+  // The kernel's own notes (a process's stack depth, and the like) would land in the visitor's terminal
+  // between their commands: keep only its emergencies on the console. dmesg still has the rest.
+  const quiet = out.length;
+  machine.feed_input(enc.encode("dmesg -n 1; echo console-quiet-$((6*7))\n"));
+  for (;;) {
+    if (machine.run(CHUNK)) throw new Error("the x86-64 machine halted quieting its console:\n" + out.slice(-400));
+    chunks++;
+    let delta = dec.decode(machine.terminal_delta());
+    if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
+    out += delta;
+    const after = out.slice(quiet);
+    if (after.includes("console-quiet-42") && /console-quiet-42[^]*\n[^\n]*[#$] /.test(after)) break;
+    if (performance.now() - started > 600_000) throw new Error("the console was not quieted:\n" + out.slice(-400));
+  }
   // A little longer, so the snapshot is of a shell waiting at its prompt, not one still drawing it.
   for (let i = 0; i < 4; i++) { machine.run(CHUNK); chunks++; out += dec.decode(machine.terminal_delta()); }
   const snapshot = machine.suspend();

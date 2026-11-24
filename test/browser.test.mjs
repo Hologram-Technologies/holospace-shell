@@ -707,6 +707,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await screenHas("alpine-3.24.4");
       await screenHas("apk-tools ");
       console.log(`# ${name}: Alpine ${"3.24.4"} answered with its release and apk's version in ${Date.now() - asked} ms`);
+      await type("echo quiet-$((3*3))");
+      await screenHas("quiet-9");
+      assert.doesNotMatch(await page.evaluate(() => window.holospace.linux.screen), /greatest stack depth/, "the kernel's notes stay off the terminal");
 
       // Keys typed at the terminal reach the guest's tty one by one.
       await page.click("#term");

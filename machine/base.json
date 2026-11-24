@@ -102,9 +102,9 @@
     },
     "disk_bytes": 268435456,
     "snapshot": {
-      "sha256": "77adaddf5eabb28e29d7abe5af0d51ace589b218efe433d0315b3f5b0d0107db",
-      "bytes": 55066812,
-      "instructions": 416000000
+      "sha256": "09a2bd8d041c3f4e0d05494dca19020df904965a204f11eb7ac62d705da18828",
+      "bytes": 55051047,
+      "instructions": 420000000
     }
   }
 }
