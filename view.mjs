@@ -12,8 +12,13 @@
 // a View's own submit handler runs; the policy's form-action 'none' means no
 // form can actually be sent anywhere.
 
-/** The policy of a mounted View: its own inline script and style, and nothing from anywhere else. */
-export const VIEW_POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+/**
+ * The policy of a mounted View: its own inline script and style, and nothing from anywhere else. Scripts may also
+ * be data: modules: the shell makes one from each module file the View carries and imports (viewDocument), so a
+ * View's modules can import one another, as prism-code's pages do with `import { invoke } from './prism.js'`.
+ * A data: script carries its own bytes, so it admits nothing the View did not carry, and nothing from the network.
+ */
+export const VIEW_POLICY = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
 export const INTENT = "application.invoke";
 
 // Runs first inside the frame. It replaces fetch: the intent request goes to
@@ -110,13 +115,25 @@ export function viewDocument({ entry, files }) {
     const image = imageOf(attribute(tag, "src"));
     return image === null ? tag : tag.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i, `src="${image}"`);
   });
+  // A module's imports of the View's own modules become data: modules made from the files the View carries, each
+  // linked the same way, so `import { invoke } from './prism.js'` works in the one document. A name the View does
+  // not carry, or an import that would loop, is left as written and fails, as the policy would make it.
+  const linked = new Map();
+  const link = (code, from, path = []) => code.replace(/(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])([^"'\n]+)\2/g, (whole, lead, quote, specifier) => {
+    const name = localName(specifier.startsWith("./") || specifier.startsWith("../") ? new URL(specifier, `https://view/${from}`).pathname.slice(1) : specifier);
+    if (name === null || !/\.m?js$/i.test(name) || path.includes(name) || typeof get(name) !== "string") return whole;
+    if (!linked.has(name)) linked.set(name, `data:text/javascript;base64,${base64(new TextEncoder().encode(link(get(name), name, [...path, name])))}`);
+    return `${lead}${quote}${linked.get(name)}${quote}`;
+  });
   html = html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi, (whole, attributes, inline) => {
     const src = attribute(attributes, "src");
-    if (src === null) return `<script${attributes}>${inline}</script>`;
-    const code = get(localName(src) ?? "");
-    if (typeof code !== "string") return "";
     const type = attribute(attributes, "type");
-    return `<script${type ? ` type="${type}"` : ""}>${escapeIn("script", code)}</script>`;
+    const module = /^module$/i.test(type ?? "");
+    if (src === null) return `<script${attributes}>${module ? link(inline, entry) : inline}</script>`;
+    const name = localName(src) ?? "";
+    const code = get(name);
+    if (typeof code !== "string") return "";
+    return `<script${type ? ` type="${type}"` : ""}>${escapeIn("script", module ? link(code, name, [name]) : code)}</script>`;
   });
   // A View's own policy can only narrow ours: ours comes first and both apply.
   const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${SHIM}</script>`;
