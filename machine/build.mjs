@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { blake3Hex } from "../vendor/prism-code/src/blake3.mjs";
+import { buildX64 } from "./build-x64.mjs";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -192,5 +193,8 @@ manifest.holoLinux = {
     initrd: await named("alpine-initramfs-virt", taken.initrd),
   };
 }
+// x86-64 Linux on Hologram's own core: booted once here, resumed by every visitor.
+manifest.x64 = await buildX64(base, { pinning });
+if (pinning) await writeFile(at("./base.json"), JSON.stringify(base, null, 2) + "\n");
 await writeFile(at("./dist/machine.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(`machine/dist: snapshot.gz ${packed.length} bytes, ${manifest.snapshot.name}`);

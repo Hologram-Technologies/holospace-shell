@@ -11,6 +11,9 @@ const CURSOR_QUERY = "\u001b[6n";
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 let emulator = null;
+// Which of the emulator's machines this worker runs: the riscv64 one, or the x86-64 one, which takes
+// the same requests. It is set when the machine is started and holds for a later resume.
+let arch = "riscv64";
 let machine = null;
 let decoder = null;
 let timer = null;
@@ -76,7 +79,10 @@ function stop() {
   timer = null;
 }
 function run(snapshot) {
-  machine = emulator.Workspace.resume_devcontainer(snapshot);
+  machine = arch === "x86_64" ? emulator.X64Workspace.resume(snapshot) : emulator.Workspace.resume_devcontainer(snapshot);
+  // A resumed x86-64 machine hands back its whole console, from the first line of its boot. What was
+  // printed before the suspend is not printed again: the page shows the prompt the machine waits at.
+  if (arch === "x86_64") machine.terminal_delta();
   toBash = null;
   decoder = new TextDecoder();
   busyUntil = performance.now() + QUIET_MS;
@@ -92,10 +98,13 @@ const LAYER = "application/vnd.oci.image.layer.v1.tar+gzip";
 
 const handlers = {
   /** Load the emulator from bytes the shell checked, if it is not loaded yet, and resume a snapshot the shell checked. */
-  async start({ module, wasm, snapshot }) {
+  async start({ module, wasm, snapshot, arch: wanted = "riscv64" }) {
     if (machine) refuse("machine.running", "the machine is already running");
+    if (wanted !== "riscv64" && wanted !== "x86_64") refuse("machine.arch", `this worker runs no ${wanted} machine`);
     const started = performance.now();
     await load(module, wasm);
+    if (wanted === "x86_64" && typeof emulator.X64Workspace?.resume !== "function") refuse("machine.emulator", "this emulator cannot resume an x86-64 machine");
+    arch = wanted;
     const loaded = performance.now();
     run(new Uint8Array(snapshot));
     return { loadMs: Math.round(loaded - started), resumeMs: Math.round(performance.now() - loaded) };

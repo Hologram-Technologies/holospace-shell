@@ -288,7 +288,7 @@ function showLinux(holospace, note = "") {
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
   $("term-in").disabled = !running;
-  $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
+  $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
 window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
@@ -342,13 +342,13 @@ $("linux-open").addEventListener("click", async () => {
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
-    $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = false;
+    $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   }
 });
 
 // Holo Linux: booted here, its kernel's messages shown as it comes up.
 $("linux-boot").addEventListener("click", async () => {
-  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
   say("linux-state", "Asking the kernel, then fetching Linux and Debian by name", "wait");
   navigator.storage?.persist?.().catch(() => {});
   try {
@@ -373,13 +373,42 @@ $("linux-boot").addEventListener("click", async () => {
     bootingSince = null;
     stopMachineWorker();
     say("linux-state", `Could not boot Holo Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
+  }
+});
+
+// x86-64 Linux on Hologram's own core: resumed from its published snapshot, at its prompt. It runs in
+// the same worker the riscv64 machine does; the worker is told which machine the snapshot is of.
+$("linux-x64").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching the x86-64 snapshot by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    // The terminal is loaded while the snapshot is fetched, so neither waits for the other.
+    const drawn = terminal();
+    await startMachineWorker("x64");
+    machineKindSeen = "x64";
+    const opened = await call("machine-open-x64");
+    if (opened.answer !== "started") {
+      stopMachineWorker();
+      return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
+    }
+    await drawn;
+    print("holospace:/workspace# ");
+    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
+    showLinux(opened.holospace, `, x86-64 Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
+    term.focus();
+  } catch (error) {
+    stopMachineWorker();
+    say("linux-state", `Could not open x86-64 Linux: ${error.code ?? error.message}`, "bad");
     $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = false;
   }
 });
 
 // x86-64 Linux on v64: Alpine booted here from its official ISO, logged in as root on its console.
 $("linux-v64").addEventListener("click", async () => {
-  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
   say("linux-state", "Asking the kernel, then fetching v64 and Alpine by name", "wait");
   navigator.storage?.persist?.().catch(() => {});
   try {
@@ -404,7 +433,7 @@ $("linux-v64").addEventListener("click", async () => {
     bootingSince = null;
     stopMachineWorker();
     say("linux-state", `Could not boot x86-64 Linux: ${error.code ?? error.message}`, "bad");
-    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = false;
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   }
 });
 
@@ -437,7 +466,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
       }
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
-      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = false; }
+      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false; }
     } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
   });
 }
@@ -450,7 +479,7 @@ try {
   const state = await call("machine-state");
   const seen = state.holospace;
   machineKindSeen = state.kind;
-  if (seen.phase === "provisioned") $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = false;
+  if (seen.phase === "provisioned") $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");

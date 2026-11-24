@@ -667,6 +667,76 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// x86-64 Linux on Hologram's own core: never booted here. It opens at its prompt from the published
+// snapshot, in the terminal the other machines use, and is kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: x86-64 Linux on Hologram's core opens at its prompt from its snapshot, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 600_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      const clicked = Date.now();
+      await page.click("#linux-x64");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const linux = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings }));
+      assert.deepEqual([linux.space.arch, linux.space.phase, linux.space.saved], ["x86_64", "running", 0]);
+      assert.deepEqual(linux.timings.trail.map((t) => t.answer), ["accept"], "the snapshot came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux at its prompt in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs})`);
+
+      // It is a real 64-bit Linux shell, already at its prompt.
+      await type("uname -m; echo hi-$((2+3)); KEEP=kept-$((4*4))");
+      await screenHas("hi-5");
+      console.log(`# ${name}: x86-64 Linux answered its first command ${Date.now() - clicked} ms after the click`);
+      assert.match(await page.evaluate(() => window.holospace.linux.screen), /\nx86_64\n/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // The shared workspace: a file the page writes is the file the guest reads.
+      await page.evaluate(() => window.holospace.linux.write("note.txt", "written by the page\n"));
+      await type("cat /workspace/note.txt");
+      await screenHas("written by the page");
+
+      // Suspended, kept, and back after a reload with what it had.
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${(kept.storedBytes / 1e6).toFixed(1)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = linux.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /workspace/note.txt");
+      await screenHas("back-kept-16");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // A stateful app: a session in a holospace, brought back from the journal after a suspend and after a reload.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a stateful app runs as a session that survives a suspend and a reload`, async () => {

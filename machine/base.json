@@ -39,19 +39,72 @@
     "comment": "x86-64 Linux on v64, an x86-64 PC emulator that compiles guest code to WebAssembly (https://github.com/speedyHKjournalist/v64). The emulator is vendored in vendor/v64 (see VENDOR.md there) and used only when each file has the SHA-256 recorded here. The guest is Alpine Linux 3.24 x86_64 from its official ISO, unmodified: the ISO is fetched from Alpine's mirror and used only with this SHA-256, and its kernel and initramfs are taken out of it, each checked again.",
     "arch": "x86_64",
     "files": {
-      "libv86.mjs": { "path": "vendor/v64/libv86.mjs", "sha256": "1fa7f3f0cb7a4e48389eee14f369a5235436904dc758b521c800eef772088310" },
-      "v86.wasm": { "path": "vendor/v64/v86.wasm", "sha256": "a556e71297a805452aee1aba1f1aeb74e2c489d466dd371116f8bb8c16317372" },
-      "v86-bochs-vga.js": { "path": "vendor/v64/v86-bochs-vga.js", "sha256": "ce8415006ca38dc53bd807323fc01fcfc47e9d3c31b7aad3934636e4408d1984" },
-      "seabios.bin": { "path": "vendor/v64/seabios.bin", "sha256": "73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98" },
-      "vgabios.bin": { "path": "vendor/v64/vgabios.bin", "sha256": "a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880" }
+      "libv86.mjs": {
+        "path": "vendor/v64/libv86.mjs",
+        "sha256": "1fa7f3f0cb7a4e48389eee14f369a5235436904dc758b521c800eef772088310"
+      },
+      "v86.wasm": {
+        "path": "vendor/v64/v86.wasm",
+        "sha256": "a556e71297a805452aee1aba1f1aeb74e2c489d466dd371116f8bb8c16317372"
+      },
+      "v86-bochs-vga.js": {
+        "path": "vendor/v64/v86-bochs-vga.js",
+        "sha256": "ce8415006ca38dc53bd807323fc01fcfc47e9d3c31b7aad3934636e4408d1984"
+      },
+      "seabios.bin": {
+        "path": "vendor/v64/seabios.bin",
+        "sha256": "73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98"
+      },
+      "vgabios.bin": {
+        "path": "vendor/v64/vgabios.bin",
+        "sha256": "a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880"
+      }
     },
     "alpine": {
       "source": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/",
-      "iso": { "path": "alpine-virt-3.24.0-x86_64.iso", "sha256": "6cd1a38ae05cf96a5d0cbb2ddd6c630834babfeca1ecc5d1f05ec0b06b886102" },
-      "kernel": { "path": "boot/vmlinuz-virt", "sha256": "1e6bf9027720c75c3ed0d79171f21b5791ee40ca9795d07c7c6e04dc5ea2ae90" },
-      "initrd": { "path": "boot/initramfs-virt", "sha256": "e7f4d0ab8a434f70317392610303c2dfac59bd66c4452a8b80024d83beac3802" }
+      "iso": {
+        "path": "alpine-virt-3.24.0-x86_64.iso",
+        "sha256": "6cd1a38ae05cf96a5d0cbb2ddd6c630834babfeca1ecc5d1f05ec0b06b886102"
+      },
+      "kernel": {
+        "path": "boot/vmlinuz-virt",
+        "sha256": "1e6bf9027720c75c3ed0d79171f21b5791ee40ca9795d07c7c6e04dc5ea2ae90"
+      },
+      "initrd": {
+        "path": "boot/initramfs-virt",
+        "sha256": "e7f4d0ab8a434f70317392610303c2dfac59bd66c4452a8b80024d83beac3802"
+      }
     },
     "memory_bytes": 536870912,
     "cmdline": "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage"
+  },
+  "x64": {
+    "comment": "x86-64 Linux on Hologram's own x86-64 core. Booted once by machine/build-x64.mjs to its prompt; what a visitor opens is a resume from that snapshot, the same bytes on every build. The kernel and root layer are Hologram's published amd64 devcontainer (Linux 6.6 and a stock linux/amd64 BusyBox). The emulator is Hologram's holospaces build with x86-64 suspend and resume (Hologram-Technologies/hologram pull requests 163 to 165); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
+    "source": "https://hologram-technologies.github.io/holospaces/",
+    "arch": "x86_64",
+    "files": {
+      "emulator.mjs": {
+        "path": "pkg/holospaces_web.js",
+        "sha256": "6d8cdc64ffea165d4d310be7eadd03d9422be6936cd3d59f78996879551f758b"
+      },
+      "emulator.wasm": {
+        "path": "pkg/holospaces_web_bg.wasm",
+        "sha256": "14e50ea462e6d28fcd488fd491730bca60fb35e681b47db42481456be0090813"
+      },
+      "kernel.gz": {
+        "path": "devcontainer-x64-kernel.gz",
+        "sha256": "f5cad29692d7b08a3893b0ad1768d47125af32c2943467373b419c664afa2fcf"
+      },
+      "layer.tar.gz": {
+        "path": "devcontainer-x64-layer.tar.gz",
+        "sha256": "a0a1f4c206436282f5e6e12e7a4b42f7293e69471356e49f99603b8cc8376876"
+      }
+    },
+    "disk_bytes": 134217728,
+    "snapshot": {
+      "sha256": "a30a0fa44755be1dc4d0a89ff94b3320fc359192f614ac786749fde37ad5635d",
+      "bytes": 49049973,
+      "instructions": 424000000
+    }
   }
 }
