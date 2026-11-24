@@ -1362,10 +1362,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(seen.name, seen.title);
       assert.notEqual(seen.name, "A holospace");
       assert.match(seen.status, /^Verified: \d+ of \d+ /);
-      // The View's frame takes the height of the View's page.
-      await page.waitForFunction(() => parseInt(getComputedStyle(document.getElementById("view")).height, 10) !== 240 && document.getElementById("view").style.height !== "", null, { timeout: 20_000 });
+      // The View's page says its height, and the frame is given it. Waited for as the page says it: framed, the frame
+      // fills the window whatever height it is given, so its drawn height says nothing about the page's.
+      await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 240, null, { timeout: 20_000 });
       const height = await page.evaluate(() => parseInt(document.getElementById("view").style.height, 10));
       assert.ok(height > 240 && height < 4000, `the frame is ${height} px`);
+      // Framed, the app is the screen: its frame fills the frame's window, edge to edge under the bar.
+      const filled = await page.evaluate(() => ({ framed: document.documentElement.classList.contains("framed"), bottom: Math.round(document.getElementById("view").getBoundingClientRect().bottom), window: Math.round(innerHeight - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--prism-window-bottom")) || 0)) }));
+      if (filled.framed) assert.ok(Math.abs(filled.bottom - filled.window) <= 1, JSON.stringify(filled));
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
