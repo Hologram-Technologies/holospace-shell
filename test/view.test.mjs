@@ -102,3 +102,16 @@ test("a View's modules import one another, as prism-code's pages import prism.js
   assert.match(VIEW_POLICY, /script-src 'unsafe-inline' data:;/);
   assert.match(VIEW_POLICY, /^default-src 'none';/);
 });
+
+test("a View is told the frame's theme: its document asks for it and says which one its page shows", async () => {
+  const { THEMES, themeOf } = await import("../view.mjs");
+  const marks = (...names) => ({ contains: (name) => names.includes(name) });
+  assert.deepEqual(THEMES, ["light", "dark", "immersive"]);
+  assert.equal(themeOf(marks("framed")), "light");
+  assert.equal(themeOf(marks("framed", "dark")), "dark");
+  assert.equal(themeOf(marks("framed", "dark", "immersive")), "immersive");
+  const html = viewDocument({ entry: "index.html", files: { "index.html": "<html><head><script>window.mine = 1;</script></head><body></body></html>" } });
+  assert.ok(html.includes('parent.postMessage({ holospaceAsks: "theme" }, "*")'), "the document asks for the theme");
+  assert.ok(html.includes("holospaceThemed"), "the document says which theme its page shows");
+  assert.ok(html.indexOf("holospaceAsks") < html.indexOf("window.mine"), "it asks before the View's own script runs");
+});
