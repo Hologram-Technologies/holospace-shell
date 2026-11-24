@@ -21,6 +21,21 @@
   #choose { display: grid; gap: 0.5rem; padding: 1.5rem; border: 1px dashed var(--border); border-radius: var(--radius); }
   #choose.over { border-color: var(--ring); background: var(--muted); }
   #ide { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: var(--radius); }
+  /* The IDE open: it takes the whole window under the bar, as vscode.dev does, with the app in its own preview tab.
+     The bar's IDE control goes back to the app, which keeps running underneath, and opens the IDE again at once. */
+  html.ide-open #ide-mount:not([hidden]) { position: fixed; inset: var(--prism-window-top, 3.5rem) 0 0 0; z-index: 5; background: var(--background); }
+  html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
+  html.ide-open body { overflow: hidden; }
+  html:not(.ide-open) #ide-mount { display: none; }
+  /* Framed, the bar's shield says the verdict and its panel the details, so the page above the app says nothing more:
+     no verdict line, no account of the holospace, no account of the IDE's files. What went wrong is still said. */
+  html.framed #verdict[data-state="good"], html.framed #about, html.framed #ide-state[data-state="good"] { display: none; }
+  html.framed #container:empty { display: none; }
+  /* Framed, the app is the screen: its page fills the frame's window, the area under the bar the frame draws and
+     publishes (--prism-window-*), edge to edge on a phone, with the frame's gutters and corners on a larger screen.
+     The page scrolls inside it, so its height is the window's whatever the page asks for. */
+  html.framed #mount:not([hidden]) { position: fixed; top: var(--prism-window-top, 3.5rem); right: var(--prism-window-right, 0px); bottom: var(--prism-window-bottom, 0px); left: var(--prism-window-left, 0px); border-radius: var(--prism-window-radius, 0px); overflow: hidden; z-index: 1; background: var(--background); }
+  html.framed #view { width: 100%; height: 100% !important; }
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }
