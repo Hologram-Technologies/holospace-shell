@@ -3,6 +3,7 @@
 // taken from the global install (PLAYWRIGHT_MODULE overrides where).
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
@@ -833,9 +834,27 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(contained.frame, "0px");
       assert.match(opened.app.id, /^blake3:[0-9a-f]{64}$/);
 
-      // Edit: the IDE by its label.
+      // The frame every Prism app opens in (frame/): the template's bar over the app, saying its name, its address and
+      // the verdict, with the IDE control opening the IDE here, and other apps opening in this shell's holospaces.
+      const bar = await page.evaluate(() => {
+        const frame = document.querySelector("prism-frame");
+        const get = (name) => frame?.getAttribute(name) ?? null;
+        return { state: window.holospace.frame, verdict: get("verdict"), examples: get("examples"), fingerprint: get("fingerprint"), ide: get("ide"), open: get("open"), name: get("name"), control: frame ? !frame.shadowRoot.getElementById("ide").hidden : null, omnibox: frame?.shadowRoot.getElementById("omnibox")?.value ?? null };
+      });
+      assert.deepEqual(bar.state, { shown: true });
+      assert.deepEqual([bar.verdict, bar.fingerprint, bar.ide, bar.control, bar.name], ["good", address.slice(7), "here", true, opened.app.name]);
+      const [passed, total] = bar.examples.split("/").map(Number);
+      assert.ok(total > 0 && passed === total, `examples ${bar.examples}`);
+      assert.equal(bar.open, `${url}space.html?open={sha256}#app=sha256:{sha256}&holo={holo}`);
+      assert.match(bar.omnibox, /^holo:\/\/[a-z0-9-]+$/);
+
+      // Edit, from the frame's IDE control: the IDE by its label, opened here; the link does not change.
       standIn.asked.length = 0;
-      const first = await page.evaluate(() => window.holospace.edit());
+      const before = await page.evaluate(() => location.href);
+      await page.evaluate(() => document.querySelector("prism-frame").shadowRoot.getElementById("ide").click());
+      await page.waitForFunction(() => window.holospace.ide !== null, null, { timeout: 60_000 });
+      const first = await page.evaluate(async () => { await new Promise((done) => { const t = setInterval(() => { if (window.holospace.ide?.label || window.holospace.ide?.error) { clearInterval(t); done(); } }, 50); }); return window.holospace.ide; });
+      assert.equal(await page.evaluate(() => location.href), before);
       assert.equal(first.error, undefined, JSON.stringify(first));
       assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
       assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);
@@ -915,6 +934,33 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, window.holospace.verdict]), ["app.altered", null, null]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// The frame's address bar opens another app in its own holospace by the name the Prism index gives it, its SHA-256.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app named by its SHA-256 opens in its holospace under its BLAKE3 label, and other bytes are refused`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/Calculator.v6.holo")));
+      const sha = createHash("sha256").update(holo).digest("hex");
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // As the frame's address bar opens it: the link it fills in (frame/mount.mjs).
+      await page.goto(`${url}space.html?open=${sha}#app=sha256:${sha}&holo=${encodeURIComponent(`${url}fixtures/Calculator.v6.holo`)}`);
+      await ready();
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, address: window.holospace.app?.address, hash: location.hash, frame: document.querySelector("prism-frame")?.getAttribute("verdict") }));
+      const label = standIn.labelOf(holo);
+      assert.deepEqual([opened.error, opened.verdict, opened.address, opened.frame], [null, "verified", label, "good"]);
+      assert.equal(new URLSearchParams(opened.hash.slice(1)).get("app"), label, "the link names the app by its BLAKE3 label");
+      // A SHA-256 name with another app's bytes: refused, nothing runs.
+      await page.goto(`${url}space.html?open=${"ab".repeat(32)}#app=sha256:${"ab".repeat(32)}&holo=${encodeURIComponent(`${url}fixtures/Calculator.v6.holo`)}`);
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, document.querySelector("prism-frame")?.getAttribute("verdict")]), ["app.altered", null, "bad"]);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

@@ -8,3 +8,5 @@ session-worker.bundle.mjs
 library.json
 machine/cache/
 machine/dist/
+frame/source/node_modules/
+frame/published/

@@ -1,0 +1,34 @@
+{
+ "repository": "UOR-Foundation/template",
+ "commit": "cb45b67eb352879e914d54704f6b16ab0c317c98",
+ "files": {
+  "frame/backdrops/0wFwSZn6I-I-thumb.jpg": "132f8301a8173f285be7302ead311aef91da0dd1",
+  "frame/backdrops/0wFwSZn6I-I.jpg": "bcc8a16f9dbcb4e5248159edf0a8a92ad42c022c",
+  "frame/backdrops/9wH624ALFQA-thumb.jpg": "5b2c7810fe9fe8fd6b3969425c7e41c47eb3946a",
+  "frame/backdrops/9wH624ALFQA.jpg": "b021c9aedf6947a03fb46aa50aee7d44f381b418",
+  "frame/backdrops/E0AHdsENmDg-thumb.jpg": "3709b764f03579b869f6479aeeb2b9a006076ad9",
+  "frame/backdrops/E0AHdsENmDg.jpg": "528005030fa0de101216b3f63e3dce0a899441f2",
+  "frame/backdrops/Q1p7bh3SHj8-thumb.jpg": "715051d4fc3b15e1520dae02b30db669cc90e0e8",
+  "frame/backdrops/Q1p7bh3SHj8.jpg": "286bc312194c571c1cd87f571e0357305fd622e8",
+  "frame/backdrops/RF4p4rTM-2s-thumb.jpg": "26d71993a4124e26eb1c0428f54a1e90c8a17172",
+  "frame/backdrops/RF4p4rTM-2s.jpg": "5604a5953c5088971d6b11a019b46998a3313f9f",
+  "frame/backdrops/cZgVpseeazg-thumb.jpg": "7ce93a3f714c96a9bcb038d86404b928f45db83c",
+  "frame/backdrops/cZgVpseeazg.jpg": "25260e73c5260566aa5f4c1c657f0c48e498b42f",
+  "frame/backdrops/oMcTmNHclZI-thumb.jpg": "15fadf122dd7943e88ef0ca0736af0d4b8e79e8e",
+  "frame/backdrops/oMcTmNHclZI.jpg": "0248fb25831198a6b6014ba67131db661d7f0fc2",
+  "frame/backdrops/qtRF_RxCAo0-thumb.jpg": "68eb2623029faedf559e908edea4296b426c0380",
+  "frame/backdrops/qtRF_RxCAo0.jpg": "28b534ba05d0355baa5d701b554d0c82a5f5bf6d",
+  "frame/backdrops/t7EL2iG3jMc-thumb.jpg": "11f792953e88ec3d709b6db06905763dc7a6651e",
+  "frame/backdrops/t7EL2iG3jMc.jpg": "15b333963728cb762d6118e0186ad19f3b5bda8c",
+  "frame/frame.css": "26b52e3cf162a741d623df61699e4cd214b02f92",
+  "frame/frame.mjs": "5bf101967c519a67a5204a7415ea6e63eb299647",
+  "frame/panels.css": "02e058774508f71b2a882318a74b6ce0dd83f281",
+  "frame/panels.mjs": "df9d781c3344212c671437ada1e505230a441630",
+  "frame/publish.mjs": "b582e82ad70bd995fe71261bf870f26fe144de4f",
+  "identity/prism-id.mjs": "5f4246b9c8623aa36fd17177ee57334c833ab2e0",
+  "site/brand/hologram-warm.css": "b0c99eefdd904284f316f5bad617751e32b167e0"
+ },
+ "changed": {
+  "frame/frame.mjs": "766347e9b4fa0bd260c07bb16e2423734538e0fa886b102833fbf5a8f10de6cb"
+ }
+}
