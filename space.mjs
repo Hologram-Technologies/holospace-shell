@@ -205,6 +205,8 @@ async function begin() {
       const frame = $("ide");
       frame.src = ide.entry;
       $("ide-mount").hidden = false;
+      // The IDE takes the window under the bar, as vscode.dev does; the bar's IDE control goes back to the app.
+      document.documentElement.classList.add("ide-open");
       state.ide = { label: ide.label, entry: ide.entry, checked: checked.checked, files: part.files, bytes: part.bytes, fetched: part.fetched };
       say("ide-state", `The IDE ${ide.label.slice(0, 19)}… is open on this app: ${part.files} files, ${part.bytes} bytes, each the file its listing names.`);
     } catch (error) {
@@ -217,9 +219,12 @@ async function begin() {
   // The frame's IDE control opens the same IDE, here, in this app's holospace.
   if (chosen !== null) {
     frame.setAttribute("ide", "here");
+    // Pressed again while the IDE is open, it goes back to the app; the IDE stays loaded, so the next press is instant.
     frame.addEventListener("prism-ide", async () => {
+      const root = document.documentElement;
+      if (root.classList.contains("ide-open")) { root.classList.remove("ide-open"); return; }
+      if (state.ide?.label) { root.classList.add("ide-open"); return; }
       await window.holospace.edit();
-      if (state.ide?.label) $("ide-mount").scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 }

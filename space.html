@@ -21,6 +21,12 @@
   #choose { display: grid; gap: 0.5rem; padding: 1.5rem; border: 1px dashed var(--border); border-radius: var(--radius); }
   #choose.over { border-color: var(--ring); background: var(--muted); }
   #ide { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: var(--radius); }
+  /* The IDE open: it takes the whole window under the bar, as vscode.dev does, with the app in its own preview tab.
+     The bar's IDE control goes back to the app, which keeps running underneath, and opens the IDE again at once. */
+  html.ide-open #ide-mount:not([hidden]) { position: fixed; inset: var(--prism-window-top, 3.5rem) 0 0 0; z-index: 5; background: var(--background); }
+  html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
+  html.ide-open body { overflow: hidden; }
+  html:not(.ide-open) #ide-mount { display: none; }
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }

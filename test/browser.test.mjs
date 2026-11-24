@@ -857,6 +857,11 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(await page.evaluate(() => location.href), before);
       assert.equal(first.error, undefined, JSON.stringify(first));
       assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
+      // The IDE takes the window under the bar, as vscode.dev does; the bar's control goes back to the app and opens it again.
+      const filled = await page.evaluate(() => { const b = document.getElementById("ide").getBoundingClientRect(); return { open: document.documentElement.classList.contains("ide-open"), bottom: Math.round(b.bottom), width: Math.round(b.width), view: [innerWidth, innerHeight] }; });
+      assert.deepEqual([filled.open, filled.bottom, filled.width], [true, filled.view[1], filled.view[0]], JSON.stringify(filled));
+      const toggled = await page.evaluate(() => { const control = document.querySelector("prism-frame").shadowRoot.getElementById("ide"); control.click(); const back = document.documentElement.classList.contains("ide-open"); control.click(); return [back, document.documentElement.classList.contains("ide-open")]; });
+      assert.deepEqual(toggled, [false, true]);
       assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);
       const result = await framed();
       assert.equal(result.error, undefined, JSON.stringify(result));
