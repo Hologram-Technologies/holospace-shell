@@ -194,7 +194,8 @@ async function begin() {
   window.holospace.edit = async () => {
     edit.disabled = true;
     try {
-      say("ide-state", "Loading the IDE by its label…");
+      say("ide-state", "Opening the IDE…");
+      $("ide-state").dataset.state = "wait";
       const ide = await openIde({ label: chosen.label, source: chosen.source, byLabel: chosen.byLabel });
       serveAdmissions(ide);
       // What this browser holds is checked again before any of it is opened.
@@ -209,9 +210,11 @@ async function begin() {
       document.documentElement.classList.add("ide-open");
       state.ide = { label: ide.label, entry: ide.entry, checked: checked.checked, files: part.files, bytes: part.bytes, fetched: part.fetched };
       say("ide-state", `The IDE ${ide.label.slice(0, 19)}… is open on this app: ${part.files} files, ${part.bytes} bytes, each the file its listing names.`);
+      $("ide-state").dataset.state = "good";
     } catch (error) {
       state.ide = { error: error?.code ?? "ide.failed", message: String(error?.message ?? error) };
       say("ide-state", `The IDE was not opened: ${state.ide.message}`);
+      $("ide-state").dataset.state = "bad";
     } finally { edit.disabled = false; }
     return state.ide;
   };
