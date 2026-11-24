@@ -28,6 +28,20 @@ test("shell.css sets the brand kit's colours, in light and in dark", async () =>
   assert.match(light.get("--font-mono"), /^"Geist Mono", "JetBrains Mono", .*monospace$/);
 });
 
+test("under the frame the same tokens follow the frame's mark, not the system", async () => {
+  const kit = await text("brand/hologram-warm.css");
+  const [paper, dark] = [tokens(kit.slice(kit.indexOf(":root {"), kit.indexOf(".dark {"))), tokens(kit.slice(kit.indexOf(".dark {")))];
+  const css = await text("shell.css");
+  const block = (selector) => { const at = css.indexOf(`${selector} {`); assert.ok(at > 0, selector); return css.slice(at, css.indexOf("}", at)); };
+  const [light, night] = [block("html.framed:not(.dark)"), block("html.framed.dark")];
+  assert.match(light, /color-scheme: light;/);
+  assert.match(night, /color-scheme: dark;/);
+  for (const name of COLOURS) {
+    assert.equal(tokens(light).get(name), paper.get(name), `${name} in light, framed`);
+    assert.equal(tokens(night).get(name), dark.get(name), `${name} in dark, framed`);
+  }
+});
+
 test("no colour is written outside the tokens, and nothing is fetched for the look", async () => {
   const css = await text("shell.css");
   const rules = css.slice(css.indexOf("* { box-sizing"));

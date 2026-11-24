@@ -1504,3 +1504,55 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     } finally { originSetting = null; await browser.close(); }
   });
 }
+
+// The frame's theme. The frame marks the page's <html>; an app's page is sealed off and cannot see that, so it is told
+// (view.mjs, serveTheme), and it says back which theme it shows.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app's page is told the frame's theme, and immersive's photo shows only behind a page that takes it`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await (await browser.newContext({ colorScheme: "light" })).newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo"))));
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true && document.documentElement.classList.contains("framed"), null, { timeout: 60_000 });
+      // The frame's own marks, set as the frame sets them.
+      const mark = (theme) => page.evaluate((to) => { const marks = document.documentElement.classList; marks.toggle("dark", to !== "light"); marks.toggle("immersive", to === "immersive"); }, theme);
+      const seen = () => page.evaluate(() => ({ themed: document.getElementById("view").dataset.themed ?? null, mount: getComputedStyle(document.getElementById("mount")).backgroundColor, ground: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme }));
+      const clear = "rgba(0, 0, 0, 0)";
+      // The page under the frame follows the frame, whatever the system prefers (here: light).
+      await mark("dark");
+      assert.deepEqual([(await seen()).ground, (await seen()).scheme], ["rgb(21, 19, 18)", "dark"]);
+      await mark("light");
+      assert.deepEqual([(await seen()).ground, (await seen()).scheme], ["rgb(243, 243, 238)", "light"]);
+      // A page that takes no theme says nothing, and keeps the ground it was given under immersive.
+      await mark("immersive");
+      await page.waitForTimeout(300);
+      const plain = await seen();
+      assert.equal(plain.themed, null);
+      assert.notEqual(plain.mount, clear);
+      // A page that takes the theme marks its own root, as a page of prism-code's design system does.
+      await page.evaluate(async () => {
+        const { viewDocument } = await import("./view.mjs");
+        const taking = "<!doctype html><html><head><script>addEventListener('message', (event) => { const theme = event.data && event.data.holospaceTheme; if (typeof theme !== 'string') return; const marks = document.documentElement.classList; marks.toggle('light', theme === 'light'); marks.toggle('dark', theme !== 'light'); marks.toggle('immersive', theme === 'immersive'); });</script></head><body>a page that takes the theme</body></html>";
+        document.getElementById("view").srcdoc = viewDocument({ entry: "index.html", files: { "index.html": taking } });
+      });
+      const shows = (theme) => page.waitForFunction((want) => document.getElementById("view").dataset.themed === want, theme, { timeout: 20_000 });
+      // Told as it loads, with no change of theme to prompt it; immersive's photo is let through behind it.
+      await shows("immersive");
+      assert.equal((await seen()).mount, clear);
+      const inside = () => page.frames().find((frame) => frame.url().startsWith("about:srcdoc")).evaluate(() => document.documentElement.className);
+      assert.equal(await inside(), "dark immersive");
+      // And on every change.
+      await mark("light");
+      await shows("light");
+      assert.equal(await inside(), "light");
+      assert.notEqual((await seen()).mount, clear);
+      await mark("dark");
+      await shows("dark");
+      assert.equal(await inside(), "dark");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}

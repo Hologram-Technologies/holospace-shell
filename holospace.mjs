@@ -33,12 +33,12 @@ import { kernelPins, pinnedReprover } from "./reprove.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
-import { viewDocument, viewFiles, serveHeight, serveIntents, VIEW_POLICY } from "./view.mjs";
+import { viewDocument, viewFiles, serveHeight, serveIntents, serveTheme, VIEW_POLICY } from "./view.mjs";
 
 export {
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, STEPS_MAXIMUM, VIEW_POLICY,
   asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
