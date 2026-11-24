@@ -28,6 +28,8 @@ test("the change to frame.mjs adds the host's two attributes and keeps the frame
   assert.match(text, /new CustomEvent\("prism-ide"/, 'ide="here" fires prism-ide instead of following a link');
   assert.match(text, /if \(!open \|\| [^\n]*\) return app\.live;/, "without open, an app opens at its live page, as before");
   assert.match(text, /\/\^https:\\\/\\\/\/\.test\(get\("ide"\) \?\? ""\) \? get\("ide"\) : ""/, "any other ide is still an https address or nothing");
+  // Home is Prism Foundry's mark: a prism of three faces, drawn as vectors in the bar's colour, sharp at any size.
+  assert.match(text, /<a id="home"[^>]*aria-label="Prism: home"[^>]*><svg class="mark fill" viewBox="0 0 100 100"[^>]*><path d="M50 8 L50 60 L8 86 Z"\/><path d="M50 8 L92 86 L50 60 Z" fill-opacity="0\.6"\/><path d="M8 86 L50 60 L92 86 Z" fill-opacity="0\.3"\/><\/svg><\/a>/);
 });
 
 test("another app opens at the shell's own origin, by SHA-256 and where it is published", () => {
