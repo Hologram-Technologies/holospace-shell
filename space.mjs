@@ -16,11 +16,25 @@
 import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
+import { sha256 } from "./kernel.mjs";
+import { loadFrame, opensAt } from "./frame/mount.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const state = (window.holospace = { ready: false, error: null, app: null, verdict: null, ide: null, replaced: [] });
+const state = (window.holospace = { ready: false, error: null, app: null, verdict: null, ide: null, replaced: [], frame: null });
+
+// The frame every Prism app opens in (frame/): the template's bar over the app, with its verdict, the address bar
+// that finds and opens any app the Prism index lists, the IDE and the theme. It is drawn as soon as it loads,
+// before the app is opened. A holospace whose frame cannot be loaded is shown without it, as before.
+const frame = document.createElement("prism-frame");
+frame.setAttribute("verdict", "wait");
+frame.setAttribute("verdict-label", "Opening the app");
+frame.setAttribute("home", new URL("./", location.href).href);
+const framed = loadFrame().then(
+  () => { document.body.prepend(frame); document.documentElement.classList.add("framed"); state.frame = { shown: true }; },
+  (error) => { state.frame = { shown: false, error: error?.code ?? "frame.failed", message: String(error?.message ?? error) }; },
+);
 
 if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
 
@@ -33,7 +47,10 @@ async function begin() {
   const store = asked.get("from") ? new URL(asked.get("from").replace(/\/*$/, "/"), location.href) : null;
   if (store !== null && store.protocol !== "https:" && store.hostname !== "localhost" && store.hostname !== "127.0.0.1") refuse("app.from", `${store.href} is not a Prism store this page reads: an https address`);
   const pulled = asked.get("bundle") ? await pullBundle(asked.get("bundle"), store) : null;
-  const address = pulled?.holo ?? asked.get("app");
+  // Named by SHA-256, as the Prism index names every app (the frame's address bar opens them so): fetched once from
+  // where the link says, taken only if its bytes are that name, then named by its BLAKE3 label like every holospace.
+  const bySha = pulled === null && /^sha256:[0-9a-f]{64}$/.test(asked.get("app") ?? "") ? await fetchBySha256(asked.get("app"), asked.get("holo")) : null;
+  const address = pulled?.holo ?? bySha?.label ?? asked.get("app");
   if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
   if (pulled && asked.get("app") && asked.get("app") !== address) refuse("app.altered", `the bundle's app is ${address}, not the ${asked.get("app")} this link names`);
   // One origin per holospace, where the shell is published at a domain that serves every subdomain
@@ -48,10 +65,11 @@ async function begin() {
     if (there !== null) { state.moving = there; say("verdict", "Opening the app at its own origin…"); location.replace(there); return; }
   }
   state.origin = domain === null ? "shared" : location.origin;
+  frame.setAttribute("open", opensAt(location.href, domain));
   // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
   const h = await openHolospace({ reprove: "pinned" });
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
-  let bytes = await h.store.getBlob(address).catch(() => null);
+  let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
   const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   if (bytes === null) {
@@ -75,6 +93,13 @@ async function begin() {
   say("verdict", opened.verdict === "verified" ? `Verified: ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
   $("verdict").dataset.state = opened.verdict === "verified" ? "good" : "bad";
   if (opened.name) { say("name", opened.name); document.title = opened.name; }
+  // The frame says the same: the app's name, its address, and the verdict on its bytes and examples.
+  if (opened.name) frame.setAttribute("name", opened.name);
+  frame.setAttribute("live", location.href);
+  frame.setAttribute("fingerprint", address.slice("blake3:".length));
+  if (opened.replay) frame.setAttribute("examples", `${opened.replay.passed}/${opened.replay.total}`);
+  frame.setAttribute("verdict-label", $("verdict").textContent);
+  frame.setAttribute("verdict", opened.verdict === "verified" ? "good" : "bad");
   if (opened.verdict !== "verified") return;
   const space = await h.app({ address });
   state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
@@ -89,8 +114,14 @@ async function begin() {
   // next visit. An app that keeps a session is rebuilt from its steps, never from saved guest memory.
   let runner;
   let container = null;
-  if (opened.dispatch || opened.open) {
-    container = await h.contain({ bytes, opened, space: space.space });
+  // A holo older than v5 is no UORC archive, so it cannot be a container (archive.magic): it runs as it ran before
+  // containers, by this page's runner, and the page says so. Its View is sealed off as every View is.
+  if (opened.dispatch || opened.open) container = await h.contain({ bytes, opened, space: space.space }).catch((error) => { if (error?.code !== "archive.magic") throw error; return null; });
+  if (container === null && (opened.dispatch || opened.open)) {
+    runner = h.run(opened);
+    state.container = { legacy: true };
+    say("run-state", "It runs in this page, not as a container: its holo is older than the v5 format a container takes, so the holospace's time and memory limits do not hold it.");
+  } else if (container !== null) {
     runner = container;
     state.container = { id: container.id, limits: container.limits, recovered: container.recovered, lost: container.lost };
     // How it runs is the holospace's business: said in "This holospace". Only what the person should know is said above.
@@ -103,10 +134,10 @@ async function begin() {
   } else runner = h.run(opened);
   // The running app: its own View, sealed off from this page and from the network.
   if (opened.view) {
-    const frame = $("view");
-    serveIntents(frame, async (request) => (await runner.step(request)).at(-1) ?? "");
-    serveHeight(frame);
-    frame.srcdoc = viewDocument(viewFiles(opened.view));
+    const view = $("view");
+    serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
+    serveHeight(view);
+    view.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
@@ -183,6 +214,30 @@ async function begin() {
     return state.ide;
   };
   edit.addEventListener("click", () => { window.holospace.edit(); });
+  // The frame's IDE control opens the same IDE, here, in this app's holospace.
+  if (chosen !== null) {
+    frame.setAttribute("ide", "here");
+    frame.addEventListener("prism-ide", async () => {
+      await window.holospace.edit();
+      if (state.ide?.label) $("ide-mount").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+}
+
+/** An app named by `sha256:<hex>` (the Prism index's names), fetched from `from` and taken only if its bytes are that name. */
+async function fetchBySha256(name, from) {
+  if (!from) refuse("app.fetch", `${name} names an app by SHA-256: add &holo=<where it is published>`);
+  const where = new URL(from, location.href);
+  if (where.protocol !== "https:" && where.hostname !== "localhost" && where.hostname !== "127.0.0.1") refuse("app.fetch", `${where.href} is not an https address`);
+  const response = await fetch(where, { cache: "no-store" });
+  if (!response.ok) refuse("app.fetch", `${where.href} answered ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if ((await sha256(bytes)) !== name) refuse("app.altered", `the bytes at ${where.href} are not ${name}`);
+  const label = labelOf(bytes);
+  // The link names the app as every holospace is named, by its BLAKE3 label, so a reload or a share opens the same one.
+  asked.set("app", label);
+  history.replaceState(null, "", `#${asked}`);
+  return { bytes, label };
 }
 
 /**
@@ -238,5 +293,8 @@ function chosenFile(address) {
 try { await begin(); } catch (error) {
   state.error = error?.code ?? "space.failed";
   say("verdict", `Not opened: ${error?.message ?? error}`);
+  frame.setAttribute("verdict-label", $("verdict").textContent);
+  frame.setAttribute("verdict", "bad");
 }
+await framed;
 state.ready = true;
