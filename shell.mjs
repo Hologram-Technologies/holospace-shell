@@ -381,7 +381,7 @@ $("linux-boot").addEventListener("click", async () => {
 // the same worker the riscv64 machine does; the worker is told which machine the snapshot is of.
 $("linux-x64").addEventListener("click", async () => {
   $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
-  say("linux-state", "Asking the kernel, then fetching the x86-64 snapshot by name", "wait");
+  say("linux-state", "Asking the kernel, then fetching the Alpine snapshot by name", "wait");
   navigator.storage?.persist?.().catch(() => {});
   try {
     const started = performance.now();
@@ -397,11 +397,11 @@ $("linux-x64").addEventListener("click", async () => {
     await drawn;
     print("holospace:/workspace# ");
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
-    showLinux(opened.holospace, `, x86-64 Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
+    showLinux(opened.holospace, `, Alpine Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
     term.focus();
   } catch (error) {
     stopMachineWorker();
-    say("linux-state", `Could not open x86-64 Linux: ${error.code ?? error.message}`, "bad");
+    say("linux-state", `Could not open Alpine Linux: ${error.code ?? error.message}`, "bad");
     $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = false;
   }
 });

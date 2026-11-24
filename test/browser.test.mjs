@@ -667,10 +667,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
-// x86-64 Linux on Hologram's own core: never booted here. It opens at its prompt from the published
-// snapshot, in the terminal the other machines use, and is kept across a reload.
+// Alpine Linux on Hologram's own x86-64 core: never booted here. It opens at its prompt from the
+// published snapshot, in the terminal the other machines use, and is kept across a reload.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: x86-64 Linux on Hologram's core opens at its prompt from its snapshot, answers, and comes back after a reload`, async () => {
+  test(`${name}: Alpine Linux on Hologram's x86-64 core opens at its prompt from its snapshot, answers, and comes back after a reload`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -694,13 +694,19 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const linux = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings }));
       assert.deepEqual([linux.space.arch, linux.space.phase, linux.space.saved], ["x86_64", "running", 0]);
       assert.deepEqual(linux.timings.trail.map((t) => t.answer), ["accept"], "the snapshot came in by name, through admission");
-      console.log(`# ${name}: x86-64 Linux at its prompt in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs})`);
+      console.log(`# ${name}: x86-64 Linux at its prompt in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs}); the page saw it ${Date.now() - clicked} ms after the click`);
 
-      // It is a real 64-bit Linux shell, already at its prompt.
+      // It is a real 64-bit Alpine, already at its prompt, with its own package manager.
+      const typed = Date.now();
       await type("uname -m; echo hi-$((2+3)); KEEP=kept-$((4*4))");
       await screenHas("hi-5");
-      console.log(`# ${name}: x86-64 Linux answered its first command ${Date.now() - clicked} ms after the click`);
+      console.log(`# ${name}: x86-64 Linux answered its first command ${Date.now() - clicked} ms after the click, ${Date.now() - typed} ms after it was typed`);
       assert.match(await page.evaluate(() => window.holospace.linux.screen), /\nx86_64\n/);
+      const asked = Date.now();
+      await type("echo alpine-$(cat /etc/alpine-release); apk --version");
+      await screenHas("alpine-3.24.4");
+      await screenHas("apk-tools ");
+      console.log(`# ${name}: Alpine ${"3.24.4"} answered with its release and apk's version in ${Date.now() - asked} ms`);
 
       // Keys typed at the terminal reach the guest's tty one by one.
       await page.click("#term");

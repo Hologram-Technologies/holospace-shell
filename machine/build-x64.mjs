@@ -7,8 +7,8 @@
 // machine/build.mjs runs this as its last step. Run on its own, it adds its part to the manifest
 // machine/dist/machine.json already holds and leaves the rest as it is.
 //
-// The kernel and root layer are fetched from Hologram's published site and used only with their pinned
-// SHA-256. So is the emulator, with one exception: until the site publishes an emulator whose x86-64
+// The kernel is fetched from Hologram's published site and the root filesystem from Alpine's (its
+// official mini root filesystem, unmodified); each is used only with its pinned SHA-256. So is the emulator, with one exception: until the site publishes an emulator whose x86-64
 // machine can suspend and resume, HOLOGRAM_PKG names a folder holding a build of it (wasm-pack's output),
 // and those files are used only if they have the pinned SHA-256 all the same.
 import { createHash } from "node:crypto";
@@ -28,7 +28,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   await mkdir(at("./cache"), { recursive: true });
   await mkdir(at("./dist"), { recursive: true });
   const files = {};
-  for (const [name, { path, sha256: want }] of Object.entries(x64.files)) {
+  for (const [name, { path, url, sha256: want }] of Object.entries(x64.files)) {
     const cached = at(`./cache/x64-${name}`);
     let bytes = await readFile(cached).catch(() => null);
     if (!bytes || sha256(bytes) !== want) {
@@ -37,8 +37,10 @@ export async function buildX64(base, { pinning = false } = {}) {
         : null;
       if (local) bytes = local;
       else {
-        const response = await fetch(x64.source + path, { signal: AbortSignal.timeout(300_000) });
-        if (!response.ok) throw new Error(`${x64.source + path} answered ${response.status}`);
+        // A file with a `url` of its own comes from there; the rest from Hologram's site.
+        const from = url ?? x64.source + path;
+        const response = await fetch(from, { signal: AbortSignal.timeout(300_000) });
+        if (!response.ok) throw new Error(`${from} answered ${response.status}`);
         bytes = Buffer.from(await response.arrayBuffer());
       }
       if (sha256(bytes) !== want) {
@@ -67,7 +69,10 @@ export async function buildX64(base, { pinning = false } = {}) {
     // The shell asks the terminal where the cursor is and waits for the answer.
     if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
     out += delta;
-    if (/[#$] $/.test(out.slice(-40))) break;
+    // The prompt, once the init says it is ready. The kernel may log a line right after it, so the
+    // prompt is looked for as a line of its own, not only at the very end.
+    const ready = out.indexOf("devcontainer ready");
+    if (ready >= 0 && /\n[^\n]*[#$] /.test(out.slice(ready))) break;
     if (performance.now() - started > 600_000) throw new Error("no prompt after ten minutes:\n" + out.slice(-400));
   }
   // A little longer, so the snapshot is of a shell waiting at its prompt, not one still drawing it.
@@ -90,7 +95,7 @@ export async function buildX64(base, { pinning = false } = {}) {
     arch: x64.arch,
     emulator: { module: "x64-emulator.mjs", wasm: "x64-emulator.wasm", sha256: x64.files["emulator.wasm"].sha256 },
     snapshot: { file: "x64-snapshot.gz", name: `blake3:${blake3Hex(new Uint8Array(packed))}`, packed: packed.length, sha256: found.sha256, bytes: found.bytes },
-    prompt: out.slice(out.lastIndexOf("\n") + 1),
+    prompt: (out.slice(out.indexOf("devcontainer ready")).match(/\n([^\n]*?[#$] )/) ?? [, ""])[1],
   };
 }
 

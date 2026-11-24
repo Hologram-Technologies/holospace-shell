@@ -79,7 +79,7 @@
     "cmdline": "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage"
   },
   "x64": {
-    "comment": "x86-64 Linux on Hologram's own x86-64 core. Booted once by machine/build-x64.mjs to its prompt; what a visitor opens is a resume from that snapshot, the same bytes on every build. The kernel and root layer are Hologram's published amd64 devcontainer (Linux 6.6 and a stock linux/amd64 BusyBox). The emulator is Hologram's holospaces build with x86-64 suspend and resume (Hologram-Technologies/hologram pull requests 163 to 165); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
+    "comment": "Alpine Linux (x86-64) on Hologram's own x86-64 core. Booted once by machine/build-x64.mjs to its prompt; what a visitor opens is a resume from that snapshot, the same bytes on every build. The root filesystem is Alpine's official mini root filesystem, unmodified, used only with the SHA-256 Alpine publishes for it; the kernel is Hologram's published amd64 devcontainer kernel (Linux 6.6), not Alpine's own. The emulator is Hologram's holospaces build with x86-64 suspend and resume (Hologram-Technologies/hologram pull requests 163 to 165); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
     "source": "https://hologram-technologies.github.io/holospaces/",
     "arch": "x86_64",
     "files": {
@@ -96,15 +96,15 @@
         "sha256": "f5cad29692d7b08a3893b0ad1768d47125af32c2943467373b419c664afa2fcf"
       },
       "layer.tar.gz": {
-        "path": "devcontainer-x64-layer.tar.gz",
-        "sha256": "a0a1f4c206436282f5e6e12e7a4b42f7293e69471356e49f99603b8cc8376876"
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz",
+        "sha256": "cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012"
       }
     },
-    "disk_bytes": 134217728,
+    "disk_bytes": 268435456,
     "snapshot": {
-      "sha256": "a30a0fa44755be1dc4d0a89ff94b3320fc359192f614ac786749fde37ad5635d",
-      "bytes": 49049973,
-      "instructions": 424000000
+      "sha256": "77adaddf5eabb28e29d7abe5af0d51ace589b218efe433d0315b3f5b0d0107db",
+      "bytes": 55066812,
+      "instructions": 416000000
     }
   }
 }
