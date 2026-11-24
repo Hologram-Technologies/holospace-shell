@@ -18,7 +18,7 @@ test("every frame source is the template's file at the commit named, or a change
     if (path in source.changed) assert.equal(createHash("sha256").update(bytes).digest("hex"), source.changed[path], `${path} is not the change recorded`);
     else assert.equal(blob(bytes), id, `${path} is not the template's`);
   }
-  assert.deepEqual(Object.keys(source.changed), ["frame/frame.mjs"], "frame.mjs is the only file changed");
+  assert.deepEqual(Object.keys(source.changed), ["frame/frame.css", "frame/frame.mjs"], "frame.css and frame.mjs are the only files changed");
 });
 
 test("the change to frame.mjs adds the host's two attributes and keeps the frame's own behaviour without them", async () => {
@@ -36,4 +36,11 @@ test("another app opens at the shell's own origin, by SHA-256 and where it is pu
   assert.equal(opensAt("https://shell.example/space.html?open=11#app=blake3:00", null), "https://shell.example/space.html?open={sha256}#app=sha256:{sha256}&holo={holo}");
   const base32 = "a".repeat(52);
   assert.equal(opensAt(`https://${base32}.holo.example/space.html#app=blake3:00`, "holo.example"), "https://holo.example/space.html?open={sha256}#app=sha256:{sha256}&holo={holo}", "never this holospace's origin");
+});
+
+test("the IDE control is shown at every width: on a phone, full screen gives up its place instead", async () => {
+  const css = await readFile(at("source/frame/frame.css"), "utf8");
+  const phone = /@media \(max-width: 599px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  assert.match(phone, /#github, #fullscreen, \.address \.sep \{ display: none; \}/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /#ide[^{]*\{[^}]*display:\s*none/, "nothing hides the IDE control");
 });

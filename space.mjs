@@ -186,7 +186,16 @@ async function begin() {
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.
   // The link's own, or else this page's default (ide.json, published beside it).
-  const pageDefault = asked.get("ide") ? null : await fetch("./ide.json", { cache: "no-cache" }).then((response) => (response.ok ? response.json() : null)).catch(() => null);
+  // The default is kept in this browser each time the site gives it, so a visit with no network still offers the IDE
+  // it last named. A site that answers with no ide.json has none, and the kept one is forgotten; only a request that
+  // could not be made at all falls back to it. What is kept is a choice, not a trust: chooseIde and openIde check it
+  // as they check the site's, and the IDE's files are taken only as the labels they name.
+  const KEPT_IDE = "holospace-ide-default";
+  const pageDefault = asked.get("ide") ? null : await fetch("./ide.json", { cache: "no-cache" }).then(async (response) => {
+    const value = response.ok ? await response.json() : null;
+    try { if (value) localStorage.setItem(KEPT_IDE, JSON.stringify(value)); else localStorage.removeItem(KEPT_IDE); } catch { /* no storage: nothing is kept */ }
+    return value;
+  }).catch(() => { try { return JSON.parse(localStorage.getItem(KEPT_IDE)); } catch { return null; } });
   const chosen = chooseIde({ label: asked.get("ide"), source: asked.get("source"), store: asked.get("store") }, pageDefault);
   state.ideChoice = chosen;
   const edit = $("edit");

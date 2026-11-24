@@ -433,7 +433,9 @@ svg.gh, svg.fill { fill: currentColor; stroke: none; }
   .inner { gap: var(--space-1); }
   .start, .end { flex: none; gap: var(--space-1); }
   .address { flex-basis: 8rem; }
-  #github, #ide, .address .sep { display: none; }
+  /* The IDE stays on a phone: every Prism app can be opened to be audited and edited. Full screen
+     gives up its place instead, as most phone browsers cannot put a page element full screen. */
+  #github, #fullscreen, .address .sep { display: none; }
   .opt-sub { display: none; }
   .inner.editing > :not(.address) { display: none; }
 }
