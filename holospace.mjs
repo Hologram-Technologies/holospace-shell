@@ -33,6 +33,7 @@ import { kernelPins, pinnedReprover } from "./reprove.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
+import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
 import { viewDocument, viewFiles, serveHeight, serveIntents, VIEW_POLICY } from "./view.mjs";
 
 export {
@@ -150,9 +151,15 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     if (!response.ok) refuse("load.fetch", `${url} answered ${response.status}`);
     return new Uint8Array(await response.arrayBuffer());
   });
+  // The store's backing (a worker of its own, on a page) starts while the kernel is read and opened.
+  const backed = backing ? Promise.resolve(backing) : bestBacking();
+  backed.catch(() => {});
   const pinned = JSON.parse(new TextDecoder().decode(await get(at("./kernels/kernel.json"))));
-  const kernels = await openKernels({ holoBytes: await get(at(`./${pinned.holo}`)), pin: pinned.blake3, sha256: pinned.sha256 ?? null });
-  const inner = openStore(backing ?? (await bestBacking()), kernels, { discards: () => lock.writable !== false });
+  const kernelBytes = await get(at(`./${pinned.holo}`));
+  // Every label from here on is taken with the WebAssembly hasher where the browser runs it (hash.mjs); the answers are the same either way.
+  await hashReady;
+  const kernels = await openKernels({ holoBytes: kernelBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null });
+  const inner = openStore(await backed, kernels, { discards: () => lock.writable !== false });
 
   // Storage is a cache, and it is written by one tab at a time. The first tab to open the store holds
   // its lock until it goes away; another tab reads everything and writes nothing (store.locked) until

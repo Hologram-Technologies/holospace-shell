@@ -3,7 +3,7 @@
 // the kernel answers "verified" (guarantees 14 to 16). Fetching by hash asks
 // the admission kernel what to do with each response (guarantees 10 to 13).
 import { loadArchive } from "./vendor/prism-code/src/index.mjs";
-import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3Hex } from "./hash.mjs";
 import { sha256 } from "./kernel.mjs";
 
 /**

@@ -5,7 +5,7 @@
 //   isolation     which stored item a holospace may touch     (guarantees 7 to 9)
 //   capability    read, write, network, secrets, exec, show   (guarantees 17 to 20)
 // State is in memory: this is the decision path, not yet a durable store.
-import { blake3, blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3, blake3Hex } from "./hash.mjs";
 
 const enc = new TextEncoder();
 export const ARCHITECTURES = Object.freeze(["riscv64", "aarch64", "x86_64"]);

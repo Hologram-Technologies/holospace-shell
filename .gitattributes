@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.holo binary
 *.gz binary
+*.wasm binary

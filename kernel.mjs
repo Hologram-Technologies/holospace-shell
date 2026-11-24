@@ -7,7 +7,7 @@
 // it is opened by a fixed rule instead: its bytes must be the pinned ones,
 // verify as a holo, and pass every one of their own acceptance vectors.
 import { loadArchive } from "./vendor/prism-code/src/index.mjs";
-import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3Hex } from "./hash.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
