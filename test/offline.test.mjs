@@ -34,8 +34,6 @@ test("every file the release lists is one the site build publishes: a listed fil
   const line = lines.find((entry) => entry.includes("cp -r index.html"));
   // The frame is copied on a line of its own, into _site/frame/, so its paths keep their place.
   const frame = lines.find((entry) => entry.includes("cp -r frame/") && entry.trim().endsWith("_site/frame/"));
-  // The page's settings are each copied by a line of their own when the repository has them: `cp ide.json _site/`.
-  const settings = lines.map((entry) => /\bcp (\S+\.json) _site\/;/.exec(entry)?.[1]).filter(Boolean);
-  const copied = [...line.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1), ...(frame ? frame.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1) : []), ...settings];
+  const copied = [...line.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1), ...(frame ? frame.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1) : [])];
   for (const file of files.filter((name) => name !== "./").map((name) => name.slice(2))) assert.ok(copied.some((entry) => file === entry || file.startsWith(`${entry}/`)), `${file} is listed and not published`);
 });

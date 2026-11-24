@@ -20,9 +20,6 @@ const HOST_ENTRIES = ["space.mjs"];
 // The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
 // immersive photos are fetched only when that theme is chosen, and are not kept ahead.
 const FRAME = "frame/published";
-// The page's settings, when the site has them: ide.json names the IDE every holospace opens, so a visit with no
-// network still offers it; origin.json gives each holospace its own origin.
-const SETTINGS = ["ide.json", "origin.json"];
 
 /** Every module reachable from `entries` by an import of a relative address written out as text, static or dynamic. A file the site does not have (prism-code's Node-only parts) is left out. */
 async function closure(entries) {
@@ -51,8 +48,7 @@ async function walk(dir) {
 /** The paths kept, sorted. It reads no generated file, so it answers before the bundles are built. */
 export async function listed() {
   const frame = existsSync(join(root, FRAME)) ? (await walk(join(root, FRAME))).filter((file) => !file.startsWith(`${FRAME}/backdrops/`)) : [];
-  const settings = SETTINGS.filter((file) => existsSync(join(root, file)));
-  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...settings, ...(await closure(HOST_ENTRIES)), ...frame, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
+  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...frame, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
 }
 
 export async function precache() {
