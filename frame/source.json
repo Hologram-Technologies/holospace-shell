@@ -29,6 +29,7 @@
   "site/brand/hologram-warm.css": "b0c99eefdd904284f316f5bad617751e32b167e0"
  },
  "changed": {
+  "frame/frame.css": "ada6ef277a2e911496343c28597af19959d0d1f27183eacda78e249414788dee",
   "frame/frame.mjs": "f0433cf3ba0b57f581428aa95f53b26d8170598b802dfec75625fe66e85ad8f1"
  }
 }
