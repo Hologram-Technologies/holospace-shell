@@ -600,6 +600,73 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// x86-64 Linux on v64: Alpine from its official ISO, booted here, in the same terminal, kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: x86-64 Linux boots on v64 to Alpine's root shell, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 600_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-v64");
+      await page.waitForFunction(() => window.holospace.linux.readyMs !== undefined, null, long);
+      const booted = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings, readyMs: window.holospace.linux.readyMs }));
+      assert.deepEqual([booted.space.arch, booted.space.phase], ["x86_64", "running"]);
+      assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "ISO, kernel and initramfs came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux ready in ${booted.readyMs} ms (fetch and check ${booted.timings.fetchMs}, emulator ${booted.timings.loadMs}, then the boot)`);
+
+      // It is Alpine on a 64-bit Linux kernel.
+      await type("uname -m; uname -r; cat /etc/alpine-release; echo done-$((2*21))");
+      await screenHas("done-42");
+      const screen = await page.evaluate(() => window.holospace.linux.screen);
+      assert.match(screen, /\nx86_64\n/);
+      assert.match(screen, /\n3\.24\.\d+\n/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // Suspended, kept, and back after a reload with what it had.
+      await type("KEEP=x64-$((5*5)); echo kept > /root/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${Math.round(kept.storedBytes / 1e6)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = booted.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /root/kept.txt");
+      await screenHas("back-x64-25");
+      await screenHas("kept\n");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // A stateful app: a session in a holospace, brought back from the journal after a suspend and after a reload.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a stateful app runs as a session that survives a suspend and a reload`, async () => {

@@ -7,3 +7,4 @@ store-worker.bundle.mjs
 library.json
 machine/cache/
 machine/dist/
+spike/v64/cache/
