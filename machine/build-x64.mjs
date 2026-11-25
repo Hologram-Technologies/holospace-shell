@@ -48,9 +48,10 @@ export async function buildX64(base, { pinning = false } = {}) {
     const cached = at(`./cache/x64-${name}`);
     let bytes = await readFile(cached).catch(() => null);
     if (!bytes || sha256(bytes) !== want) {
-      const local = process.env.HOLOGRAM_PKG && name.startsWith("emulator.")
+      let local = process.env.HOLOGRAM_PKG && name.startsWith("emulator.")
         ? await readFile(join(process.env.HOLOGRAM_PKG, path.slice(path.lastIndexOf("/") + 1))).catch(() => null)
         : null;
+      if (local && name === "emulator.mjs") local = Buffer.from(await inlineSnippets(local.toString("utf8"), process.env.HOLOGRAM_PKG));
       if (local) bytes = local;
       else {
         // A file with a `url` of its own comes from there; the rest from Hologram's site.
@@ -195,6 +196,20 @@ export async function buildX64(base, { pinning = false } = {}) {
     prompt,
     machine: record,
   };
+}
+
+/**
+ * The emulator module with each wasm-bindgen snippet it imports (`./snippets/…/inline0.js`) put in its
+ * place, each in a scope of its own, so the module needs no file beside it: a page loads it from a blob URL.
+ */
+async function inlineSnippets(js, pkg) {
+  const imports = [...js.matchAll(/^import \{([^}]*)\} from '(\.\/snippets\/[^']+)';\n/gm)];
+  for (const [line, names, at] of imports) {
+    const body = (await readFile(join(pkg, at), "utf8")).replace(/^export (function|const|let|class) /gm, "$1 ");
+    const list = names.split(",").map((n) => n.trim()).filter(Boolean).join(", ");
+    js = js.replace(line, `const { ${list} } = (() => {\n${body}\nreturn { ${list} };\n})();\n`);
+  }
+  return js;
 }
 
 /** A file of an ISO 9660 image, by its path (Rock Ridge names). */

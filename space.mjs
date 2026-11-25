@@ -147,7 +147,9 @@ async function begin() {
     // The guest's network fetches what the machine's mirror does not hold through the router extension,
     // when the holospace names one (#router=<extension id>) and the visitor installed it (router-extension.mjs).
     const router = asked.get("router");
-    machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null });
+    // #blocks=<heat>: compiled code by page, for a page of guest code run that many times.
+    const blocks = Number(asked.get("blocks")) || null;
+    machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks });
     state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
     say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
     addEventListener("pagehide", () => machine.stop());

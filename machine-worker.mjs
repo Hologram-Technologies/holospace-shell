@@ -55,10 +55,11 @@ let lazyStats = null;
 
 // Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
 // starved. The yield is a message to this worker itself, which no browser delays the way it delays a
-// timer. While the guest is busy (it was typed to, or it printed) the slices follow one another; after
-// QUIET_MS without either they are spaced IDLE_GAP_MS apart, so a prompt nobody types at holds half a
-// core, not a whole one; the emulator does not say when the guest is idle, so a silent computation is
-// slowed the same way. A key ends the gap at once (see input).
+// timer. An emulator that says when its guest went idle (runUntilIdle: an idle HLT, nothing typed
+// waiting) gets its slices back to back while the guest has work, and IDLE_GAP_MS apart only once it
+// waits, so a silent computation runs at full speed and a prompt nobody types at holds a fifth of a
+// core. One that does not say is run back to back for QUIET_MS after it was typed to or printed, then
+// IDLE_GAP_MS apart. A key, or the network's answer, ends a gap at once.
 const SLICE_MS = 8;
 const QUIET_MS = 400;
 const IDLE_GAP_MS = 8;
@@ -78,11 +79,15 @@ function pump() {
   timer = null;
   if (!machine) return;
   const started = performance.now();
-  const halted = machine.run(budget);
+  // 0: the budget was spent, the guest has work; 1: it went idle; 2: it halted.
+  const idleAware = typeof machine.runUntilIdle === "function";
+  const state = idleAware ? machine.runUntilIdle(budget) : machine.run(budget) ? 2 : 0;
+  const halted = state === 2;
   pumpNet();
   const took = performance.now() - started;
-  // Aim the next slice at SLICE_MS, whatever this device's speed.
-  if (took > 0.1) budget = Math.max(50_000, Math.min(20_000_000, Math.round((budget * SLICE_MS) / took)));
+  // Aim the next slice at SLICE_MS, whatever this device's speed; a slice cut short by idleness says
+  // nothing of the speed.
+  if (state === 0 && took > 0.1) budget = Math.max(50_000, Math.min(20_000_000, Math.round((budget * SLICE_MS) / took)));
   let text = decoder.decode(machine.terminal_delta(), { stream: true });
   // The shell's line editor asks where the cursor is and waits; a terminal answers.
   if (text.includes(CURSOR_QUERY)) {
@@ -102,7 +107,7 @@ function pump() {
     busyUntil = performance.now() + QUIET_MS;
   }
   if (halted) return self.postMessage({ kind: "halted", missing: machine.missingPage?.() });
-  if (performance.now() < busyUntil) soon();
+  if (idleAware ? state === 0 : performance.now() < busyUntil) soon();
   else timer = setTimeout(pump, IDLE_GAP_MS);
 }
 function stop() {
@@ -133,7 +138,7 @@ const handlers = {
    * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
    * before then is fetched on the spot. Every piece is checked against its name by the emulator.
    */
-  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null }) {
+  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null, blocks = null }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
     const pieces = machinePieces(named, from, packs);
@@ -144,6 +149,8 @@ const handlers = {
     machine = emulator.X64Workspace.resumeLazy(new Uint8Array(manifest), (label) => pieces.piece(label), (_index, label) => pieces.piece(label));
     pieces.learn(machine.names());
     connectNet(mirror, from);
+    // Compiled code by page (#167), when asked: a page of guest code run `blocks` times becomes WebAssembly.
+    if (blocks) machine.enableCompiledBlocks?.(blocks);
     const hotPages = await pieces.hot();
     for (const label of hotPages) for (const index of pieces.pagesOf(label)) machine.providePage(index, pieces.haveOf(label));
     const ready = performance.now();
