@@ -16,7 +16,7 @@ for (const holo of ["../fixtures/Calculator.holo", `../${pinned.holo}`]) {
     const html = viewDocument(view);
     assert.ok(html.includes(`content="${VIEW_POLICY}"`));
     assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"), "the policy comes before any script");
-    assert.ok(html.indexOf("a View has no network") < html.indexOf(view.files["app.js"].slice(0, 40)), "the shim runs before the View's script");
+    assert.ok(html.indexOf("const network = globalThis.fetch") < html.indexOf(view.files["app.js"].slice(0, 40)), "the shim runs before the View's script");
     assert.doesNotMatch(html, /<script\b[^>]*\bsrc=/i);
     assert.doesNotMatch(html, /<link\b/i);
     assert.ok(html.includes(view.files["app.css"].slice(0, 60)), "the stylesheet is inlined");
@@ -68,9 +68,9 @@ test("images a View carries are shown from the document itself, and nothing else
   // An SVG is placed as an image, where a script inside it does not run; it is never put into the document as markup.
   assert.ok(html.includes('<img src="data:image/svg+xml;base64,'));
   assert.ok(!html.includes("alert(1)"));
-  // What the View does not carry keeps its name; the policy allows images from data: only, so none of these loads.
+  // What the View does not carry keeps its name: an https image loads as on the web, a name of the shell's own site does not.
   for (const left of ['src="https://example.com/track.png"', 'src="../outside.png"', 'src="missing.png"', "url(https://example.com/x.png)", "url(nope.png)"]) assert.ok(html.includes(left), left);
-  assert.match(VIEW_POLICY, /img-src data:;/);
+  assert.match(VIEW_POLICY, /img-src data: blob: https:;/);
 });
 
 test("a View larger than the bound is refused, and names that are object keys are not files", () => {
@@ -98,9 +98,84 @@ test("a View's modules import one another, as prism-code's pages import prism.js
   // A module's own imports are linked too, relative to where it sits, and one file is one module wherever it is imported.
   assert.match(decode(urls[1]), new RegExp(`from '${urls[0].replace(/[+/]/g, "\$&")}'`));
   assert.match(scripts[0], /from '\.\/missing\.js'/, "a module the View does not carry is left to fail");
-  // Scripts may be data: modules and nothing more; the network stays closed.
-  assert.match(VIEW_POLICY, /script-src 'unsafe-inline' data:;/);
+  // Scripts are the View's own, or code it built from bytes it holds (blob:, WebAssembly); never fetched as script.
+  assert.match(VIEW_POLICY, /script-src 'unsafe-inline' data: blob: 'wasm-unsafe-eval';/);
   assert.match(VIEW_POLICY, /^default-src 'none';/);
+});
+
+test("a classic script imports the modules the View carries by import(), as a module does", () => {
+  const files = {
+    "index.html": '<html><head></head><body><script>import("../lib/run.mjs").then((m) => m.go()); import("https://elsewhere.example/x.mjs");</script></body></html>',
+    "lib/run.mjs": "import { two } from './two.mjs';\nexport const go = () => two;",
+    "lib/two.mjs": "export const two = 2;",
+  };
+  const html = viewDocument({ entry: "index.html", files });
+  const classic = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).at(-1);
+  const url = /import\("(data:text\/javascript;base64,[^"]+)"\)/.exec(classic)?.[1];
+  assert.ok(url, "the carried module is linked");
+  assert.match(Buffer.from(url.slice("data:text/javascript;base64,".length), "base64").toString("utf8"), /from 'data:text\/javascript;base64,/, "and so are its own imports");
+  assert.match(classic, /import\("https:\/\/elsewhere\.example\/x\.mjs"\)/, "a module the View does not carry is left as written, for the policy to refuse");
+});
+
+test("a View reaches the network as a web page does, over https and wss, and runs no script it did not carry or build", () => {
+  const directive = (name) => (new RegExp(`(?:^|; )${name} ([^;]*)`).exec(VIEW_POLICY)?.[1] ?? "").split(" ");
+  assert.deepEqual(directive("connect-src"), ["https:", "wss:"]);
+  for (const name of ["script-src", "style-src", "worker-src"]) {
+    assert.ok(!directive(name).some((source) => /^(https?|wss?):$|\*/.test(source)), `${name} names no host to load code from`);
+  }
+  assert.match(VIEW_POLICY, /form-action 'none'; base-uri 'none'$/);
+});
+
+test("a View's localStorage starts from what its holospace kept, and kept text cannot end the script", () => {
+  const html = viewDocument({ entry: "index.html", files: { "index.html": "<html><head></head><body></body></html>" } }, { local: { theme: "dark", trick: "</script><script>alert(1)</script><!--", number: 3 } });
+  const shim = /<script>([\s\S]*?)<\/script>/.exec(html)[1];
+  assert.ok(shim.includes('new Map(Object.entries({"theme":"dark","trick":"\\u003c/script>\\u003cscript>alert(1)\\u003c/script>\\u003c!--"}))'), "text only, every < escaped");
+  assert.ok(!shim.includes("LOCAL"));
+  assert.equal(html.match(/<\/script>/gi).length, 1, "only the shim's own script element closes");
+  assert.match(viewDocument({ entry: "i.html", files: { "i.html": "x" } }), /new Map\(Object\.entries\(\{\}\)\)/, "nothing kept, nothing seeded");
+});
+
+test("a View's store is answered from its frame alone, by area and operation, and a malformed request is refused", async () => {
+  const { serveStore } = await import("../view.mjs");
+  const scope = new EventTarget();
+  const replies = [];
+  const view = { postMessage: (message) => replies.push(message) };
+  const frame = { ownerDocument: { defaultView: scope }, contentWindow: view };
+  const message = (data, source = view) => Object.assign(new Event("message"), { data, source });
+  const kept = new Map();
+  const store = {
+    get: async (area, key) => kept.get(`${area}/${key}`),
+    set: async (area, key, value) => { kept.set(`${area}/${key}`, value); },
+    delete: async (area, key) => { kept.delete(`${area}/${key}`); },
+    keys: async (area, prefix) => [...kept.keys()].filter((k) => k.startsWith(`${area}/${prefix}`)).map((k) => k.slice(area.length + 1)),
+    clear: async (area) => { for (const k of [...kept.keys()]) if (k.startsWith(`${area}/`)) kept.delete(k); },
+  };
+  const stop = serveStore(frame, store);
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  scope.dispatchEvent(message({ holospaceStore: 1, area: "store", op: "set", key: "device", value: { k: 1 } }));
+  scope.dispatchEvent(message({ holospaceStore: 2, area: "local", op: "set", key: "theme", value: "dark" }));
+  await settle();
+  scope.dispatchEvent(message({ holospaceStore: 3, area: "store", op: "get", key: "device" }));
+  scope.dispatchEvent(message({ holospaceStore: 4, area: "store", op: "keys", prefix: "dev" }));
+  scope.dispatchEvent(message({ holospaceStore: 5, area: "store", op: "get", key: "missing" }));
+  scope.dispatchEvent(message({ holospaceStore: 6, area: "shell", op: "get", key: "x" }));
+  scope.dispatchEvent(message({ holospaceStore: 7, area: "store", op: "eval", key: "x" }));
+  scope.dispatchEvent(message({ holospaceStore: 8, area: "store", op: "get", key: 5 }));
+  scope.dispatchEvent(message({ holospaceStore: 9, area: "store", op: "get", key: "device" }, {}));
+  scope.dispatchEvent(message({ holospaceStore: 10, ok: true, value: "an answer is not a request" }));
+  await settle();
+  const by = Object.fromEntries(replies.map((r) => [r.holospaceStore, r]));
+  assert.deepEqual(by[3], { holospaceStore: 3, ok: true, value: { k: 1 } });
+  assert.deepEqual(by[4], { holospaceStore: 4, ok: true, value: ["device"] });
+  assert.deepEqual(by[5], { holospaceStore: 5, ok: true, value: null });
+  assert.deepEqual([by[6].ok, by[6].error, by[7].error, by[8].error], [false, "store.request", "store.request", "store.key"]);
+  assert.equal(by[9], undefined, "another window is not answered");
+  assert.equal(by[10], undefined, "an answer is never taken for a request");
+  assert.equal(kept.get("local/theme"), "dark");
+  stop();
+  scope.dispatchEvent(message({ holospaceStore: 11, area: "store", op: "get", key: "device" }));
+  await settle();
+  assert.equal(replies.some((r) => r.holospaceStore === 11), false, "nothing is answered once stopped");
 });
 
 test("a View is told the frame's theme: its document asks for it and says which one its page shows", async () => {

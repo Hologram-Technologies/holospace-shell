@@ -5,28 +5,70 @@
 //
 // The View is another publisher's code, so it never runs in the shell's
 // origin. It is assembled into one document and placed in a sandboxed frame
-// with an opaque origin: no access to the shell's page, storage or caches, and
-// a Content-Security-Policy that allows no network at all. The one request it
-// may make is answered by the shell, over postMessage, from the verified app.
-// The frame allows scripts and forms and nothing else. Forms are allowed only so
-// a View's own submit handler runs; the policy's form-action 'none' means no
-// form can actually be sent anywhere.
+// with an opaque origin: no access to the shell's page, storage or caches. It
+// runs as the app it is, as a web page runs: it may reach the network over
+// https and wss, and it keeps its data in a store the holospace holds for this
+// app alone (serveStore). Its requests to the app itself are answered by the
+// shell, over postMessage, from the verified app. The frame allows scripts and
+// forms and nothing else. Forms are allowed only so a View's own submit handler
+// runs; the policy's form-action 'none' means no form is sent anywhere.
 
 /**
- * The policy of a mounted View: its own inline script and style, and nothing from anywhere else. Scripts may also
- * be data: modules: the shell makes one from each module file the View carries and imports (viewDocument), so a
- * View's modules can import one another, as prism-code's pages do with `import { invoke } from './prism.js'`.
- * A data: script carries its own bytes, so it admits nothing the View did not carry, and nothing from the network.
+ * The policy of a mounted View. Scripts are only those the View carries (inline, or data: modules the shell makes from
+ * its module files, so `import { invoke } from './prism.js'` works) and blob: or WebAssembly code the View builds from
+ * bytes it holds, such as modules it fetched and checked against their addresses: nothing runs that the holo did not
+ * carry or the app did not check. Everything else a page reaches for, data, images, fonts and media, may come over
+ * https and wss, as on the web.
  */
-export const VIEW_POLICY = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+export const VIEW_POLICY = "default-src 'none'; script-src 'unsafe-inline' data: blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob: https:; media-src data: blob: https:; font-src data: https:; connect-src https: wss:; worker-src blob:; form-action 'none'; base-uri 'none'";
 export const INTENT = "application.invoke";
 
-// Runs first inside the frame. It replaces fetch: the intent request goes to
-// the shell and comes back as a Response; every other request is refused here,
-// before the policy would refuse it anyway.
+// Runs first inside the frame. The intent request goes to the shell and comes back as a Response; every other
+// request goes to the network as the policy allows. localStorage and sessionStorage are the app's own: the frame has
+// no origin to keep them, so localStorage starts from what the holospace kept for this app (LOCAL, set by
+// viewDocument) and every change is kept again there; sessionStorage lasts as long as the page. holospace.store keeps
+// any value the browser can clone, a non-extractable CryptoKey too, in the same app's store.
 const SHIM = `(() => {
   const waiting = new Map();
   let next = 0;
+  const network = globalThis.fetch.bind(globalThis);
+  const stored = new Map();
+  let asked = 0;
+  const ask = (area, op, fields) => new Promise((ok, no) => {
+    const id = ++asked;
+    stored.set(id, (reply) => (reply.ok ? ok(reply.value) : no(Object.assign(new Error(reply.error), { code: reply.error }))));
+    parent.postMessage({ holospaceStore: id, area, op, ...fields }, "*");
+  });
+  // A Storage as a page uses one: its methods, and its keys as its own properties (Object.keys, storage.name).
+  const memory = (map, keep) => {
+    const api = {
+      get length() { return map.size; },
+      key: (index) => [...map.keys()][index] ?? null,
+      getItem: (key) => (map.has(String(key)) ? map.get(String(key)) : null),
+      setItem: (key, value) => { map.set(String(key), String(value)); keep && keep("set", { key: String(key), value: String(value) }).catch(() => {}); },
+      removeItem: (key) => { if (map.delete(String(key))) keep && keep("delete", { key: String(key) }).catch(() => {}); },
+      clear: () => { map.clear(); keep && keep("clear", {}).catch(() => {}); },
+    };
+    return new Proxy(api, {
+      get: (target, name) => (name in target ? target[name] : typeof name === "string" && map.has(name) ? map.get(name) : undefined),
+      set: (target, name, value) => { if (typeof name !== "string" || name in target) return false; api.setItem(name, value); return true; },
+      deleteProperty: (target, name) => { if (typeof name === "string") api.removeItem(name); return true; },
+      has: (target, name) => name in target || map.has(String(name)),
+      ownKeys: () => [...map.keys()],
+      getOwnPropertyDescriptor: (target, name) => (typeof name === "string" && map.has(name) ? { value: map.get(name), enumerable: true, configurable: true, writable: true } : undefined),
+    });
+  };
+  const own = (name, value) => { try { Object.defineProperty(globalThis, name, { value, configurable: true }); } catch {} };
+  own("localStorage", memory(new Map(Object.entries(LOCAL)), (op, fields) => ask("local", op, fields)));
+  own("sessionStorage", memory(new Map(), null));
+  globalThis.holospace = Object.freeze({ store: Object.freeze({
+    get: (key) => ask("store", "get", { key: String(key) }),
+    set: (key, value) => ask("store", "set", { key: String(key), value }),
+    delete: (key) => ask("store", "delete", { key: String(key) }),
+    keys: (prefix = "") => ask("store", "keys", { prefix: String(prefix) }),
+    entries: (prefix = "") => ask("store", "entries", { prefix: String(prefix) }),
+    clear: () => ask("store", "clear", {}),
+  }) });
   // Who may answer: the window that holds this frame, or one that holds that window. A message's source is the
   // window whose code sent it, and the code that answers may be a page above the parent: a holospace answers the
   // View its IDE previews, and the IDE's window is this frame's parent. A sibling or a frame of this one never is.
@@ -38,6 +80,11 @@ const SHIM = `(() => {
   };
   addEventListener("message", (event) => {
     if (!above(event.source) || typeof event.data !== "object" || event.data === null) return;
+    if ("ok" in event.data && stored.has(event.data.holospaceStore)) {
+      const done = stored.get(event.data.holospaceStore);
+      stored.delete(event.data.holospaceStore);
+      return done(event.data);
+    }
     const done = waiting.get(event.data.holospaceIntent);
     if (!done) return;
     waiting.delete(event.data.holospaceIntent);
@@ -46,7 +93,7 @@ const SHIM = `(() => {
   globalThis.fetch = (input, init = {}) => {
     const url = String(typeof input === "string" ? input : input && input.url);
     if (!/(^|\\/)_hologram\\/intent$/.test(url.split(/[?#]/)[0]) || String(init.method).toUpperCase() !== "POST") {
-      return Promise.reject(new TypeError("a View has no network"));
+      return network(input, init);
     }
     return new Promise((resolve) => {
       const id = ++next;
@@ -123,9 +170,10 @@ const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)
  * One self-contained document for a View. `files` maps file names to text.
  * Stylesheets and scripts the entry names are inlined when the View carries
  * them; anything it names but does not carry is dropped, and the policy would
- * refuse it. Throws when the entry is missing.
+ * refuse it. `local` is what the app's localStorage held, `{ key: text }`, as its
+ * holospace kept it. Throws when the entry is missing.
  */
-export function viewDocument({ entry, files }) {
+export function viewDocument({ entry, files }, { local = {} } = {}) {
   const get = (name) => (files instanceof Map ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined);
   const imageOf = (reference) => { const name = localName(reference); const file = name === null ? undefined : get(name); return typeof file?.image === "string" ? file.image : null; };
   // In a stylesheet, url(…) of an image the View carries becomes that image; the policy refuses the rest.
@@ -157,14 +205,18 @@ export function viewDocument({ entry, files }) {
     const src = attribute(attributes, "src");
     const type = attribute(attributes, "type");
     const module = /^module$/i.test(type ?? "");
-    if (src === null) return `<script${attributes}>${module ? link(inline, entry) : inline}</script>`;
+    // A classic script may import modules too, by import(): those the View carries are linked as a module's are.
+    if (src === null) return `<script${attributes}>${link(inline, entry)}</script>`;
     const name = localName(src) ?? "";
     const code = get(name);
     if (typeof code !== "string") return "";
-    return `<script${type ? ` type="${type}"` : ""}>${escapeIn("script", module ? link(code, name, [name]) : code)}</script>`;
+    return `<script${type ? ` type="${type}"` : ""}>${escapeIn("script", link(code, name, [name]))}</script>`;
   });
   // A View's own policy can only narrow ours: ours comes first and both apply.
-  const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${SHIM}</script>`;
+  const kept = Object.fromEntries(Object.entries(local ?? {}).filter(([, value]) => typeof value === "string"));
+  // Written as a script literal: every "<" escaped, so no kept text can end the script or open a comment in it.
+  const shim = SHIM.replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${shim}</script>`;
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (tag) => tag + head) : head + html;
 }
 
@@ -244,6 +296,78 @@ export function serveOpens(frame, open) {
   const scope = windowOf(frame);
   scope.addEventListener("message", onMessage);
   return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * The shell's side of a View's own store: { holospaceStore, area, op, key, value, prefix } from that frame's window,
+ * answered from `store` (appStore), area "local" (its localStorage) or "store" (holospace.store). Returns the remover.
+ */
+export function serveStore(frame, store) {
+  const OPS = {
+    get: (area, m) => store.get(area, m.key), set: (area, m) => store.set(area, m.key, m.value), delete: (area, m) => store.delete(area, m.key),
+    keys: (area, m) => store.keys(area, String(m.prefix ?? "")), clear: (area) => store.clear(area),
+    entries: async (area, m) => Object.entries(await store.entries(area, String(m.prefix ?? ""))),
+  };
+  const onMessage = async (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null || "ok" in event.data) return;
+    const id = event.data.holospaceStore;
+    if (!Number.isSafeInteger(id)) return;
+    const reply = (message) => frame.contentWindow?.postMessage({ holospaceStore: id, ...message }, "*");
+    try {
+      const { area, op } = event.data;
+      if ((area !== "local" && area !== "store") || !Object.hasOwn(OPS, op)) throw Object.assign(new Error("store.request"), { code: "store.request" });
+      if ((op === "get" || op === "set" || op === "delete") && (typeof event.data.key !== "string" || event.data.key.length > 1024)) throw Object.assign(new Error("store.key"), { code: "store.key" });
+      reply({ ok: true, value: (await OPS[op](area, event.data)) ?? null });
+    } catch (error) {
+      try { reply({ ok: false, error: error?.code ?? error?.name ?? "refused" }); } catch { /* the frame has gone */ }
+    }
+  };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * One app's store, kept in this page's IndexedDB under `identity` (who the app is: see space.mjs), so no other app
+ * reads it. Values are whatever the browser can clone. `entries(area)` is every key and value of an area.
+ */
+export function appStore(identity, { name = "holospace-apps", indexedDB = globalThis.indexedDB } = {}) {
+  let opened = null;
+  const db = () => (opened ??= new Promise((ok, no) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("kv");
+    request.onsuccess = () => ok(request.result);
+    request.onerror = () => { opened = null; no(request.error); };
+  }));
+  const run = async (mode, act) => {
+    const database = await db();
+    return new Promise((ok, no) => {
+      const tx = database.transaction("kv", mode);
+      const request = act(tx.objectStore("kv"));
+      tx.oncomplete = () => ok(request?.result);
+      tx.onerror = () => no(tx.error);
+      tx.onabort = () => no(tx.error);
+    });
+  };
+  const range = (area, prefix = "") => IDBKeyRange.bound([identity, area, prefix], [identity, area, `${prefix}￿`]);
+  return Object.freeze({
+    identity,
+    get: (area, key) => run("readonly", (kv) => kv.get([identity, area, key])),
+    set: (area, key, value) => run("readwrite", (kv) => kv.put(value, [identity, area, key])).then(() => null),
+    delete: (area, key) => run("readwrite", (kv) => kv.delete([identity, area, key])).then(() => null),
+    keys: (area, prefix) => run("readonly", (kv) => kv.getAllKeys(range(area, prefix))).then((keys) => keys.map((k) => k[2])),
+    clear: (area) => run("readwrite", (kv) => kv.delete(range(area))).then(() => null),
+    async entries(area, prefix = "") {
+      const database = await db();
+      return new Promise((ok, no) => {
+        const kv = database.transaction("kv", "readonly").objectStore("kv");
+        const keys = kv.getAllKeys(range(area, prefix));
+        const values = kv.getAll(range(area, prefix));
+        values.onsuccess = () => ok(Object.fromEntries(keys.result.map((k, i) => [k[2], values.result[i]])));
+        values.onerror = () => no(values.error);
+      });
+    },
+  });
 }
 
 export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
