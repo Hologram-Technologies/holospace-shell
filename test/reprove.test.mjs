@@ -36,7 +36,8 @@ test("a holo's proof record is proved again here: every theorem, by the kernel t
   // The kernel's files were fetched once and kept by label: a second proof fetches nothing.
   assert.equal(fetched.length, 3);
   assert.equal(kept.size, 3);
-  assert.equal((await prove(template)).passed, true);
+  // The same holo asked again, by other bytes of the same label, is answered as it was, without the kernel.
+  assert.equal(await prove(template.slice()), result);
   assert.equal(fetched.length, 3);
   // One byte changed: not proved, and the reason says so.
   const altered = template.slice();

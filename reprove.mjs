@@ -9,6 +9,12 @@
 //
 // The kernel is opened once, on the first holo to prove, and reset before each; holos are proved one
 // at a time, in order. A holo that cannot be judged is answered { passed: false, reason }, never thrown.
+//
+// What the kernel says of a holo is a function of the holo's bytes and the kernel's pins alone, so it is
+// worked out once per holo: a holo asked again by its BLAKE3 label, as when a build is judged to replace
+// what runs and then opened for the IDE's preview, is given the same answer without the kernel. Only an
+// answer the kernel gave is kept; a kernel that could not be opened is tried again next time.
+import { labelOf } from "./store.mjs";
 import { reprove } from "./vendor/prism-code/src/journey/proof-record.mjs";
 import { loaderFromBlob, openKernelFrom } from "./vendor/prism-code/src/journey/prove-core.mjs";
 import { MODEL_KERNEL_FILES } from "./vendor/prism-code/src/journey/model-kernel-pins.mjs";
@@ -25,11 +31,18 @@ export function kernelPins(base = new URL("./lean-kernel/", import.meta.url)) {
  * from its pins. `store` keeps admitted bytes ({ get(label), put(bytes) }); `fetch` and `load` are the page's
  * by default (a page imports the kernel's loader from a blob: address).
  */
+const KEPT_ANSWERS = 64;
+
 export function pinnedReprover({ base, store = null, fetch = (url) => globalThis.fetch(url), load = loaderFromBlob } = {}) {
   const pins = kernelPins(base);
   let kernel = null;
   let queue = Promise.resolve();
+  // The answers given, by the label of the holo they are about: the most recent KEPT_ANSWERS, oldest dropped first.
+  const answered = new Map();
   const prove = (holoBytes) => {
+    const label = labelOf(holoBytes);
+    const known = answered.get(label);
+    if (known) return known;
     const turn = queue.then(async () => {
       try {
         kernel ??= openKernelFrom(pins, { store, fetch, load, resettable: true });
@@ -38,9 +51,12 @@ export function pinnedReprover({ base, store = null, fetch = (url) => globalThis
         return await reprove(holoBytes, { kernel: opened });
       } catch (error) {
         kernel = null; // a kernel that did not open is opened afresh next time
+        answered.delete(label);
         return { passed: false, theorems: [], semantic_id: null, kernel: null, library: null, reason: `Lean's kernel could not be opened here: ${error?.message ?? error}` };
       }
     });
+    answered.set(label, turn);
+    while (answered.size > KEPT_ANSWERS) answered.delete(answered.keys().next().value);
     queue = turn.catch(() => {});
     return turn;
   };
