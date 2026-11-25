@@ -36,6 +36,9 @@
      The page scrolls inside it, so its height is the window's whatever the page asks for. */
   html.framed #mount:not([hidden]) { position: fixed; top: var(--prism-window-top, 3.5rem); right: var(--prism-window-right, 0px); bottom: var(--prism-window-bottom, 0px); left: var(--prism-window-left, 0px); border-radius: var(--prism-window-radius, 0px); overflow: hidden; z-index: 1; background: var(--background); }
   html.framed #view { width: 100%; height: 100% !important; }
+  /* Immersive is the frame's photo behind everything. A page that drew itself for it says so (view.mjs, data-themed)
+     and is shown over the photo; any other page keeps the ground it was given, so its text stays readable. */
+  html.framed.immersive #mount:has(> #view[data-themed="immersive"]), html.framed.immersive #view[data-themed="immersive"] { background: transparent; }
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }

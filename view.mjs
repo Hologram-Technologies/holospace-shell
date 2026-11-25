@@ -48,6 +48,17 @@ const SHIM = `(() => {
       parent.postMessage({ holospaceIntent: id, body: typeof init.body === "string" ? init.body : "" }, "*");
     });
   };
+  // The frame's theme. The page is asked for nothing: it is told { holospaceTheme: "light" | "dark" | "immersive" },
+  // once it asks here and again on every change, and a page that takes it marks its own root with those words. The
+  // shell is told which one the page shows, so a photo is let through only behind a page that drew itself for it.
+  addEventListener("message", (event) => {
+    if (event.source !== parent || typeof event.data !== "object" || event.data === null || typeof event.data.holospaceTheme !== "string") return;
+    setTimeout(() => {
+      const marks = document.documentElement.classList;
+      parent.postMessage({ holospaceThemed: marks.contains("immersive") ? "immersive" : marks.contains("dark") ? "dark" : marks.contains("light") ? "light" : "" }, "*");
+    }, 0);
+  });
+  parent.postMessage({ holospaceAsks: "theme" }, "*");
   // How tall the page is, so the frame can be as tall and the View never scrolls inside it. A number, nothing else.
   const tell = () => parent.postMessage({ holospaceHeight: Math.ceil(document.documentElement.scrollHeight) }, "*");
   addEventListener("load", () => { tell(); if (typeof ResizeObserver === "function") new ResizeObserver(tell).observe(document.documentElement); });
@@ -159,6 +170,35 @@ export function serveHeight(frame, { least = 240, most = 4000 } = {}) {
   };
   addEventListener("message", onMessage);
   return () => removeEventListener("message", onMessage);
+}
+
+/** The themes a frame has, as it marks the page's root: immersive is dark with a photo behind it. */
+export const THEMES = Object.freeze(["light", "dark", "immersive"]);
+export const themeOf = (marks) => (marks.contains("immersive") ? "immersive" : marks.contains("dark") ? "dark" : "light");
+
+/**
+ * Tell a View the frame's theme, and keep what the View says it shows. The frame owns the theme and marks `root`
+ * (the shell's <html>) with it; a View cannot see that, so it is told: { holospaceTheme } when its page asks, when
+ * it has loaded, and on every change. Nothing is told on a page with no frame, where a View follows the system as
+ * before. A View that takes the theme answers { holospaceThemed }, kept as the frame's data-themed, which is how the
+ * page knows to let immersive's photo through. Only messages from that frame's window are read. Returns the remover.
+ */
+export function serveTheme(frame, { root = document.documentElement } = {}) {
+  const tell = () => { if (root.classList.contains("framed")) frame.contentWindow?.postMessage({ holospaceTheme: themeOf(root.classList) }, "*"); };
+  const onMessage = (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null) return;
+    if (event.data.holospaceAsks === "theme") return tell();
+    const shown = event.data.holospaceThemed;
+    if (typeof shown !== "string") return;
+    if (THEMES.includes(shown)) frame.dataset.themed = shown; else delete frame.dataset.themed;
+  };
+  const watch = new MutationObserver(tell);
+  watch.observe(root, { attributes: true, attributeFilter: ["class"] });
+  // A new page in the frame has said nothing yet about what it shows.
+  const onLoad = () => { delete frame.dataset.themed; tell(); };
+  frame.addEventListener("load", onLoad);
+  addEventListener("message", onMessage);
+  return () => { watch.disconnect(); frame.removeEventListener("load", onLoad); removeEventListener("message", onMessage); };
 }
 
 export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {

@@ -52,6 +52,43 @@
     --accent-pressed: #383735;
   }
 }
+/* Under the frame, the frame owns the theme, not the system: it marks <html> dark for dark and for immersive, and
+ * leaves it unmarked for light. The same tokens as above, chosen by that mark, so the page, the bar and the app the
+ * page tells (view.mjs) all show the one theme the person chose. */
+html.framed:not(.dark) {
+  color-scheme: light;
+  --background: #f3f3ee;
+  --foreground: #302b28;
+  --card: #ffffff;
+  --muted: #eae9e1;
+  --muted-foreground: #6b6660;
+  --brand: #e93b01;
+  --destructive: #e7000b;
+  --destructive-subtle: #fcdbdd;
+  --destructive-border: #f5999d;
+  --success: #1f7a4d;
+  --border: #deddd4;
+  --input: #deddd4;
+  --ring: #a8a399;
+  --accent-pressed: #d2d1c8;
+}
+html.framed.dark {
+  color-scheme: dark;
+  --background: #151312;
+  --foreground: #f6f5f4;
+  --card: #1e1c1b;
+  --muted: #282624;
+  --muted-foreground: #a6a4a2;
+  --brand: #e93b01;
+  --destructive: #ff6467;
+  --destructive-subtle: #3e2626;
+  --destructive-border: #783939;
+  --success: #5fd18b;
+  --border: #ffffff1a;
+  --input: #ffffff26;
+  --ring: #757371;
+  --accent-pressed: #383735;
+}
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--foreground); font: 16px/1.5 var(--font-sans); }
 main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }

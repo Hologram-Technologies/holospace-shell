@@ -13,7 +13,7 @@
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
-import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents } from "./holospace.mjs";
+import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
@@ -137,6 +137,7 @@ async function begin() {
     const view = $("view");
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
     serveHeight(view);
+    serveTheme(view);
     view.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
