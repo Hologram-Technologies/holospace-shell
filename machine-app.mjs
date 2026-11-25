@@ -1,0 +1,134 @@
+// A machine-backed app: an app whose own code names a whole machine for its holospace to run.
+//
+// A Prism app is a model compiled to a small guest that answers one request at a time, and a View that
+// may not run WebAssembly or reach the network. Neither can hold a 64-bit Linux. So the app does not
+// carry the machine; it names it. Asked the fixed request `holospace.machine`, its own code answers
+// `machine blake3:<label>`, and an acceptance vector records that answer, so the app's own label pins it.
+// The label is that of a small record (holospace/machine/1) naming every part of the machine by its own
+// BLAKE3 label: the emulator's module and wasm, and the packed snapshot with its SHA-256 and length.
+//
+// The holospace fetches each part by its label, takes it only if its bytes are that label, resumes the
+// machine in a worker, and answers the app's View from it: a request is a command line, and the answer
+// is what the machine printed before it was back at its prompt. An app that answers the question with
+// anything else is an ordinary app, and nothing here runs.
+import { labelOf } from "./store.mjs";
+
+export const MACHINE_QUESTION = "holospace.machine";
+const ANSWER = /^machine (blake3:[0-9a-f]{64})$/;
+const LABEL = /^blake3:[0-9a-f]{64}$/;
+const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const enc = new TextEncoder();
+
+/** The label of the machine an opened app names, or null when it names none. */
+export async function machineOf(opened) {
+  if (typeof opened?.dispatch !== "function") return null;
+  let said;
+  try { said = new TextDecoder("utf-8", { fatal: true }).decode(await opened.dispatch(enc.encode(MACHINE_QUESTION))); } catch { return null; }
+  return ANSWER.exec(said)?.[1] ?? null;
+}
+
+/**
+ * Fetch a machine by its label: the record, then each part it names, every one taken only if its bytes
+ * are its label. `from` is the folder that serves each part under the 64 hex of its label.
+ * Gives { record, module, wasm, snapshot, fetchMs, checkMs }.
+ */
+export async function fetchMachine(name, { from, fetchBytes = defaultFetch } = {}) {
+  if (!LABEL.test(name ?? "")) refuse("machine.name", `${JSON.stringify(name)} is not the BLAKE3 label of a machine`);
+  const started = performance.now();
+  const byLabel = async (label, what) => {
+    if (!LABEL.test(label ?? "")) refuse("machine.record", `the machine's ${what} is not named by a BLAKE3 label`);
+    const bytes = await fetchBytes(new URL(label.slice(7), from).href);
+    if (labelOf(bytes) !== label) refuse("machine.altered", `the machine's ${what} at ${from} is ${labelOf(bytes)}, not ${label}`);
+    return bytes;
+  };
+  const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await byLabel(name, "record")));
+  if (record?.schema !== "holospace/machine/1") refuse("machine.record", "the machine's record is not a holospace/machine/1 record");
+  if (record.arch !== "x86_64") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
+  const [module, wasm, packed] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.snapshot?.packed, "snapshot")]);
+  const fetched = performance.now();
+  const snapshot = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", snapshot)), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (snapshot.length !== record.snapshot.bytes || sha !== record.snapshot.sha256) refuse("machine.snapshot", "the unpacked snapshot is not the one the record names");
+  return { record, module, wasm, snapshot, fetchMs: Math.round(fetched - started), checkMs: Math.round(performance.now() - fetched) };
+}
+
+async function defaultFetch(url) {
+  const response = await fetch(url, { cache: "force-cache" });
+  if (!response.ok) refuse("machine.fetch", `${url} answered ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+// Control sequences dropped, carriage returns and backspaces honoured: what the screen would show.
+function plain(text) {
+  let out = "";
+  for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008)/)) {
+    if (part === "\r\n" || part === "\n") out += "\n";
+    else if (part === "\r") out = out.slice(0, out.lastIndexOf("\n") + 1);
+    else if (part === "\u0008") { if (out && !out.endsWith("\n")) out = out.slice(0, -1); }
+    else out += part;
+  }
+  return out;
+}
+
+/**
+ * Resume a fetched machine in a worker (machine-worker.mjs, given the bytes checked above) and answer
+ * command lines from it, one at a time. Gives { run(command), output(listener), stop(), loadMs, resumeMs }.
+ *   run(command)   resolves to what the machine printed for it, up to its next prompt, at most `maximum`
+ *                  bytes (the end is kept), or what it had printed when `timeoutMs` passed
+ */
+export async function startMachine(machine, { worker = new URL("./machine-worker.mjs", import.meta.url), maximum = 16384, timeoutMs = 30_000 } = {}) {
+  const process = new Worker(worker, { type: "module" });
+  const moduleUrl = URL.createObjectURL(new Blob([machine.module], { type: "text/javascript" }));
+  const waiting = new Map();
+  const listeners = new Set();
+  let next = 0;
+  let printed = "";
+  process.onmessage = ({ data }) => {
+    if (data.kind === "output") {
+      // The shell asks the terminal where its cursor is and waits for the answer; there is no terminal here.
+      if (data.text.includes("\u001b[6n")) call("input", { text: "\u001b[1;1R" }).catch(() => {});
+      printed += data.text;
+      for (const listener of listeners) listener(data.text);
+      return;
+    }
+    if (data.kind === "halted") { printed += "\n[the machine powered off]\n"; return; }
+    const done = waiting.get(data.id);
+    waiting.delete(data.id);
+    if (done) data.ok ? done.resolve(data.value) : done.reject(Object.assign(new Error(data.error), { code: data.code }));
+  };
+  const call = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+    const id = ++next;
+    waiting.set(id, { resolve, reject });
+    process.postMessage({ id, kind, ...payload }, transfer);
+  });
+  const wasm = machine.wasm.slice().buffer;
+  const snapshot = machine.snapshot.slice().buffer;
+  const started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);
+  const prompt = machine.record.prompt;
+  let queue = Promise.resolve();
+
+  async function answer(command) {
+    const line = String(command).replace(/\r?\n+$/, "").replace(/\r?\n/g, " ; ");
+    const from = printed.length;
+    await call("input", { text: line + "\n" });
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const seen = plain(printed.slice(from));
+      // The echo of the command, then what it printed, then the prompt again.
+      const echoed = seen.indexOf("\n");
+      const back = typeof prompt === "string" && prompt !== "" ? seen.lastIndexOf(prompt) : -1;
+      if (echoed >= 0 && back > echoed) return clip(seen.slice(echoed + 1, back).replace(/\n$/, ""));
+      if (performance.now() > deadline) return clip(echoed >= 0 ? seen.slice(echoed + 1) : seen);
+      await new Promise((done) => setTimeout(done, 15));
+    }
+  }
+  const clip = (text) => { const bytes = enc.encode(text); return bytes.length <= maximum ? text : new TextDecoder().decode(bytes.subarray(bytes.length - maximum)).replace(/^�+/, ""); };
+
+  return {
+    loadMs: started.loadMs,
+    resumeMs: started.resumeMs,
+    run: (command) => (queue = queue.then(() => answer(command), () => answer(command))),
+    output: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    stop: () => { process.terminate(); URL.revokeObjectURL(moduleUrl); },
+  };
+}

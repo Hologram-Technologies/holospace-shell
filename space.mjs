@@ -18,6 +18,7 @@ import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
+import { fetchMachine, machineOf, startMachine } from "./machine-app.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
@@ -132,17 +133,32 @@ async function begin() {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
     addEventListener("pagehide", keep);
   } else runner = h.run(opened);
+  // An app whose own code names a machine (machine-app.mjs) has that machine run in this holospace, every
+  // part fetched by its label and taken only if it is that label, and its View is answered by the machine:
+  // a request is a command line, the answer what the machine printed before its prompt came back.
+  const machineName = await machineOf(opened);
+  let machine = null;
+  if (machineName !== null) {
+    say("run-state", `It names a machine, ${machineName.slice(0, 19)}…: fetching its parts by label.`);
+    const started = performance.now();
+    const parts = await fetchMachine(machineName, { from: new URL("./machine/dist/kappa/", location.href).href });
+    machine = await startMachine(parts);
+    state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, totalMs: Math.round(performance.now() - started) };
+    say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
+    addEventListener("pagehide", () => machine.stop());
+  }
+  const answer = machine !== null ? (request) => machine.run(request) : async (request) => (await runner.step(request)).at(-1) ?? "";
   // The running app: its own View, sealed off from this page and from the network.
   if (opened.view) {
     const view = $("view");
-    serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
+    serveIntents(view, answer);
     serveHeight(view);
     serveTheme(view);
     view.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
-  window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
+  window.holospace.ask = machine !== null ? answer : (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
 
   /**
    * Interface 7. The holospace judges the bytes itself: the launch verdict, then the proof record,

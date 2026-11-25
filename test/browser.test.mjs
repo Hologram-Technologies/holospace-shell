@@ -1649,6 +1649,55 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// A machine-backed app: holo-linux's own code names Alpine by the label of its machine record (machine-app.mjs). The
+// holospace verifies the app, fetches every part of the machine by its label, resumes it, and answers the app's View
+// from it; a part whose bytes are not its label is refused. Needs machine/dist (npm run machine).
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app whose code names a machine runs it in its holospace, and its View is answered by Alpine`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
+      const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
+      const opened = Date.now();
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 120_000 });
+      const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine }));
+      assert.equal(state.error, null);
+      assert.equal(state.verdict, "verified");
+      assert.equal(state.machine?.name, built, "the app names the machine this shell built");
+      assert.equal(state.machine.arch, "x86_64");
+      console.log(`# ${name}: holo-linux verified and its Alpine running ${Date.now() - opened} ms after the page was opened (machine: fetch ${state.machine.fetchMs}, check ${state.machine.checkMs}, emulator ${state.machine.loadMs}, resume ${state.machine.resumeMs})`);
+
+      // The View's requests reach the machine: a command line in, what it printed out.
+      const asked = Date.now();
+      const release = await page.evaluate(() => window.holospace.ask("cat /etc/alpine-release; uname -m; echo sum=$((40+2))"));
+      assert.equal(release, "3.24.4\nx86_64\nsum=42");
+      console.log(`# ${name}: the app's first command answered by Alpine in ${Date.now() - asked} ms`);
+      const kept = await page.evaluate(async () => { await window.holospace.ask("echo kept-$((6*7)) > /root/kept.txt"); return window.holospace.ask("cat /root/kept.txt"); });
+      assert.equal(kept, "kept-42", "the machine keeps what an earlier command did");
+
+      // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
+      const view = page.frameLocator("#view");
+      await view.locator("#request").fill("apk --version");
+      await view.locator("#submit").click();
+      await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
+
+      // A part that is not its label is refused, and nothing runs.
+      const refused = await page.evaluate(async (name) => {
+        const { fetchMachine } = await import("./machine-app.mjs");
+        const from = new URL("./machine/dist/kappa/", location.href).href;
+        const fetchBytes = async (at) => { const bytes = new Uint8Array(await (await fetch(at)).arrayBuffer()); if (bytes.length > 1000) bytes[bytes.length >> 1] ^= 1; return bytes; };
+        try { await fetchMachine(name, { from, fetchBytes }); return null; } catch (error) { return error.code; }
+      }, built);
+      assert.equal(refused, "machine.altered");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
 // replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {

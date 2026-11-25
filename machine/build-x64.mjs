@@ -105,12 +105,29 @@ export async function buildX64(base, { pinning = false } = {}) {
   await writeFile(at("./dist/x64-emulator.mjs"), files["emulator.mjs"]);
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
   console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
+  const prompt = (out.slice(out.indexOf("devcontainer ready")).match(/\n([^\n]*?[#$] )/) ?? [, ""])[1];
+  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt });
+  console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
     arch: x64.arch,
     emulator: { module: "x64-emulator.mjs", wasm: "x64-emulator.wasm", sha256: x64.files["emulator.wasm"].sha256 },
     snapshot: { file: "x64-snapshot.gz", name: `blake3:${blake3Hex(new Uint8Array(packed))}`, packed: packed.length, sha256: found.sha256, bytes: found.bytes },
-    prompt: (out.slice(out.indexOf("devcontainer ready")).match(/\n([^\n]*?[#$] )/) ?? [, ""])[1],
+    prompt,
+    machine: record,
   };
+}
+
+// The machine as content: every part in machine/dist/kappa/ under the 64 hex of its own BLAKE3 label,
+// and one record naming the parts by label. The record's label names the whole machine, so an app that
+// names it pins the emulator and the snapshot byte for byte, and a page takes each part only if it is
+// its label. Keys are sorted and the JSON has no spacing, so the same machine is always the same label.
+const label = (bytes) => `blake3:${blake3Hex(new Uint8Array(bytes))}`;
+async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt }) {
+  await mkdir(at("./dist/kappa"), { recursive: true });
+  const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
+  const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/1", snapshot: { bytes, packed: await put(packed), sha256: whole } };
+  const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));
+  return put(Buffer.from(canonical(record), "utf8"));
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
