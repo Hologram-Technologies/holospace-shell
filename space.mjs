@@ -14,7 +14,7 @@
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
-import { STORE_LOCK, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveTheme } from "./holospace.mjs";
+import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
@@ -139,6 +139,8 @@ async function begin() {
   const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   // An older app's real interface is its publisher's card: asked for now, beside the app's bytes, and adopted as its View (adopt.mjs).
   const adopting = published ? adoptedView(published) : Promise.resolve(null);
+  // Whether this page has itself seen these bytes at that address: the app's own store is named by it (ownerOf).
+  let seenThere = bySha !== null;
   if (bytes === null) {
     const from = asked.get("holo") ?? (store ? new URL(address.slice(7), store).href : null);
     if (from) {
@@ -150,6 +152,7 @@ async function begin() {
         bytes = new Uint8Array(await response.arrayBuffer());
         if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
       }
+      seenThere = from === asked.get("holo");
     } else {
       // No address to fetch from: the person gives the file. How the bytes arrive changes nothing about
       // whether they are taken: the label in the link decides, and other bytes are refused, as for a fetch.
@@ -203,7 +206,7 @@ async function begin() {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
     addEventListener("pagehide", keep);
   } else runner = h.run(opened);
-  // The running app: its own View, sealed off from this page and from the network.
+  // The running app: its own View (or its publisher's, adopted), sealed off from this page, with the network a web page has and its own store.
   const adopted = await adopting;
   if (adopted) {
     state.adopted = adopted.adopted;
@@ -211,7 +214,10 @@ async function begin() {
   }
   if (opened.view || adopted) {
     const view = $("view");
+    const kept = appStore(await ownerOf(address, published, seenThere));
+    const local = await kept.entries("local").catch(() => ({}));
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
+    serveStore(view, kept);
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
@@ -224,7 +230,7 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view));
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local });
     $("mount").hidden = false;
   } else {
     state.shown = true;
@@ -335,6 +341,27 @@ async function begin() {
     if (embedded) addEventListener("message", (event) => { if (event.source === window.parent && event.data?.holospaceHostIde === "toggle") toggleIde(); });
   }
   report();
+}
+
+/**
+ * Who an app is, for its own store: the folder its holo is published from, as a web page's origin names its storage,
+ * so each new build published there keeps the app's data, and nothing published anywhere else can read it. The folder
+ * counts only once this page has seen these very bytes at that address (fetched there now, or remembered from a
+ * visit that did); bytes this browser holds that were never seen there are checked there once, and an app with no
+ * address, or whose address does not serve it, is named by its own label, so its store is its alone.
+ */
+async function ownerOf(address, published, seenThere) {
+  if (published === null) return address;
+  const folder = new URL("./", published).href;
+  const SEEN = `holospace-seen:${address}`;
+  let seen = [];
+  try { seen = JSON.parse(localStorage.getItem(SEEN) ?? "[]"); } catch { seen = []; }
+  if (!seenThere && !seen.includes(published)) {
+    seenThere = await fetch(published, { cache: "no-store" }).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => b !== null && labelOf(new Uint8Array(b)) === address).catch(() => false);
+  }
+  if (!seenThere && !seen.includes(published)) return address;
+  if (!seen.includes(published)) try { localStorage.setItem(SEEN, JSON.stringify([...seen, published].slice(-8))); } catch { /* not remembered: checked again next time */ }
+  return folder;
 }
 
 /** An app named by `sha256:<hex>` (the Prism index's names), fetched from `from` and taken only if its bytes are that name. */

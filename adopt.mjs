@@ -3,7 +3,7 @@
 // An app made from the older PrismPM template carries only the template's default View in its holo: its real
 // interface is the card its site draws (site/card.html, card.mjs, card.css), which that site runs against the app
 // it loads itself. Here the holospace takes the publisher's page and its card, and runs them as the app's View:
-// in the same sealed frame every View gets (no network, no storage, no navigation), with the card's one call,
+// in the same sealed frame every View gets (the network a web page has, its own store, no navigation), with the card's one call,
 // app.dispatch, answered by the verified app this holospace runs, through the intent channel.
 //
 // Trust does not move: the answers are the verified model's, whatever draws them. The page is the publisher's and
