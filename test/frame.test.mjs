@@ -30,9 +30,9 @@ test("the change to frame.mjs adds the host's two attributes and keeps the frame
   assert.match(text, /\/\^https:\\\/\\\/\/\.test\(get\("ide"\) \?\? ""\) \? get\("ide"\) : ""/, "any other ide is still an https address or nothing");
   // Home is Prism Foundry's mark: a prism of three faces, drawn as vectors in the bar's colour, sharp at any size.
   assert.match(text, /<a id="home"[^>]*aria-label="Prism: home"[^>]*><svg class="mark fill" viewBox="0 0 100 100"[^>]*><path d="M50 8 L50 60 L8 86 Z"\/><path d="M50 8 L92 86 L50 60 Z" fill-opacity="0\.6"\/><path d="M8 86 L50 60 L92 86 Z" fill-opacity="0\.3"\/><\/svg><\/a>/);
-  // The mark leads to the Prism App Store; the address bar still resolves at home (Holo Search, or the host).
-  assert.match(text, /<a id="home"[^>]*href="\$\{e\.store\}"/, "the mark leads to the store");
-  assert.match(text, /const STORE = "https:\/\/uor-foundation\.github\.io\/prism-app-store\/";/, "the store is the Prism App Store unless a page names another");
+  // The mark leads to Prism Foundry; the address bar still resolves at home (Holo Search, or the host).
+  assert.match(text, /<a id="home"[^>]*href="\$\{e\.mark\}"/, "the mark leads to Foundry");
+  assert.match(text, /const MARK = "https:\/\/uor-foundation\.github\.io\/foundry\/";/, "the mark is Prism Foundry unless a page names another");
   assert.match(text, /<form id="address"[^>]*action="\$\{e\.home\}"/, "the address bar resolves at home");
 });
 
