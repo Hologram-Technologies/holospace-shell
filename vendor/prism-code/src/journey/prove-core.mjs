@@ -9,8 +9,10 @@
  * the axioms it rests on are among those it declares and Lean's three standard ones.
  */
 import { kappa } from '../blake3.mjs';
-import { loadLibrary } from '../vendor/kernel-path/emit.mjs';
-import { plan } from '../vendor/kernel-path/plan.mjs';
+import { emitter, loadLibrary } from '../vendor/kernel-path/emit.mjs';
+import { lower } from '../vendor/kernel-path/lower.mjs';
+import { COVERED } from '../vendor/kernel-path/plan.mjs';
+import { bindLines, inadmissible, numbering, proofsBundle, proofsKey, readBundle } from './proof-cache.mjs';
 import { judgeDeclarations } from '../vendor/kernel-path/declarations.mjs';
 import { lexleanDeclare } from './lexlean-core.mjs';
 import { admitBytes } from './toolchain.mjs';
@@ -125,44 +127,141 @@ export function verdictOf(th) {
 /**
  * Prove every theorem of a model from its semantic snapshot, on an open kernel `k`. `known` is the verdicts the
  * caller kept, by Merkle key; a theorem found there is not judged again, and `keep`, when given, is handed the map
- * after new verdicts were added. Resolves
- * `{ ok, theorems: [{ name, key, proof, declared, axioms, status, remembered, ms }], declarations, judged, remembered, resumed, ms, refusal? }`.
+ * after new verdicts were added. `proofs`, `{ get(key), put?(key, bytes) }`, is where the model's proofs are kept
+ * by their key (proof-cache.mjs): a bundle it gives is judged by the kernel now, each theorem held to its statement,
+ * in place of finding the proofs. A bundle the kernel does not accept whole, or under which a theorem would not be
+ * proved, is set aside (`setAside` says why) and the proofs are found as ever. When a proof was found for every
+ * theorem and the kernel accepted them all, they are handed to `put`. Resolves
+ * `{ ok, theorems: [{ name, key, proof, declared, axioms, status, remembered, given, ms }], declarations, judged, remembered, given, resumed, ms, setAside?, refusal? }`.
  *
  * A proof found here may rest on fewer axioms than the Lean text LexLean writes; that is proved, and said. When the
  * kernel refuses one theorem's proof, that theorem is set aside as not proved and the rest are judged again, so one
  * false theorem never hides the others.
  */
-export async function proveSnapshot(snapshot, k, { known = new Map(), keep = null } = {}) {
+export async function proveSnapshot(snapshot, k, { known = new Map(), keep = null, proofs = null } = {}) {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   let p;
   try {
-    p = plan(snapshot, k.library, { hash: (s) => kappa(enc.encode(s)) });
+    p = planOnce(snapshot, k.library, { hash: (s) => kappa(enc.encode(s)) });
   } catch (error) {
-    return { ok: false, theorems: [], declarations: 0, judged: 0, remembered: 0, ms: elapsed(), refusal: error.message.replace(/^lower: /, '') };
+    return { ok: false, theorems: [], declarations: 0, judged: 0, remembered: 0, given: 0, ms: elapsed(), refusal: error.message.replace(/^lower: /, '') };
   }
   const theorems = p.theorems.map((th) => {
     const v = th.status ? null : known.get(th.key);
-    return { name: th.name, key: th.key, proof: th.proof, declared: th.declared, axioms: v?.axioms ?? null, status: th.status, remembered: !!v, ms: v?.ms ?? null };
+    return { name: th.name, key: th.key, proof: th.proof, declared: th.declared, axioms: v?.axioms ?? null, status: th.status, remembered: !!v, given: false, ms: v?.ms ?? null };
   });
+  const named = (n) => theorems.find((t) => t.name === n);
   let todo = theorems.filter((t) => !t.status && !t.remembered).map((t) => t.name);
   const judged = todo.length;
+  const counts = () => ({ declarations: p.declarations, judged, remembered: theorems.filter((t) => t.remembered).length, given: theorems.filter((t) => t.given).length });
+  // Proofs found before, here or elsewhere, by the model's key: judged by the kernel now, never taken on their word.
+  const key = proofs && k.labels ? proofsKey({ semanticId: snapshot?.semantic_id, kernel: k.labels.kernel, library: k.labels.library, lowering: LOWERING_LABEL }) : null;
+  let setAside = null;
+  if (key && todo.length) {
+    let bytes = null;
+    try { bytes = await proofs.get(key); } catch { /* a store that cannot be read gives nothing */ }
+    const checked = await checkGiven(p, k, todo, bytes, key);
+    // Under the bundle's proofs every theorem must be proved within its declared axioms, or the proofs are found here.
+    const short = checked.ok ? todo.filter((n) => !verdictOf({ axioms: checked.axioms[n] ?? null, declared: named(n).declared }).startsWith('proved')) : [];
+    if (checked.ok && short.length === 0) {
+      for (const n of todo) Object.assign(named(n), { axioms: checked.axioms[n], ms: checked.ms, given: true });
+      for (const n of todo) known.set(named(n).key, { axioms: checked.axioms[n], ms: checked.ms });
+      todo = [];
+    } else setAside = checked.ok ? `under the proofs kept for this model, ${short.length} theorems would rest on axioms they do not declare` : checked.reason;
+  }
+  const asked = todo.length;
   while (todo.length) {
-    const t0 = performance.now(), r = k.check(p.file(todo)), ms = Math.round((performance.now() - t0) / todo.length);
+    const file = p.file(todo);
+    for (const [n, why] of file.missed) named(n).status = why;
+    todo = todo.filter((n) => !file.missed.has(n));
+    if (!todo.length) break;
+    const t0 = performance.now(), r = k.check(file.text), ms = Math.round((performance.now() - t0) / todo.length);
     if (r.exit === 0) {
-      for (const n of todo) { const t = theorems.find((x) => x.name === n); t.axioms = r.axioms[n] ?? null; t.ms = ms; if (t.axioms) known.set(t.key, { axioms: t.axioms, ms }); }
+      for (const n of todo) { const t = named(n); t.axioms = r.axioms[n] ?? null; t.ms = ms; if (t.axioms) known.set(t.key, { axioms: t.axioms, ms }); }
+      // A proof of every theorem the prover covers was found in this run and accepted: the model's whole bundle, kept by its key.
+      const whole = todo.length === asked && theorems.every((t) => t.status || todo.includes(t.name));
+      if (key && whole && typeof proofs.put === 'function') {
+        try {
+          await proofs.put(key, proofsBundle({ key, semanticId: snapshot.semantic_id, kernel: k.labels.kernel, library: k.labels.library, lowering: LOWERING_LABEL, theorems: todo, lines: file.proofs }));
+        } catch { /* not kept: the next run finds them again */ }
+      }
       break;
     }
-    const named = /declaration '([^']+)'/.exec(r.output)?.[1];
-    const culprit = theorems.find((t) => t.name === named && todo.includes(t.name));
-    if (!culprit) return { ok: false, theorems, declarations: p.declarations, judged, remembered: theorems.filter((t) => t.remembered).length, ms: elapsed(), refusal: `Lean's kernel refused the lowered model: ${r.output}` };
+    const refused = /declaration '([^']+)'/.exec(r.output)?.[1];
+    const culprit = theorems.find((t) => t.name === refused && todo.includes(t.name));
+    if (!culprit) return { ok: false, theorems, ...counts(), ms: elapsed(), refusal: `Lean's kernel refused the lowered model: ${r.output}` };
     culprit.status = `not proved: Lean's kernel refused the proof found (${r.output.split('\n').slice(-1)[0].slice(0, 200)})`;
     todo = todo.filter((n) => n !== culprit.name);
   }
   if (judged && keep) await keep(known);
   for (const th of theorems) if (!th.status) th.status = verdictOf(th);
   const ok = theorems.length > 0 && theorems.every((t) => t.status.startsWith('proved'));
-  return { ok, theorems, declarations: p.declarations, judged, remembered: theorems.filter((t) => t.remembered).length, resumed: !!k.resumed, ms: elapsed() };
+  return { ok, theorems, ...counts(), resumed: !!k.resumed, ms: elapsed(), ...(setAside ? { setAside } : {}) };
+}
+
+/**
+ * A model lowered once, its declarations written once, and the proof of each theorem found only when it is asked
+ * for, and then once: the planner of vendor/kernel-path/plan.mjs, whose `plan` finds every proof as it plans and
+ * again as it writes them. Proofs a store gives are then never found at all.
+ *   p.theorems      -> [{ name, key, proof, declared, status }]; status is set for a proof kind not covered
+ *   p.declarations  -> how many declarations the lowering wrote; p.text, their lines
+ *   p.file(names)   -> { text, proofs, missed }: the declarations and the proofs of `names` (`proofs`, those lines
+ *                      alone), and each name no proof was found for, with why
+ */
+export function planOnce(snapshot, library, { hash = null } = {}) {
+  const em = emitter(library);
+  const lowered = lower(snapshot, em, { hash });
+  const text = em.lines(), mark = em.checkpoint();
+  const byName = new Map(lowered.theorems.map((th) => [th.name, th]));
+  const script = (th) => ({ name: th.name, ns: th.name.slice(0, th.name.lastIndexOf('.')), script: [{ kind: COVERED[th.proof] }], binders: [], raw: '', text: '' });
+  const theorems = lowered.theorems.map((th) => ({
+    name: th.name, key: th.key, proof: th.proof, declared: [...th.axioms].sort(),
+    status: COVERED[th.proof] ? null : `not proved: the proof kind ${th.proof} is not covered here yet`,
+  }));
+  return {
+    theorems, declarations: lowered.declared.length, text,
+    file(names) {
+      const missed = new Map();
+      for (const n of names) {
+        const before = em.checkpoint();
+        try { em.write(em.theorem(script(byName.get(n)))); } catch (e) { em.rollback(before); missed.set(n, `not proved: no proof found (${e.message})`); }
+      }
+      const lines = em.since(mark), proofs = lines.length ? `${lines.join('\n')}\n` : '';
+      em.rollback(mark);
+      return { text: text + proofs, proofs, missed };
+    },
+  };
+}
+
+/**
+ * The proofs of `todo` in a bundle (proof-cache.mjs), judged by the kernel `k` over the declarations of `p`, each
+ * held to its statement by a bind. Resolves `{ ok, axioms, ms }`, or `{ ok: false, reason }` for no bundle (reason
+ * null), or one that is not this model's, leaves a theorem out, has a line a proof may not have, or that the kernel
+ * does not accept whole.
+ */
+async function checkGiven(p, k, todo, bytes, key) {
+  if (!bytes) return { ok: false, reason: null };
+  const bundle = readBundle(bytes, key);
+  if (!bundle) return { ok: false, reason: 'the proofs kept for this model are not a bundle of its key' };
+  const missing = todo.filter((n) => !bundle.theorems.includes(n));
+  if (missing.length) return { ok: false, reason: `the proofs kept for this model leave out ${missing.length} theorems` };
+  const lines = !bundle.lines || bundle.lines.endsWith('\n') ? bundle.lines : `${bundle.lines}\n`;
+  const wrong = inadmissible(lines, numbering(k.library, p.text).top);
+  if (wrong) return { ok: false, reason: `the proofs kept for this model are refused: ${wrong}` };
+  let binds;
+  try {
+    binds = bindLines(todo, numbering(k.library, p.text, lines));
+  } catch {
+    return { ok: false, reason: 'the proofs kept for this model do not read' };
+  }
+  const t0 = performance.now();
+  const r = k.check(p.text + lines + binds);
+  const ms = Math.round((performance.now() - t0) / todo.length);
+  if (r.exit !== 0) return { ok: false, reason: `Lean's kernel refused the proofs kept for this model (${r.output.split('\n').slice(-1)[0].slice(0, 200)})` };
+  const unbound = todo.filter((n) => !r.axioms[n] || !r.axioms[`LexBind.${n}`]);
+  if (unbound.length) return { ok: false, reason: `the kernel reported nothing for ${unbound.length} of the proofs kept for this model` };
+  return { ok: true, axioms: r.axioms, ms };
 }
 
 /**
@@ -229,10 +328,13 @@ const recordedStatus = (status) => (status.startsWith('proved') ? 'proved' : /is
  * accepted none, or one that rests on other axioms) or `unsupported` (this prover finds no proof of that kind, so
  * nothing was judged). `refusal` is why the model could not be put to the kernel at all, or null; the theorems
  * are then none. `kernel` and `library` are the labels the kernel was opened with, or null.
+ *
+ * `proofs` is as `proveSnapshot` takes it: proofs kept by the model's key are judged in place of finding them. A
+ * bundle holds only proofs this prover finds, so the verdict is the same either way; only the time differs.
  */
-export async function kernelRecord(snapshot, k) {
+export async function kernelRecord(snapshot, k, { proofs = null } = {}) {
   if (k.resettable) k.reset();
-  const result = await proveSnapshot(snapshot, k);
+  const result = await proveSnapshot(snapshot, k, { proofs });
   const theorems = result.theorems
     .map((t) => {
       const status = recordedStatus(t.status);
@@ -259,12 +361,14 @@ export function reported(th) {
 /**
  * The prover the build asks (build-core.mjs, `prove`), over an open kernel. LexLean's own declarations are judged
  * when this LexLean writes them; otherwise the model is lowered here from its semantic snapshot. `known` and `keep`
- * are the verdicts kept, as `proveSnapshot` takes them.
- * Resolves `{ ok, theorems, via, declarations, judged, remembered, resumed, ms, message }`, each theorem as
+ * are the verdicts kept and `proofs` where proofs are kept by their key, as `proveSnapshot` takes them. With
+ * `record: false` no kernel-proof record is made: that is a second whole pass of the kernel, which only a caller that
+ * writes a holo needs; with `proofs`, it judges the proofs the first pass kept instead of finding them again.
+ * Resolves `{ ok, theorems, via, declarations, judged, remembered, resumed, ms, message, record? }`, each theorem as
  * `reported` gives it. A model the prover cannot put to the kernel is `ok: false` with every answer withheld: that
  * is a limit of the prover, and the message says so.
  */
-export function kernelProver(k, { known = new Map(), keep = null } = {}) {
+export function kernelProver(k, { known = new Map(), keep = null, record = true, proofs = null } = {}) {
   return async ({ files, snapshot, lexlean }) => {
     let result = null;
     let via = 'the semantic snapshot';
@@ -275,7 +379,7 @@ export function kernelProver(k, { known = new Map(), keep = null } = {}) {
     } else if (!declared.unsupported) {
       return { ok: false, theorems: [], via, message: 'LexLean refused the model, so it has no declarations.' };
     } else {
-      result = await proveSnapshot(snapshot, k, { known, keep });
+      result = await proveSnapshot(snapshot, k, { known, keep, proofs });
     }
     const theorems = result.theorems.map(reported);
     const common = { theorems, via, declarations: result.declarations, judged: result.judged, remembered: result.remembered, resumed: result.resumed === true, ms: result.ms };
@@ -283,7 +387,7 @@ export function kernelProver(k, { known = new Map(), keep = null } = {}) {
     const missed = theorems.filter((t) => t.status !== 'proved');
     if (missed.length) return { ok: false, ...common, message: `${missed.length} of ${theorems.length} theorems are not proved: ${missed.slice(0, 3).map((t) => `${t.theorem} (${t.detail.replace(/^not proved: /, '')})`).join('; ')}.` };
     // What the holo records is the verdict a re-proof reaches from the snapshot alone, so it is judged that way here.
-    return { ok: true, ...common, record: await kernelRecord(snapshot, k), message: `Lean's kernel accepted a proof of every one of the model's ${theorems.length} theorems over ${result.declarations} declarations, from ${via}, each within its declared axioms.` };
+    return { ok: true, ...common, ...(record ? { record: await kernelRecord(snapshot, k, { proofs }) } : {}), message: `Lean's kernel accepted a proof of every one of the model's ${theorems.length} theorems over ${result.declarations} declarations, from ${via}, each within its declared axioms.` };
   };
 }
 

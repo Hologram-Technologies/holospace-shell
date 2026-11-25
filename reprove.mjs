@@ -29,11 +29,13 @@ export function kernelPins(base = new URL("./lean-kernel/", import.meta.url)) {
 /**
  * reprove(holoBytes) -> { passed, theorems, semantic_id, kernel, library, reason }, with Lean's kernel opened
  * from its pins. `store` keeps admitted bytes ({ get(label), put(bytes) }); `fetch` and `load` are the page's
- * by default (a page imports the kernel's loader from a blob: address).
+ * by default (a page imports the kernel's loader from a blob: address). `proofs` ({ get(key), put(key, bytes) },
+ * stores.mjs storeProofs) gives the model's proofs by its key where a store holds them: the kernel judges them, each
+ * held to its statement, instead of finding them again, and sets aside any it does not accept.
  */
 const KEPT_ANSWERS = 64;
 
-export function pinnedReprover({ base, store = null, fetch = (url) => globalThis.fetch(url), load = loaderFromBlob } = {}) {
+export function pinnedReprover({ base, store = null, fetch = (url) => globalThis.fetch(url), load = loaderFromBlob, proofs = null } = {}) {
   const pins = kernelPins(base);
   let kernel = null;
   let queue = Promise.resolve();
@@ -48,7 +50,7 @@ export function pinnedReprover({ base, store = null, fetch = (url) => globalThis
         kernel ??= openKernelFrom(pins, { store, fetch, load, resettable: true });
         const opened = await kernel;
         opened.reset?.();
-        return await reprove(holoBytes, { kernel: opened });
+        return await reprove(holoBytes, { kernel: opened, proofs });
       } catch (error) {
         kernel = null; // a kernel that did not open is opened afresh next time
         answered.delete(label);
