@@ -1,5 +1,12 @@
-// Builds the x86-64 Linux machine's published snapshot: Hologram's own x86-64 core, booted once here to
-// its prompt. A visitor never boots it; the page resumes this snapshot.
+// Builds the x86-64 Linux machine's published snapshot: real Alpine Linux, booted once here on
+// Hologram's own x86-64 core, the way Alpine boots on a computer. A visitor never boots it; the page
+// resumes this snapshot.
+//
+// The one input besides the emulator is Alpine's official virt ISO, used only with the SHA-256 Alpine
+// publishes for it. Its own kernel and initramfs are taken out of it, and it is attached, as it is, as the
+// machine's disk. Alpine's init finds it as its boot media, installs Alpine's base packages from it,
+// mounts its modules (modloop) and starts OpenRC; this script then logs in as root, mounts the shared
+// workspace with Alpine's own mount, and takes the snapshot at the shell prompt.
 //
 //   node machine/build-x64.mjs          build it into machine/dist/, refusing a snapshot that is not the pinned one
 //   node machine/build-x64.mjs --pin    build, and record the snapshot's hash in machine/base.json
@@ -7,10 +14,9 @@
 // machine/build.mjs runs this as its last step. Run on its own, it adds its part to the manifest
 // machine/dist/machine.json already holds and leaves the rest as it is.
 //
-// The kernel is fetched from Hologram's published site and the root filesystem from Alpine's (its
-// official mini root filesystem, unmodified); each is used only with its pinned SHA-256. So is the emulator, with one exception: until the site publishes an emulator whose x86-64
-// machine can suspend and resume, HOLOGRAM_PKG names a folder holding a build of it (wasm-pack's output),
-// and those files are used only if they have the pinned SHA-256 all the same.
+// The emulator is used only with its pinned SHA-256 too. Until Hologram's site publishes an emulator with
+// this x86-64 core (its x87 unit and the initramfs boot), HOLOGRAM_PKG names a folder holding a build of it
+// (wasm-pack's output), and those files are used only if they have the pinned SHA-256 all the same.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -53,28 +59,38 @@ export async function buildX64(base, { pinning = false } = {}) {
 
   const emulator = await import(pathToFileURL(at("./cache/x64-emulator.mjs")).href);
   await emulator.default({ module_or_path: files["emulator.wasm"] });
-  const image = new emulator.DevcontainerImage();
-  image.add_layer("application/vnd.oci.image.layer.v1.tar+gzip", new Uint8Array(files["layer.tar.gz"]));
-  const machine = emulator.X64Workspace.boot_devcontainer(new Uint8Array(gunzipSync(files["kernel.gz"])), image.assemble_bootable(x64.disk_bytes));
+  const iso = new Uint8Array(files["alpine.iso"]);
+  const kernel = vmlinuxOf(isoFile(iso, "boot/vmlinuz-virt"));
+  const initrd = isoFile(iso, "boot/initramfs-virt");
+  const machine = emulator.X64Workspace.bootWithInitrd(kernel, initrd, iso, x64.cmdline);
 
   const dec = new TextDecoder();
   const enc = new TextEncoder();
   const started = performance.now();
   let out = "";
   let chunks = 0;
-  for (;;) {
-    if (machine.run(CHUNK)) throw new Error("the x86-64 machine halted before a prompt:\n" + out.slice(-400));
-    chunks++;
-    let delta = dec.decode(machine.terminal_delta());
-    // The shell asks the terminal where the cursor is and waits for the answer.
-    if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
-    out += delta;
-    // The prompt, once the init says it is ready. The kernel may log a line right after it, so the
-    // prompt is looked for as a line of its own, not only at the very end.
-    const ready = out.indexOf("devcontainer ready");
-    if (ready >= 0 && /\n[^\n]*[#$] /.test(out.slice(ready))) break;
-    if (performance.now() - started > 600_000) throw new Error("no prompt after ten minutes:\n" + out.slice(-400));
-  }
+  const LIMIT = 90 * 60_000;
+  // Run until `seen` holds for what was printed since `from`; the shell's cursor question is answered.
+  const until = (what, from, seen) => {
+    for (;;) {
+      if (machine.run(CHUNK)) throw new Error(`the machine halted before ${what}:\n` + out.slice(-600));
+      chunks++;
+      let delta = dec.decode(machine.terminal_delta());
+      if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
+      out += delta;
+      if (seen(out.slice(from))) return;
+      if (performance.now() - started > LIMIT) throw new Error(`no ${what} after ${LIMIT / 60_000} minutes:\n` + out.slice(-600));
+      if (chunks % 500 === 0) console.log(`x86-64: ${chunks * CHUNK / 1e9} billion instructions, ${Math.round((performance.now() - started) / 1000)} s`);
+    }
+  };
+  until("Alpine's login prompt", 0, (o) => /login: $/.test(o));
+  let mark = out.length;
+  machine.feed_input(enc.encode("root\n"));
+  until("root's shell", mark, (o) => /\n[^\n]*# $/.test(o));
+  // The shared workspace: Alpine's own 9p modules, from its modloop, and its own mount.
+  mark = out.length;
+  machine.feed_input(enc.encode("mkdir -p /workspace && mount -t 9p -o trans=virtio,version=9p2000.L hsworkspace /workspace && cd /workspace; echo workspace-$?\n"));
+  until("the workspace", mark, (o) => /workspace-0[^]*\n[^\n]*# $/.test(o));
   // The kernel's own notes (a process's stack depth, and the like) would land in the visitor's terminal
   // between their commands: keep only its emergencies on the console. dmesg still has the rest.
   const quiet = out.length;
@@ -87,7 +103,7 @@ export async function buildX64(base, { pinning = false } = {}) {
     out += delta;
     const after = out.slice(quiet);
     if (after.includes("console-quiet-42") && /console-quiet-42[^]*\n[^\n]*[#$] /.test(after)) break;
-    if (performance.now() - started > 600_000) throw new Error("the console was not quieted:\n" + out.slice(-400));
+    if (performance.now() - started > LIMIT) throw new Error("the console was not quieted:\n" + out.slice(-400));
   }
   // A little longer, so the snapshot is of a shell waiting at its prompt, not one still drawing it.
   for (let i = 0; i < 4; i++) { machine.run(CHUNK); chunks++; out += dec.decode(machine.terminal_delta()); }
@@ -105,7 +121,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   await writeFile(at("./dist/x64-emulator.mjs"), files["emulator.mjs"]);
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
   console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
-  const prompt = (out.slice(out.indexOf("devcontainer ready")).match(/\n([^\n]*?[#$] )/) ?? [, ""])[1];
+  const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
   const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt });
   console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
@@ -115,6 +131,48 @@ export async function buildX64(base, { pinning = false } = {}) {
     prompt,
     machine: record,
   };
+}
+
+/** A file of an ISO 9660 image, by its path (Rock Ridge names). */
+function isoFile(iso, wanted) {
+  const S = 2048;
+  const view = Buffer.from(iso.buffer, iso.byteOffset, iso.byteLength);
+  if (view.toString("ascii", 16 * S + 1, 16 * S + 6) !== "CD001") throw new Error("not an ISO 9660 image");
+  const nameOf = (rec) => {
+    const len = rec[32];
+    let name = rec.toString("ascii", 33, 33 + len).replace(/;1$/, "").replace(/\.$/, "");
+    for (let at = 33 + len + ((len & 1) === 0 ? 1 : 0); at + 4 <= rec[0]; ) {
+      const l = rec[at + 2];
+      if (l < 4) break;
+      if (rec.toString("ascii", at, at + 2) === "NM") name = rec.toString("utf8", at + 5, at + l);
+      at += l;
+    }
+    return name;
+  };
+  const find = (lba, size, path) => {
+    const [head, ...rest] = path;
+    for (let off = lba * S, end = off + size; off < end; ) {
+      const len = view[off];
+      if (len === 0) { off = (Math.floor(off / S) + 1) * S; continue; }
+      const rec = view.subarray(off, off + len);
+      if (!(rec[32] === 1 && rec[33] <= 1) && nameOf(rec) === head) {
+        const extent = rec.readUInt32LE(2), length = rec.readUInt32LE(10);
+        return rest.length ? find(extent, length, rest) : iso.subarray(extent * S, extent * S + length);
+      }
+      off += len;
+    }
+    throw new Error(`${wanted} is not in the ISO`);
+  };
+  const root = view.subarray(16 * S + 156, 16 * S + 190);
+  return find(root.readUInt32LE(2), root.readUInt32LE(10), wanted.split("/"));
+}
+
+/** The uncompressed kernel inside a bzImage: its gzip payload, as the x86 boot protocol places it. */
+function vmlinuxOf(bz) {
+  const b = Buffer.from(bz.buffer, bz.byteOffset, bz.byteLength);
+  const setup = (Math.max(b[0x1f1], 4) + 1) * 512;
+  const off = b.readUInt32LE(0x248), len = b.readUInt32LE(0x24c);
+  return new Uint8Array(gunzipSync(b.subarray(setup + off, setup + off + len)));
 }
 
 // The machine as content: every part in machine/dist/kappa/ under the 64 hex of its own BLAKE3 label,

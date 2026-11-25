@@ -79,32 +79,28 @@
     "cmdline": "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage"
   },
   "x64": {
-    "comment": "Alpine Linux (x86-64) on Hologram's own x86-64 core. Booted once by machine/build-x64.mjs to its prompt; what a visitor opens is a resume from that snapshot, the same bytes on every build. The root filesystem is Alpine's official mini root filesystem, unmodified, used only with the SHA-256 Alpine publishes for it; the kernel is Hologram's published amd64 devcontainer kernel (Linux 6.6), not Alpine's own. The emulator is Hologram's holospaces build with x86-64 suspend and resume (Hologram-Technologies/hologram pull requests 163 to 165); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
+    "comment": "Real Alpine Linux 3.24.4 (x86-64) on Hologram's own x86-64 core, booted the way Alpine boots on a computer: its own kernel and initramfs from its official virt ISO, the ISO itself as the boot disk, Alpine's init installing its base packages and starting OpenRC. machine/build-x64.mjs boots it once, logs in as root, mounts the shared workspace with Alpine's own mount, and snapshots the shell prompt; what a visitor opens is a resume from that snapshot. The ISO is used only with the SHA-256 Alpine publishes for it. The emulator is Hologram's holospaces build with the x86-64 core's x87 unit and initramfs boot (Hologram-Technologies/hologram, branch feat/x64-alpine-boot); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
     "source": "https://hologram-technologies.github.io/holospaces/",
     "arch": "x86_64",
     "files": {
       "emulator.mjs": {
         "path": "pkg/holospaces_web.js",
-        "sha256": "6d8cdc64ffea165d4d310be7eadd03d9422be6936cd3d59f78996879551f758b"
+        "sha256": "b281dd7207738be399136eb8652f70b4d011b742ab333ecab89a60ac861a4762"
       },
       "emulator.wasm": {
         "path": "pkg/holospaces_web_bg.wasm",
-        "sha256": "14e50ea462e6d28fcd488fd491730bca60fb35e681b47db42481456be0090813"
+        "sha256": "24d2f1d23a1ff91dfa836192cbdd4c292ebc1a5d64baa314033dce508dc78e33"
       },
-      "kernel.gz": {
-        "path": "devcontainer-x64-kernel.gz",
-        "sha256": "f5cad29692d7b08a3893b0ad1768d47125af32c2943467373b419c664afa2fcf"
-      },
-      "layer.tar.gz": {
-        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz",
-        "sha256": "cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012"
+      "alpine.iso": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
+        "sha256": "157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f"
       }
     },
-    "disk_bytes": 268435456,
     "snapshot": {
-      "sha256": "09a2bd8d041c3f4e0d05494dca19020df904965a204f11eb7ac62d705da18828",
-      "bytes": 55051047,
-      "instructions": 420000000
-    }
+      "sha256": "bf3471cbfda506ac943a7e23492f137f265af5a58071ab3b2d28a57ee400f3cc",
+      "bytes": 189345630,
+      "instructions": 6148000000
+    },
+    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 random.trust_cpu=on"
   }
 }

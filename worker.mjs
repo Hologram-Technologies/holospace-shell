@@ -208,6 +208,8 @@ async function openMachine(kind = "snapshot") {
     answer,
     holospace: stateOf(machineSpace),
     name: manifest.snapshot.name,
+    // The prompt the machine waits at, as its build recorded it.
+    prompt: manifest.prompt ?? null,
     trail: admitted.trail,
     fetchMs: Math.round(fetched - started),
     checkMs: Math.round(checked - fetched),

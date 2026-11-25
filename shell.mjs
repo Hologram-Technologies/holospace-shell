@@ -299,6 +299,8 @@ window.holospace.linux = { space: null, screen: "", timings: null, fs: workspace
 // Start the machine's worker and give it and the shell's worker the two ends of one channel. The
 // x86-64 machine has a worker of its own, which takes the same requests.
 let machineKindSeen = null;
+// The prompt the open machine waits at, printed when it is resumed: a resumed machine does not draw it again.
+let machinePrompt = "holospace:/workspace# ";
 async function startMachineWorker(kind = "riscv64") {
   machine = new Worker(kind === "v64" ? "./machine-v64-worker.mjs" : "./machine-worker.mjs", { type: "module" });
   machine.onmessage = ({ data }) => {
@@ -395,7 +397,8 @@ $("linux-x64").addEventListener("click", async () => {
       return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
     }
     await drawn;
-    print("holospace:/workspace# ");
+    machinePrompt = opened.prompt ?? "holospace:/workspace# ";
+    print(machinePrompt);
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
     showLinux(opened.holospace, `, Alpine Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
     term.focus();
@@ -461,7 +464,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
         note = `, ${Math.round(life.kept.storedBytes / 1e5) / 10} MB new of ${Math.round(life.kept.bytes / 1e6)} MB, ${life.kept.durable ? "stored" : "in memory"} in ${Math.round(performance.now() - started)} ms`;
       }
       if (life.answer === "resumed") {
-        if (!screen) print("holospace:/workspace# ");
+        if (!screen) print(machinePrompt);
         note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
       }
       say("linux-answer", `${action}: ${life.answer}`);
