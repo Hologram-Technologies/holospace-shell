@@ -6,7 +6,7 @@
 // its next load: no app is rebuilt.
 //
 // The contract (prism/frame/1):
-//   <prism-frame name address live repo home store purpose card identity ide
+//   <prism-frame name address live repo home purpose card identity ide
 //                verdict verdict-label fingerprint proof proof-url examples>
 //     <span slot="status">…</span>     optional: shown in the bar, e.g. "Update available"
 //   </prism-frame>
@@ -15,7 +15,7 @@
 // live      the app's canonical URL, which every share uses
 // repo      its source; the GitHub icon hides when absent
 // home      Holo Search: where the address bar resolves
-// store     the Prism App Store: where the Prism mark (the triangle) leads
+// (the Prism mark, the triangle, always leads to Prism Foundry; no attribute changes it)
 // purpose   one or more sentences; the first is the share text
 // card      the 1200 x 630 social card; live + "og.png" when absent
 // identity  the page's full verification details (default "#identity-title")
@@ -54,7 +54,7 @@
 const CSS = "/*CSS*/";
 const BRAND = "/*BRAND*/";
 const HOME = "https://uor-foundation.github.io/holo-search/";
-const STORE = "https://uor-foundation.github.io/prism-app-store/";
+const FOUNDRY = "https://uor-foundation.github.io/foundry/";
 // The Prism registry: the canonical kappa registry. Its index lists every
 // Prism app by its self-verifying address; every address bar reads it.
 const REGISTRY = "https://registry.uor.foundation/";
@@ -183,7 +183,7 @@ const markup = (e) => `
   <div class="canvas" aria-hidden="true"></div>
   <div class="bar"><div class="inner">
     <div class="start">
-      <a id="home" class="ghost icon" href="${e.store}" aria-label="Prism: home" title="Prism App Store"><svg class="mark fill" viewBox="0 0 100 100" width="20" height="20" aria-hidden="true" focusable="false"><path d="M50 8 L50 60 L8 86 Z"/><path d="M50 8 L92 86 L50 60 Z" fill-opacity="0.6"/><path d="M8 86 L50 60 L92 86 Z" fill-opacity="0.3"/></svg></a>
+      <a id="home" class="ghost icon" href="${FOUNDRY}" aria-label="Prism: home" title="Prism Foundry"><svg class="mark fill" viewBox="0 0 100 100" width="20" height="20" aria-hidden="true" focusable="false"><path d="M50 8 L50 60 L8 86 Z"/><path d="M50 8 L92 86 L50 60 Z" fill-opacity="0.6"/><path d="M8 86 L50 60 L92 86 Z" fill-opacity="0.3"/></svg></a>
     </div>
     <form id="address" class="address" role="search" action="${e.home}" method="get" autocomplete="off">
       <button id="trust" class="ghost icon inset trust wait" type="button" popovertarget="trust-panel" aria-label="Verifying this app" title="Verifying this app"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path class="body" d="M12 3 4 6v6c0 4.6 3.4 8.4 8 9 4.6-.6 8-4.4 8-9V6z" /><path class="wait" d="M8.5 12h.01M12 12h.01M15.5 12h.01" /><path class="ok" d="m8.5 12 2.5 2.5 4.5-5" /><path class="bad" d="M12 8v4.5M12 16h.01" /></svg></button>
@@ -407,7 +407,6 @@ function modelOf(get, title, base) {
   const name = get("name") ?? title;
   const slug = get("address") ?? slugOf(name);
   const home = get("home") ?? HOME;
-  const store = get("store") ?? STORE;
   const live = get("live") ?? base;
   const purpose = get("purpose") ?? "";
   const text = purpose ? `${name}: ${purpose.split(/(?<=\.)\s/)[0]}` : name;
@@ -417,7 +416,6 @@ function modelOf(get, title, base) {
     name,
     slug,
     home,
-    store,
     live: url.href,
     text,
     repo: get("repo") ?? "",
@@ -486,7 +484,7 @@ function placeUnder(frame, button, panel, name, rem, gap, side) {
 
 const Element = globalThis.HTMLElement ?? class {};
 class PrismFrame extends Element {
-  static observedAttributes = ["name", "address", "live", "repo", "home", "store", "purpose", "card", "identity", "ide", "open", "verdict", "verdict-label", "fingerprint", "proof", "proof-url", "examples", "stars"];
+  static observedAttributes = ["name", "address", "live", "repo", "home", "purpose", "card", "identity", "ide", "open", "verdict", "verdict-label", "fingerprint", "proof", "proof-url", "examples", "stars"];
 
   constructor() {
     super();
@@ -556,7 +554,7 @@ class PrismFrame extends Element {
     this.accountPanel();
     this.watchWindow();
     const home = this.$("home");
-    for (const type of ["pointerenter", "focus", "touchstart"]) home.addEventListener(type, () => speculate(this.data.store), { passive: true });
+    for (const type of ["pointerenter", "focus", "touchstart"]) home.addEventListener(type, () => speculate(FOUNDRY), { passive: true });
     // ide="here": the page that hosts the app opens the IDE itself.
     if (this.getAttribute("ide") === "here") {
       const ide = this.$("ide");
