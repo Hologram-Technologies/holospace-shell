@@ -30,8 +30,10 @@ test("the host is told the app's name, address and verdict, and nothing else", a
   assert.match(space, /new MutationObserver\(report\)\.observe\(frame, \{ attributes: true, attributeFilter: \["verdict", "name"\] \}\)/);
 });
 
-test("embedded, the app fills the page and immersive lets the host's photo through", async () => {
+test("embedded, the app fills the page and the host's window shows through in every theme", async () => {
   const page = await source("space.html");
-  assert.match(page, /html\.embedded #mount:not\(\[hidden\]\) \{ inset: 0; border-radius: 0; \}/);
-  assert.match(page, /html\.embedded\.immersive, html\.embedded\.immersive body \{ background: transparent; \}/);
+  assert.match(page, /html\.embedded #mount:not\(\[hidden\]\) \{ inset: 0; border-radius: 0; background: transparent; \}/);
+  assert.match(page, /html\.embedded, html\.embedded body \{ background: transparent; \}/);
+  // A scheme that differs from the host frame's makes the browser paint an opaque ground: normal, in every theme.
+  assert.match(page, /html\.framed\.embedded, html\.framed\.embedded\.dark \{ color-scheme: normal; \}/);
 });

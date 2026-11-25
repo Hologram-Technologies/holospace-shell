@@ -34,6 +34,8 @@ frame.setAttribute("home", new URL("./", location.href).href);
 // Embedded (#embed=1): the holospace is a window inside a host page that draws its own bar (Prism Foundry). The
 // frame is not drawn: the app fills the whole page, the host's theme is taken, and the host is told the app's name
 // and verdict so its bar can say them. Only what the link names changes this; the app is opened and judged as ever.
+// The holospace paints no ground, so the host's window shows through in every theme; the host frames it with
+// `color-scheme: normal` on the iframe, the scheme this page declares, or the browser paints an opaque ground.
 const embedded = new URLSearchParams(location.hash.slice(1)).get("embed") === "1" && window.parent !== window;
 const framed = embedded ? embed() : loadFrame().then(
   () => { document.body.prepend(frame); document.documentElement.classList.add("framed"); state.frame = { shown: true }; },
