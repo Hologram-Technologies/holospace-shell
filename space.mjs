@@ -13,6 +13,7 @@
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
+import { adoptedView } from "./adopt.mjs";
 import { STORE_LOCK, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
@@ -136,6 +137,8 @@ async function begin() {
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
   const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
+  // An older app's real interface is its publisher's card: asked for now, beside the app's bytes, and adopted as its View (adopt.mjs).
+  const adopting = published ? adoptedView(published) : Promise.resolve(null);
   if (bytes === null) {
     const from = asked.get("holo") ?? (store ? new URL(address.slice(7), store).href : null);
     if (from) {
@@ -201,7 +204,12 @@ async function begin() {
     addEventListener("pagehide", keep);
   } else runner = h.run(opened);
   // The running app: its own View, sealed off from this page and from the network.
-  if (opened.view) {
+  const adopted = await adopting;
+  if (adopted) {
+    state.adopted = adopted.adopted;
+    say("run-state", `${$("run-state").textContent} Its interface is its publisher's own, from ${adopted.adopted.from}, sealed off like any View; every answer is the verified app's.`);
+  }
+  if (opened.view || adopted) {
     const view = $("view");
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
     serveHeight(view);
@@ -216,7 +224,7 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(viewFiles(opened.view));
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view));
     $("mount").hidden = false;
   } else {
     state.shown = true;
