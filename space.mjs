@@ -78,11 +78,13 @@ function opensFromView(url) {
 
 // What the host's bar shows: the app's name, its address and the verdict, as the frame's bar would. Public facts only.
 // `shown` says the app's own page has drawn (its View has loaded, styled and in the host's look), so a host can keep
-// its window quiet until then rather than show a page that is not yet there.
+// its window quiet until then rather than show a page that is not yet there. `ide` says whether this holospace offers
+// its IDE and whether it is open ("none", "closed", "open"), so the host's bar can draw the IDE control the frame's
+// bar would.
 function report() {
   if (!embedded) return;
   const verdict = frame.getAttribute("verdict");
-  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "", shown: state.shown === true } }, "*");
+  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "", shown: state.shown === true, ide: state.ideChoice ? (document.documentElement.classList.contains("ide-open") ? "open" : "closed") : "none" } }, "*");
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
@@ -312,13 +314,19 @@ async function begin() {
   if (chosen !== null) {
     frame.setAttribute("ide", "here");
     // Pressed again while the IDE is open, it goes back to the app; the IDE stays loaded, so the next press is instant.
-    frame.addEventListener("prism-ide", async () => {
+    const toggleIde = async () => {
       const root = document.documentElement;
-      if (root.classList.contains("ide-open")) { root.classList.remove("ide-open"); return; }
-      if (state.ide?.label) { root.classList.add("ide-open"); return; }
-      await window.holospace.edit();
-    });
+      if (root.classList.contains("ide-open")) root.classList.remove("ide-open");
+      else if (state.ide?.label) root.classList.add("ide-open");
+      else await window.holospace.edit();
+      report();
+    };
+    frame.addEventListener("prism-ide", toggleIde);
+    // Embedded, the frame's bar is not drawn and the host's bar has the IDE control: it asks { holospaceHostIde:
+    // "toggle" }, heard from the framing window only, and is told the IDE's state by the next report.
+    if (embedded) addEventListener("message", (event) => { if (event.source === window.parent && event.data?.holospaceHostIde === "toggle") toggleIde(); });
   }
+  report();
 }
 
 /** An app named by `sha256:<hex>` (the Prism index's names), fetched from `from` and taken only if its bytes are that name. */

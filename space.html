@@ -50,6 +50,8 @@
   html.framed.embedded, html.framed.embedded.dark { color-scheme: normal; }
   html.embedded, html.embedded body { background: transparent; }
   html.embedded #mount:not([hidden]) { inset: 0; border-radius: 0; background: transparent; }
+  /* Embedded there is no bar above it: the IDE takes the whole window the host gives. */
+  html.embedded.ide-open #ide-mount:not([hidden]) { inset: 0; }
   /* The same rule one frame down: the app's page declares the theme's scheme (light, or dark for dark and immersive),
      so the app's frame is given that scheme, and an app that draws itself for immersive shows the host's photo. */
   html.embedded.dark #view { color-scheme: dark; }
