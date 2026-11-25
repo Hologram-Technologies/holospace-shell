@@ -83,10 +83,12 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   const listeners = new Set();
   let next = 0;
   let printed = "";
+  // Terminals open on the console (terminal()): while there is one, it answers the shell's questions.
+  let terminals = 0;
   process.onmessage = ({ data }) => {
     if (data.kind === "output") {
       // The shell asks the terminal where its cursor is and waits for the answer; there is no terminal here.
-      if (data.text.includes("\u001b[6n")) call("input", { text: "\u001b[1;1R" }).catch(() => {});
+      if (terminals === 0 && data.text.includes("\u001b[6n")) call("input", { text: "\u001b[1;1R" }).catch(() => {});
       printed += data.text;
       for (const listener of listeners) listener(data.text);
       return;
@@ -129,6 +131,18 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
     resumeMs: started.resumeMs,
     run: (command) => (queue = queue.then(() => answer(command), () => answer(command))),
     output: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    /**
+     * A terminal on the machine's console, for an editor's terminal panel: `write(text)` sends keys as they
+     * are, and `listener(text)` is given what the machine prints, starting with the last of what it has
+     * printed so far, so a terminal opened late shows the prompt. While one is open it answers the shell's
+     * cursor question itself, so this module stops answering it.
+     */
+    terminal: (listener) => {
+      terminals++;
+      listeners.add(listener);
+      listener(printed.slice(-4096));
+      return { write: (text) => call("input", { text: String(text) }), close: () => { if (listeners.delete(listener)) terminals--; } };
+    },
     stop: () => { process.terminate(); URL.revokeObjectURL(moduleUrl); },
   };
 }

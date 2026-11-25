@@ -1662,7 +1662,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
       const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
       const opened = Date.now();
-      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo`);
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&ide=${standIn.label}&source=${url}stand-in-ide/`);
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 120_000 });
       const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine }));
       assert.equal(state.error, null);
@@ -1684,6 +1684,22 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await view.locator("#request").fill("apk --version");
       await view.locator("#submit").click();
       await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
+
+      // The IDE opened in this holospace is handed the machine's console (holospaceHost.machine), which Prism IDE's
+      // terminal panel draws: keys written to it reach Alpine's tty, and what Alpine prints comes back as it is.
+      const ide = await page.evaluate(() => window.holospace.edit());
+      assert.equal(ide.error, undefined, JSON.stringify(ide));
+      const console_ = await page.evaluate(async () => {
+        const machine = window.holospaceHost.machine;
+        let seen = "";
+        const session = machine.terminal((text) => { seen += text; });
+        await session.write("echo console-$((7*6))\r");
+        for (let i = 0; i < 400 && !/console-42\r?\n/.test(seen); i++) await new Promise((done) => setTimeout(done, 25));
+        session.close();
+        return { arch: machine.arch, name: machine.name, seen };
+      });
+      assert.deepEqual([console_.arch, console_.name], ["x86_64", built]);
+      assert.match(console_.seen, /console-42\r?\n/, "a key written to the console is answered by Alpine's shell");
 
       // A part that is not its label is refused, and nothing runs.
       const refused = await page.evaluate(async (name) => {

@@ -7,7 +7,8 @@
 // own storage and the user's answers are kept under it. "Edit" loads Prism IDE by the IDE's own
 // label (ide.mjs) into a frame of this page and hands it this app's things, and nothing else:
 //
-//   window.holospaceHost = { space, app, files, run, view, replace, store }
+//   window.holospaceHost = { space, app, files, run, view, replace, store, machine }
+//   machine: null, or for an app that names a machine { name, arch, terminal(listener) -> { write, close } }
 //   app: { address, name, holo, from }: `from` is where the link says the app is published, or null
 //
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
@@ -199,6 +200,8 @@ async function begin() {
     // What this holospace grants the running app, for a page that shows it: null where the app is not a container.
     limits: container ? container.limits : null,
     store: Object.freeze({ get writable() { return h.store.writable; }, onWritable: (listener) => h.store.onWritable(listener), persisted: () => h.store.persisted(), persist: () => h.store.persist() }),
+    // The machine the app names, when it names one: its console, for the IDE's terminal panel. Null otherwise.
+    machine: machine === null ? null : Object.freeze({ name: machineName, arch: state.machine.arch, terminal: (listener) => machine.terminal(listener) }),
   });
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.
