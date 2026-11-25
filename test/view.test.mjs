@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openApp } from "../open.mjs";
-import { VIEW_MAXIMUM, VIEW_POLICY, viewDocument, viewFiles } from "../view.mjs";
+import { VIEW_MAXIMUM, VIEW_POLICY, serveHeight, serveIntents, viewDocument, viewFiles } from "../view.mjs";
 import { bytes, kernels, pinned } from "./helpers.mjs";
 
 const textOf = (view) => ({ entry: view.entry, files: Object.fromEntries([...view.files].map(([name, b]) => [name, new TextDecoder().decode(b?.content ?? b)])) });
@@ -114,4 +114,42 @@ test("a View is told the frame's theme: its document asks for it and says which 
   assert.ok(html.includes('parent.postMessage({ holospaceAsks: "theme" }, "*")'), "the document asks for the theme");
   assert.ok(html.includes("holospaceThemed"), "the document says which theme its page shows");
   assert.ok(html.indexOf("holospaceAsks") < html.indexOf("window.mine"), "it asks before the View's own script runs");
+});
+
+// A page can hand these functions to a page in another window: the holospace gives its IDE serveIntents, and the IDE's
+// preview frame is in the IDE's window. The View posts to its parent, so the listener is on the frame's own window,
+// never on the window this module was loaded in; the IDE's preview otherwise waits forever for its first answer.
+test("a View's intents and height are heard in the window that holds its frame, not the one that loaded view.mjs", async () => {
+  const scope = new EventTarget();
+  const replies = [];
+  const view = { postMessage: (message) => replies.push(message) };
+  const frame = { ownerDocument: { defaultView: scope }, contentWindow: view, style: {} };
+  const message = (data, source = view) => Object.assign(new Event("message"), { data, source });
+  const heard = [];
+  const stop = serveIntents(frame, async (payload) => { heard.push(payload); return `answer to ${payload}`; });
+  const stopHeight = serveHeight(frame);
+  globalThis.dispatchEvent?.(message({ holospaceIntent: 1, body: JSON.stringify({ version: 1, name: "application.invoke", payload: "elsewhere" }) }));
+  scope.dispatchEvent(message({ holospaceIntent: 2, body: JSON.stringify({ version: 1, name: "application.invoke", payload: "new" }) }));
+  scope.dispatchEvent(message({ holospaceIntent: 3, body: "{}" }, {}));
+  scope.dispatchEvent(message({ holospaceHeight: 512 }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(heard, ["new"], "only the frame's own window, and only its View, is heard");
+  assert.deepEqual(replies, [{ holospaceIntent: 2, ok: true, output: "answer to new" }]);
+  assert.equal(frame.style.height, "512px");
+  stop();
+  stopHeight();
+  scope.dispatchEvent(message({ holospaceIntent: 4, body: JSON.stringify({ version: 1, name: "application.invoke", payload: "after" }) }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(heard, ["new"], "a stopped channel hears nothing");
+});
+
+// The other half: the answer is posted by the code that serves the frame, so its source is that code's window, which
+// may be above the View's parent. The View's shim takes answers and the theme from its parent or a window above it,
+// and from nothing beside or below it.
+test("a View takes answers from the window that holds it or one above, never from a sibling", () => {
+  const html = viewDocument({ entry: "index.html", files: { "index.html": "<!doctype html><html><head></head><body></body></html>" } });
+  const shim = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.match(shim, /for \(let at = parent; ; at = at\.parent\)/, "the shim walks up from its parent");
+  assert.doesNotMatch(shim, /event\.source !== parent/, "no listener of the shim insists on the parent alone");
+  assert.equal(shim.match(/!above\(event\.source\)/g)?.length, 2, "both of its listeners use the same rule");
 });
