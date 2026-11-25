@@ -294,6 +294,8 @@ async function begin() {
   }).catch(() => { try { return JSON.parse(localStorage.getItem(KEPT_IDE)); } catch { return null; } });
   const chosen = chooseIde({ label: asked.get("ide"), source: asked.get("source"), store: asked.get("store") }, pageDefault);
   state.ideChoice = chosen;
+  // The host's bar may have been told before the IDE was chosen: tell it again, now that it is known.
+  report();
   const edit = $("edit");
   edit.hidden = chosen === null;
   window.holospace.edit = async () => {
