@@ -21,12 +21,12 @@ test("the host's theme is taken from the framing window alone, and only a known 
   assert.match(body, /root\.classList\.add\("framed", "embedded", "dark"\)/, "dark until the host says otherwise");
 });
 
-test("the host is told the app's name, address and verdict, and nothing else", async () => {
+test("the host is told the app's name, address, verdict and whether its page has drawn, and nothing else", async () => {
   const space = await source("space.mjs");
   const body = space.slice(space.indexOf("function report()"), space.indexOf("new MutationObserver(report)"));
   assert.match(body, /if \(!embedded\) return;/);
   const sent = /postMessage\(\{ holospace: \{ ([^}]*) \} \}/.exec(body)?.[1] ?? "";
-  assert.deepEqual(sent.split(",").map((part) => part.trim().split(":")[0]), ["name", "address", "verdict", "label"]);
+  assert.deepEqual(sent.split(",").map((part) => part.trim().split(":")[0]), ["name", "address", "verdict", "label", "shown"]);
   assert.match(space, /new MutationObserver\(report\)\.observe\(frame, \{ attributes: true, attributeFilter: \["verdict", "name"\] \}\)/);
 });
 

@@ -77,10 +77,12 @@ function opensFromView(url) {
 }
 
 // What the host's bar shows: the app's name, its address and the verdict, as the frame's bar would. Public facts only.
+// `shown` says the app's own page has drawn (its View has loaded, styled and in the host's look), so a host can keep
+// its window quiet until then rather than show a page that is not yet there.
 function report() {
   if (!embedded) return;
   const verdict = frame.getAttribute("verdict");
-  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "" } }, "*");
+  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "", shown: state.shown === true } }, "*");
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
@@ -203,8 +205,20 @@ async function begin() {
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
+    // The View says it has loaded by its first height (sent on its page's load, styles and images in), from that
+    // frame only: the app is then shown, and the host is told.
+    const drawn = (event) => {
+      if (event.source !== view.contentWindow || !Number.isFinite(event.data?.holospaceHeight)) return;
+      removeEventListener("message", drawn);
+      state.shown = true;
+      report();
+    };
+    addEventListener("message", drawn);
     view.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
+  } else {
+    state.shown = true;
+    report();
   }
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
   window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
