@@ -1705,6 +1705,21 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([console_.arch, console_.name], ["x86_64", built]);
       assert.match(console_.seen, /console-42\r?\n/, "a key written to the console is answered by Alpine's shell");
 
+      // The machine's network (machine-net.mjs): Alpine's own apk installs a package over it, from the
+      // machine's BLAKE3-named mirror, and the package runs.
+      const installed = Date.now();
+      const apk = await page.evaluate(async () => {
+        let seen = "";
+        const session = window.holospaceHost.machine.terminal((text) => { seen += text; });
+        await session.write("apk add htop >/dev/null 2>&1; echo apk-$?; htop --version | head -1\r");
+        for (let i = 0; i < 7200 && !/apk-\d+[\s\S]*htop[^\n]*\n|apk-[1-9]/.test(seen); i++) await new Promise((done) => setTimeout(done, 50));
+        session.close();
+        return { seen: seen.slice(-300), net: (await window.holospace.machineStatus()).net };
+      });
+      assert.match(apk.seen, /apk-0\r?\nhtop 3\.[^\n]*\n/, JSON.stringify(apk));
+      assert.ok(apk.net.fromMirror > 0, "the packages came from the mirror");
+      console.log(`# ${name}: apk add htop over the machine's network in ${Date.now() - installed} ms (${JSON.stringify(apk.net)})`);
+
       // A part that is not its label is refused, and nothing runs.
       const refused = await page.evaluate(async (name) => {
         const { fetchMachine } = await import("./machine-app.mjs");

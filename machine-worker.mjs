@@ -1,11 +1,13 @@
-// The Linux machine's own worker. It holds the emulator (Hologram's, as published) and nothing else:
-// no kernel of ours, no storage, no network. It starts either by resuming a snapshot the shell fetched
+// The Linux machine's own worker. It holds the emulator (Hologram's, as published) and the machine's
+// network (machine-net.mjs), and nothing else: no kernel of ours, no storage. It starts either by resuming a snapshot the shell fetched
 // or took from its store and checked, or by booting Holo Linux from a kernel and root the shell fetched
 // and checked; it suspends and resumes only when told to.
 // Whether a suspend or resume is allowed is decided before a message reaches this worker, by the
 // lifecycle kernel. A snapshot it takes is handed to the shell to keep; nothing is kept here.
 import { checkPath } from "./workspace.mjs";
 import { machinePieces } from "./machine-pieces.mjs";
+import { machineNet } from "./machine-net.mjs";
+import { labelOf } from "./store.mjs";
 
 const enc = new TextEncoder();
 const CURSOR_QUERY = "\u001b[6n";
@@ -23,6 +25,31 @@ let timer = null;
 // is watched for that prompt.
 const BUSYBOX_PROMPT = /holospace:\/workspace# $/;
 let toBash = null;
+// The machine's network (machine-net.mjs), when its machine has a card; its fetches out go to the page.
+let net = null;
+const outbound = new Map();
+let nextOut = 0;
+function connectNet(mirror, from) {
+  if (typeof machine?.egress_outbound !== "function") return;
+  const object = async (label) => {
+    const response = await fetch(new URL(label.slice(7), from).href);
+    if (!response.ok) throw new Error(`${label} answered ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (labelOf(bytes) !== label) throw new Error(`${label} is not what its name names`);
+    return bytes;
+  };
+  // The page fetches out (the router extension lives on the page's thread, not a worker's).
+  const fetchOut = (url) => new Promise((resolve) => {
+    const fid = ++nextOut;
+    outbound.set(fid, resolve);
+    self.postMessage({ kind: "fetch-out", fid, url });
+  });
+  net = machineNet({ send: (frame) => { machine?.egress_inbound(frame); busyUntil = performance.now() + QUIET_MS; soon(); }, mirror, object, fetchOut });
+}
+function pumpNet() {
+  if (!net) return;
+  for (let frame = machine.egress_outbound(); frame !== undefined; frame = machine.egress_outbound()) net.frame(frame);
+}
 // A machine resumed by name: what its pieces cost (machine-pieces.mjs).
 let lazyStats = null;
 
@@ -52,6 +79,7 @@ function pump() {
   if (!machine) return;
   const started = performance.now();
   const halted = machine.run(budget);
+  pumpNet();
   const took = performance.now() - started;
   // Aim the next slice at SLICE_MS, whatever this device's speed.
   if (took > 0.1) budget = Math.max(50_000, Math.min(20_000_000, Math.round((budget * SLICE_MS) / took)));
@@ -105,7 +133,7 @@ const handlers = {
    * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
    * before then is fetched on the spot. Every piece is checked against its name by the emulator.
    */
-  async startLazy({ module, wasm, manifest, packs, named, from }) {
+  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
     const pieces = machinePieces(named, from, packs);
@@ -115,6 +143,7 @@ const handlers = {
     const loaded = performance.now();
     machine = emulator.X64Workspace.resumeLazy(new Uint8Array(manifest), (label) => pieces.piece(label), (_index, label) => pieces.piece(label));
     pieces.learn(machine.names());
+    connectNet(mirror, from);
     const hotPages = await pieces.hot();
     for (const label of hotPages) for (const index of pieces.pagesOf(label)) machine.providePage(index, pieces.haveOf(label));
     const ready = performance.now();
@@ -132,7 +161,14 @@ const handlers = {
   },
   /** How a machine resumed by name is getting on: what arrived, how, and what is still absent. */
   lazyStatus() {
-    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null };
+    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null, net: net?.stats ?? null };
+  },
+  /** The page's answer to a fetch out: { status, body } or null. */
+  fetchedOut({ fid, answer }) {
+    const done = outbound.get(fid);
+    outbound.delete(fid);
+    done?.(answer ? { status: answer.status, body: new Uint8Array(answer.body) } : null);
+    return true;
   },
   /** Load the emulator from bytes the shell checked, if it is not loaded yet, and resume a snapshot the shell checked. */
   async start({ module, wasm, snapshot, arch: wanted = "riscv64" }) {

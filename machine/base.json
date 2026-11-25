@@ -85,11 +85,11 @@
     "files": {
       "emulator.mjs": {
         "path": "pkg/holospaces_web.js",
-        "sha256": "6ee7f0f805c91d7fe2da11ddb4f547f2d5a35cbff562a26bf49a16ffb4198e1f"
+        "sha256": "429cd83352998158c8f30e829581bd15cc9c549063914911e8182a94cc20f303"
       },
       "emulator.wasm": {
         "path": "pkg/holospaces_web_bg.wasm",
-        "sha256": "1d92e3d2a02a96c5470a48710339b7c83f7f9f4f86b334925a8422b59a00d713"
+        "sha256": "2c4dd98bda7fbc90ec9b52f18fcaf7b1ec2c7c258edced3cfb6dabcda07926c4"
       },
       "alpine.iso": {
         "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
@@ -97,10 +97,39 @@
       }
     },
     "snapshot": {
-      "sha256": "eb0ef44b6d3d71f51b6c0ffeda0766bc911c1b2d12e95f3b5404be7150063d84",
-      "bytes": 175605438,
-      "instructions": 6318000000
+      "sha256": "c5a60d81ce05af3c56bdb0b0ee5fc30146413e7ffdd81178e330b25c153e7955",
+      "bytes": 176870049,
+      "instructions": 6796000000
     },
-    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 random.trust_cpu=on init_on_free=1"
+    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 virtio_mmio.device=0x200@0xd0000400:12 random.trust_cpu=on init_on_free=1",
+    "mirror": {
+      "comment": "The apk mirror the machine's network serves from (machine/mirror-x64.mjs): Alpine's signed main index, pinned by SHA-256, and every package the listed ones need, each published under its BLAKE3 label. Only main is configured: apk parses every configured index on every run, and community's (22,710 packages) takes minutes to parse at this machine's speed. What the mirror lacks is fetched through the router extension when the holospace names one.",
+      "base": "https://dl-cdn.alpinelinux.org/alpine/v3.24",
+      "repos": [
+        "main"
+      ],
+      "arch": "x86_64",
+      "packages": [
+        "bash",
+        "curl",
+        "git",
+        "openssh-client",
+        "nano",
+        "htop",
+        "less",
+        "tmux",
+        "tree",
+        "file",
+        "jq",
+        "ca-certificates",
+        "python3",
+        "py3-pip",
+        "nodejs",
+        "build-base"
+      ],
+      "index": {
+        "main": "6c21f1df071571b7893b33045cb708814a614ffa120f428bdc2b282bf0b17a1c"
+      }
+    }
   }
 }

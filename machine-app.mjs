@@ -101,7 +101,7 @@ export function echoEnd(seen, line) {
  *   run(command)   resolves to what the machine printed for it, up to its next prompt, at most `maximum`
  *                  bytes (the end is kept), or what it had printed when `timeoutMs` passed
  */
-export async function startMachine(machine, { worker = new URL("./machine-worker.mjs", import.meta.url), maximum = 16384, timeoutMs = 30_000 } = {}) {
+export async function startMachine(machine, { worker = new URL("./machine-worker.mjs", import.meta.url), maximum = 16384, timeoutMs = 30_000, fetchOut = null } = {}) {
   const process = new Worker(worker, { type: "module" });
   const moduleUrl = URL.createObjectURL(new Blob([machine.module], { type: "text/javascript" }));
   const waiting = new Map();
@@ -119,6 +119,15 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
       return;
     }
     if (data.kind === "halted") { printed += "\n[the machine powered off]\n"; return; }
+    // The guest's network asks the page to fetch a URL it may not (machine-net.mjs): through `fetchOut`
+    // (the router extension's CORS-free fetch), or not at all.
+    if (data.kind === "fetch-out") {
+      Promise.resolve(fetchOut ? fetchOut(data.url) : null).catch(() => null).then((answer) => {
+        const body = answer?.body ? new Uint8Array(answer.body).slice().buffer : null;
+        call("fetchedOut", { fid: data.fid, answer: body ? { status: answer.status, body } : null }, body ? [body] : []).catch(() => {});
+      });
+      return;
+    }
     const done = waiting.get(data.id);
     waiting.delete(data.id);
     if (done) data.ok ? done.resolve(data.value) : done.reject(Object.assign(new Error(data.error), { code: data.code }));
@@ -133,7 +142,7 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   if (machine.manifest) {
     const manifest = machine.manifest.slice().buffer;
     const packs = Object.fromEntries(Object.entries(machine.packs ?? {}).map(([l, b]) => [l, b.slice().buffer]));
-    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from }, [wasm, manifest, ...Object.values(packs)]);
+    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from, mirror: machine.record.mirror ?? null }, [wasm, manifest, ...Object.values(packs)]);
   } else {
     const snapshot = machine.snapshot.slice().buffer;
     started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);

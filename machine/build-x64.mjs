@@ -27,6 +27,16 @@ import { blake3Hex } from "../vendor/prism-code/src/blake3.mjs";
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const CHUNK = 2_000_000;
+import { buildMirror } from "./mirror-x64.mjs";
+import { machineNet } from "../machine-net.mjs";
+
+// An object published by the build, under the 64 hex of its BLAKE3 label.
+async function putObject(content) {
+  await mkdir(at("./dist/kappa"), { recursive: true });
+  const name = `blake3:${blake3Hex(new Uint8Array(content))}`;
+  await writeFile(at(`./dist/kappa/${name.slice(7)}`), content);
+  return name;
+}
 
 /** Boot the machine, check or pin its snapshot, write its files into machine/dist/, and return its part of the manifest. */
 export async function buildX64(base, { pinning = false } = {}) {
@@ -57,6 +67,13 @@ export async function buildX64(base, { pinning = false } = {}) {
     files[name] = bytes;
   }
 
+  // The apk mirror (mirror-x64.mjs): what the machine's network serves the guest's apk from.
+  const mirror = x64.mirror ? await buildMirror(x64.mirror, { put: putObject, cache: at("./cache/apk"), pinning }) : null;
+  if (mirror) {
+    console.log(`x86-64 apk mirror: ${mirror.packages} packages, ${(mirror.bytes / 1e6).toFixed(1)} MB, ${mirror.label}`);
+    if (pinning) x64.mirror.index = mirror.index;
+  }
+
   const emulator = await import(pathToFileURL(at("./cache/x64-emulator.mjs")).href);
   await emulator.default({ module_or_path: files["emulator.wasm"] });
   // REUSE_SNAPSHOT: the snapshot this build pinned, resumed instead of booted again, when only what is
@@ -75,14 +92,30 @@ export async function buildX64(base, { pinning = false } = {}) {
 
   const dec = new TextDecoder();
   const enc = new TextEncoder();
+  // The machine's network, as a page carries it (machine-net.mjs): the mirror, and otherwise Alpine's
+  // own servers, fetched here directly (Node minds no CORS).
+  const net = typeof machine.egress_outbound === "function" ? machineNet({
+    send: (frame) => machine.egress_inbound(frame),
+    mirror: mirror?.label ?? null,
+    object: (label) => readFile(at(`./dist/kappa/${label.slice(7)}`)).then((b) => new Uint8Array(b)),
+    fetchOut: async (url) => { const r = await fetch(url, { signal: AbortSignal.timeout(120_000) }); return { status: r.status, body: new Uint8Array(await r.arrayBuffer()) }; },
+  }) : null;
+  const pumpNet = async () => {
+    if (!net) return;
+    for (let f = machine.egress_outbound(); f !== undefined; f = machine.egress_outbound()) net.frame(f);
+    await new Promise((done) => setImmediate(done));
+    // The guest waits for the answers: the snapshot is then the same however fast the network was.
+    while (net.pending > 0) await new Promise((done) => setTimeout(done, 2));
+  };
   const started = performance.now();
   let out = "";
   let chunks = 0;
   const LIMIT = 90 * 60_000;
   // Run until `seen` holds for what was printed since `from`; the shell's cursor question is answered.
-  const until = (what, from, seen) => {
+  const until = async (what, from, seen) => {
     for (;;) {
       if (machine.run(CHUNK)) throw new Error(`the machine halted before ${what}:\n` + out.slice(-600));
+      await pumpNet();
       chunks++;
       let delta = dec.decode(machine.terminal_delta());
       if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
@@ -97,20 +130,35 @@ export async function buildX64(base, { pinning = false } = {}) {
     out = "\n" + (previous.x64?.prompt ?? "");
     chunks = Math.round((x64.snapshot.instructions ?? 0) / CHUNK);
   } else {
-  until("Alpine's login prompt", 0, (o) => /login: $/.test(o));
+  await until("Alpine's login prompt", 0, (o) => /login: $/.test(o));
   let mark = out.length;
   machine.feed_input(enc.encode("root\n"));
-  until("root's shell", mark, (o) => /\n[^\n]*# $/.test(o));
+  await until("root's shell", mark, (o) => /\n[^\n]*# $/.test(o));
   // The shared workspace: Alpine's own 9p modules, from its modloop, and its own mount.
   mark = out.length;
   machine.feed_input(enc.encode("mkdir -p /workspace && mount -t 9p -o trans=virtio,version=9p2000.L hsworkspace /workspace && cd /workspace; echo workspace-$?\n"));
-  until("the workspace", mark, (o) => /workspace-0[^]*\n[^\n]*# $/.test(o));
+  await until("the workspace", mark, (o) => /workspace-0[^]*\n[^\n]*# $/.test(o));
+  // The network: Alpine's own DHCP client on the card, and apk pointed at Alpine's repositories over
+  // HTTP (the page answers HTTP; apk checks every package against Alpine's signature), its index fetched
+  // now, so a visitor's `apk add` needs no `apk update` first.
+  if (x64.mirror) {
+    mark = out.length;
+    machine.feed_input(enc.encode("ip link set eth0 up && udhcpc -i eth0 -q -n >/dev/null 2>&1; echo net-$?\n"));
+    await until("the network", mark, (o) => /net-0[^]*\n[^\n]*# $/.test(o));
+    mark = out.length;
+    const repos = x64.mirror.repos.map((r) => `${x64.mirror.base.replace(/^https:/, "http:")}/${r}`).join("\\n");
+    machine.feed_input(enc.encode(`printf '${repos}\\n' >> /etc/apk/repositories && apk update >/dev/null 2>&1; echo apk-$?\n`));
+    await until("apk's index", mark, (o) => /apk-\d+[^]*\n[^\n]*# $/.test(o));
+    if (!/apk-0/.test(out.slice(mark))) throw new Error("apk update failed:\n" + out.slice(mark - 200) + "\n" + JSON.stringify(net?.stats));
+    console.log(`x86-64: apk's index fetched through the machine's network (${JSON.stringify(net?.stats)})`);
+  }
   // The kernel's own notes (a process's stack depth, and the like) would land in the visitor's terminal
   // between their commands: keep only its emergencies on the console. dmesg still has the rest.
   const quiet = out.length;
   machine.feed_input(enc.encode("dmesg -n 1; echo console-quiet-$((6*7))\n"));
   for (;;) {
     if (machine.run(CHUNK)) throw new Error("the x86-64 machine halted quieting its console:\n" + out.slice(-400));
+    await pumpNet();
     chunks++;
     let delta = dec.decode(machine.terminal_delta());
     if (delta.includes("\u001b[6n")) { machine.feed_input(enc.encode("\u001b[1;1R")); delta = delta.replaceAll("\u001b[6n", ""); }
@@ -138,7 +186,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
   const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
   const named = namedForm(emulator, machine, dec, enc);
-  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named });
+  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named, mirror: mirror?.label ?? null });
   console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
     arch: x64.arch,
@@ -254,10 +302,12 @@ function namedForm(emulator, machine, dec, enc) {
   };
 }
 
-async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named }) {
+async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null }) {
   await mkdir(at("./dist/kappa"), { recursive: true });
   const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
   const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/2", snapshot: { bytes, packed: await put(packed), sha256: whole } };
+  // The apk mirror the machine's network serves from (mirror-x64.mjs).
+  if (mirror) record.mirror = mirror;
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
