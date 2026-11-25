@@ -28,7 +28,7 @@ try {
   const library = await time("import", () => import("./holospace.bundle.mjs"));
   const all = performance.now();
   const options = JSON.parse(new URLSearchParams(location.search).get("o") ?? "{}");
-  const h = await time("openHolospace", () => library.openHolospace({ ...(options.kernel ? { receipt: true } : {}) }));
+  const h = await time("openHolospace", () => library.openHolospace({ ...(options.receipt || options.kernel ? { receipt: options.kernel ? { kernel: true } : true } : {}) }));
   const label = new URLSearchParams(location.search).get("label");
   let bytes = await time("getBlob", () => h.store.getBlob(label));
   t.held = bytes !== null;

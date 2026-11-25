@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/kernels.test.mjs test/open.test.mjs test/host.test.mjs test/store.test.mjs test/view.test.mjs test/formats.test.mjs test/session.test.mjs test/workspace.test.mjs test/workbench.test.mjs test/library.test.mjs test/files.test.mjs test/phase3.test.mjs test/ide.test.mjs test/kappa.test.mjs test/hologram.test.mjs test/compat.test.mjs test/offline.test.mjs test/container.test.mjs test/brand.test.mjs test/project.test.mjs test/reprove.test.mjs test/origin.test.mjs test/frame.test.mjs",
+    "test": "node --test test/kernels.test.mjs test/open.test.mjs test/host.test.mjs test/store.test.mjs test/view.test.mjs test/formats.test.mjs test/session.test.mjs test/workspace.test.mjs test/workbench.test.mjs test/library.test.mjs test/files.test.mjs test/phase3.test.mjs test/ide.test.mjs test/kappa.test.mjs test/hologram.test.mjs test/compat.test.mjs test/offline.test.mjs test/container.test.mjs test/brand.test.mjs test/project.test.mjs test/reprove.test.mjs test/origin.test.mjs test/frame.test.mjs test/fast-open.test.mjs",
     "test:browser": "node frame/build.mjs && node bundle.mjs && node precache.mjs && node --test test/browser.test.mjs",
     "precache": "node frame/build.mjs && node bundle.mjs && node precache.mjs",
     "collect": "node collect.mjs",

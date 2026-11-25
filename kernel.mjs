@@ -31,6 +31,19 @@ export const kappa = (bytes) => `blake3:${blake3Hex(bytes)}`;
  * the kernel does not admit.
  */
 export async function openKernels({ holoBytes, pin, sha256: second = null }) {
+  const loaded = await loadKernels({ holoBytes, pin, sha256: second });
+  return loaded.withVectors(await loaded.replay());
+}
+
+/**
+ * The first part of opening the kernel, for a caller that may hold a verdict receipt for it (receipt.mjs):
+ * the bytes are the pinned ones (both names) and verify as a holo, as openKernels requires, and the vectors
+ * are not replayed yet. Gives { address, sha256, replay(), withVectors(total) }: replay() replays the
+ * kernel's own vectors and gives how many there are, or refuses (kernel.vectors); withVectors(total) is the
+ * kernels object openKernels gives, saying `total` vectors passed. Nothing may be handed out before one of
+ * the two settles that number.
+ */
+export async function loadKernels({ holoBytes, pin, sha256: second = null }) {
   if (!/^blake3:[0-9a-f]{64}$/.test(pin ?? "")) refuse("kernel.pin", `the kernel's pin is ${JSON.stringify(pin)}, not a BLAKE3 label`);
   const address = kappa(holoBytes);
   if (address !== pin) refuse("kernel.pin", `the kernel is ${address}, not the pinned ${pin}`);
@@ -38,12 +51,18 @@ export async function openKernels({ holoBytes, pin, sha256: second = null }) {
   if (second !== null && also !== second) refuse("kernel.pin", `the kernel is ${also}, not the ${second} its pin also names`);
   const holo = await loadArchive(holoBytes, { capabilities: null, capabilitySet: undefined, allowUnverified: false });
   if (holo.identities?.verified !== true) refuse("kernel.unverified", "the kernel holo does not verify");
-  const replay = await holo.acceptance();
-  if (replay.total === 0 || replay.failed.length !== 0) refuse("kernel.vectors", `${replay.failed.length} of the kernel's ${replay.total} vectors fail`);
   const ask = async (word, line) => dec.decode(await holo.dispatch(enc.encode(`${word} ${line}`)));
   const kernels = {};
   for (const [name, word] of Object.entries(WORDS)) {
     kernels[name] = Object.freeze({ name: word, source: "holo", decide: (line) => ask(word, String(line)) });
   }
-  return Object.freeze({ address, sha256: also, fingerprint: holo.identities.archiveFingerprint ?? null, vectors: replay.total, ...kernels });
+  return Object.freeze({
+    address, sha256: also,
+    async replay() {
+      const replay = await holo.acceptance();
+      if (replay.total === 0 || replay.failed.length !== 0) refuse("kernel.vectors", `${replay.failed.length} of the kernel's ${replay.total} vectors fail`);
+      return replay.total;
+    },
+    withVectors: (vectors) => Object.freeze({ address, sha256: also, fingerprint: holo.identities.archiveFingerprint ?? null, vectors, ...kernels }),
+  });
 }

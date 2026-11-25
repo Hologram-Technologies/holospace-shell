@@ -21,24 +21,25 @@
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
-import { openKernels, sha256 } from "./kernel.mjs";
+import { loadKernels, openKernels, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
 import { ARCHITECTURES, createHost, identityOf, lifeOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
 import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, isBytes, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
 import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine, sessionEngine } from "./hologram.mjs";
-import { readObjects } from "./vendor/prism-code/src/uorc.mjs";
+import { layout } from "./vendor/prism-code/src/uorc.mjs";
 import { kernelPins, pinnedReprover } from "./reprove.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
+import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs";
 import { viewDocument, viewFiles, serveHeight, serveIntents, VIEW_POLICY } from "./view.mjs";
 
 export {
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, STEPS_MAXIMUM, VIEW_POLICY,
-  asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
+  LIBRARY_BUILD, RECEIPTS, asBytes, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
@@ -142,9 +143,17 @@ export function projectIdOf(text) {
  *   reprove     (holoBytes) => { passed, theorems, reason }: re-checks the proof record a holo carries, with
  *               Lean's kernel, as prism-code's verify does; without it nothing is said about proofs
  *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
+ *   receipt     verdict receipts (receipt.mjs): false (the default) for none; true for receipts sealed with
+ *               this origin's key, kept in IndexedDB; or { key, build, kernel } with a CryptoKey for HMAC and a
+ *               build label, where there is no IndexedDB or the sources are not bundled. With receipts,
+ *               open(bytes, { receipt: true }) may skip an app's vectors. `kernel: true` does the same for the
+ *               kernel's own vectors; it is off by default, because reading the receipt from the store costs
+ *               more than replaying the kernel's vectors (measured: about 14 ms against 2 to 4 ms in Chromium).
+ *               `build` defaults to this bundle's own label; unbundled there is none, and then there are no
+ *               receipts unless one is given.
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase, receipt = false } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -156,9 +165,16 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   backed.catch(() => {});
   const pinned = JSON.parse(new TextDecoder().decode(await get(at("./kernels/kernel.json"))));
   const kernelBytes = await get(at(`./${pinned.holo}`));
+  // The sealing key of receipts, read while the kernel opens. No key, or no build to bind them to, is no receipts.
+  const build = receipt === false || receipt === null || receipt === undefined ? null : receipt?.build ?? LIBRARY_BUILD;
+  const keyed = build === null ? Promise.resolve(null) : receipt?.key ? Promise.resolve(receipt.key) : receiptKey();
   // Every label from here on is taken with the WebAssembly hasher where the browser runs it (hash.mjs); the answers are the same either way.
   await hashReady;
-  const kernels = await openKernels({ holoBytes: kernelBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null });
+  // The kernel's bytes are the pinned ones and verify; its own vectors are replayed below, unless a receipt
+  // sealed by this origin's key says this build already replayed them for these bytes.
+  const loaded = await loadKernels({ holoBytes: kernelBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null });
+  // Until then only the store's admission is asked of it, to read that receipt; nothing is handed out.
+  let kernels = loaded.withVectors(null);
   const inner = openStore(await backed, kernels, { discards: () => lock.writable !== false });
 
   // Storage is a cache, and it is written by one tab at a time. The first tab to open the store holds
@@ -199,6 +215,23 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     async estimate() { try { const e = await storage?.estimate?.(); return e ? { usage: e.usage ?? null, quota: e.quota ?? null } : null; } catch { return null; } },
   });
 
+  // Verdict receipts, for this kernel and build, and the kernel's own.
+  const key = await keyed.catch(() => null);
+  const receipts = key === null || build === null ? null : receiptBook({ store, key, kernel: kernels.address, build, labelOf });
+  const KERNEL_FACTS = { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "unjudged" };
+  let kernelReceipt = null;
+  const kernelReceipts = receipts !== null && receipt?.kernel === true ? receipts : null;
+  const heldForKernel = kernelReceipts === null ? null : await kernelReceipts.read(kernels.address).catch(() => ({ receipt: null, status: "absent" }));
+  const forKernel = heldForKernel?.receipt ?? null;
+  if (forKernel && Object.entries(KERNEL_FACTS).every(([name, word]) => forKernel.facts[name] === word) && forKernel.replay.total > 0 && forKernel.replay.passed === forKernel.replay.total) {
+    kernels = loaded.withVectors(forKernel.replay.total);
+    kernelReceipt = "used";
+  } else {
+    const total = await loaded.replay();
+    kernels = loaded.withVectors(total);
+    if (kernelReceipts !== null) kernelReceipt = (await kernelReceipts.write(kernels.address, { facts: KERNEL_FACTS, replay: { total, passed: total } }).catch(() => false)) ? "written" : heldForKernel?.status === "refused" ? "refused" : "absent";
+  }
+
   // The user's standing answers. The caller's own come first; each app's holospace also keeps its own, in
   // the store under its identity, and they are read into this book when the app's holospace is opened.
   const given = grants ?? { granted: () => false, denied: () => false };
@@ -222,8 +255,35 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   if (reprove === "pinned") reprove = pinnedReprover({ base: kernelBase ?? new URL("./lean-kernel/", base), store: { get: (label) => store.getBlob(label), put: (bytes) => (store.writable === false ? null : store.putBlob(bytes)) } });
   // `prove: false` judges a holo without re-proving it: for a page that opens an app as published, where the
   // proof matters only when a build is to replace what runs.
-  const open = async (bytes, { prove = true } = {}) => {
-    const opened = await openApp(bytes, kernels);
+  //
+  // `receipt: true` asks for a verdict receipt (receipt.mjs): the bytes are hashed to their label, and if this
+  // origin holds a receipt for that label under this kernel and build, sealed by its key, the vectors are
+  // not replayed; every other fact is read from the bytes again and must be the receipt's. After a full
+  // judgement that says "verified", one is written. `receipt` on the answer says what happened: "used",
+  // "written", "refused" (one was kept and failed its seal or named other labels; the app was judged in
+  // full), "absent" (none, and none written: the app is not verified, or this tab does not write the
+  // store), "unavailable" (openHolospace was not given receipts), or null when none was asked for.
+  const open = async (bytes, { prove = true, receipt: wanted = false } = {}) => {
+    let receiptStatus = null;
+    let opened;
+    if (wanted && receipts !== null) {
+      const label = labelOf(bytes);
+      // The receipt is read from the store while the reader reads the bytes; it is weighed only after that.
+      const reading = receipts.read(label).catch(() => ({ receipt: null, status: "absent" }));
+      opened = await openApp(bytes, kernels, { receipt: reading.then((read) => read.receipt) });
+      const held = await reading;
+      if (opened.replayedFrom === "receipt") receiptStatus = "used";
+      else {
+        // The kernel decides what verified is; the receipt keeps only the facts its answer rested on.
+        const verified = opened.verdict === "verified" && opened.facts.vectors === "passed" && opened.replay !== null;
+        const written = verified && (await receipts.write(label, { facts: opened.facts, replay: opened.replay }).catch(() => false));
+        receiptStatus = written ? "written" : held.status === "refused" ? "refused" : "absent";
+      }
+    } else {
+      opened = await openApp(bytes, kernels);
+      if (wanted) receiptStatus = "unavailable";
+    }
+    opened = Object.freeze({ ...opened, receipt: receiptStatus });
     if (!reprove || !prove) return Object.freeze({ ...opened, reproved: null, proved: false });
     let reproved;
     try { reproved = await reprove(bytes.slice()); } catch (error) { reproved = { passed: false, theorems: [], reason: error?.code ?? error?.message ?? "the proof could not be re-checked" }; }
@@ -349,11 +409,11 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   // An app that keeps a session runs on an engine of its own; it is made the first time one is contained.
   let sessions = null;
   // The guest of an opened app: the one WebAssembly object of the archive whose label is the one the
-  // archive's own record names as its guest. Any other module in the bytes is not it.
+  // archive's own record names as its guest. Any other module in the bytes is not it. The guest is held to
+  // its own label, so the archive's framing is read once (layout) and not checked against the seal twice.
   const guestOf = async (bytes, label) => {
-    const read = readObjects(bytes);
-    for (const object of read.objects ?? read) {
-      const data = object.bytes ?? object.content ?? object;
+    for (const object of layout(bytes).objects) {
+      const data = object.bytes;
       if (!(data instanceof Uint8Array) || data.length < 8 || data[0] !== 0 || data[1] !== 0x61 || data[2] !== 0x73 || data[3] !== 0x6d) continue;
       const named = String(label).startsWith("sha256:") ? await sha256(data) : labelOf(data);
       if (named === label) return data;
@@ -389,7 +449,10 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       if (!stateful && typeof judged.guest !== "string") refuse("container.guest", "the archive does not name its guest");
       const name = `${base}${stateful ? "-session" : ""}${suffix}`;
       const at = stateful ? (sessions ??= containerRuntime({ store: kappa, engine: sessionEngine(), names })) : runtime;
-      const id = await at.provision({ code: stateful ? holoBytes : await guestOf(holoBytes, judged.guest) });
+      // A guest named by a BLAKE3 label that the store already holds (an earlier visit put it there) is the
+      // same bytes, by its label: it is provisioned by that label, not taken out of the holo and written again.
+      const held = !stateful && /^blake3:[0-9a-f]{64}$/.test(judged.guest) && (await kappa.contains(judged.guest).catch(() => false));
+      const id = await at.provision({ code: stateful ? holoBytes : held ? judged.guest : await guestOf(holoBytes, judged.guest) });
       const caps = await at.grant(grant);
       const life = lifeOf(kernels);
       return { at, id, caps, life, name, stateful, label: labelOf(holoBytes), handle: null, snapshot: null };
@@ -495,7 +558,10 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   };
 
   return Object.freeze({
-    kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
+    // `receipt`: how the kernel's vectors were settled, in open()'s words for an app ("used", "written", ...); null without receipts.
+    kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null, receipt: kernelReceipt }),
+    /** The build label receipts are bound to (null: no receipts), and how labels are taken: hashing() is "wasm" or "js" (hash.mjs). */
+    build: receipts === null ? null : build, hashing: hashEngine,
     kernels, store, host, open, run,
     /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */
     kappa,
