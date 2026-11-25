@@ -21,12 +21,12 @@ test("the host's theme is taken from the framing window alone, and only a known 
   assert.match(body, /root\.classList\.add\("framed", "embedded", "dark"\)/, "dark until the host says otherwise");
 });
 
-test("the host is told the app's name, address, verdict and whether its page has drawn, and nothing else", async () => {
+test("the host is told the app's name, address, verdict, whether its page has drawn and its IDE's state, and nothing else", async () => {
   const space = await source("space.mjs");
   const body = space.slice(space.indexOf("function report()"), space.indexOf("new MutationObserver(report)"));
   assert.match(body, /if \(!embedded\) return;/);
   const sent = /postMessage\(\{ holospace: \{ ([^}]*) \} \}/.exec(body)?.[1] ?? "";
-  assert.deepEqual(sent.split(",").map((part) => part.trim().split(":")[0]), ["name", "address", "verdict", "label", "shown"]);
+  assert.deepEqual(sent.split(",").map((part) => part.trim().split(":")[0]), ["name", "address", "verdict", "label", "shown", "ide"]);
   assert.match(space, /new MutationObserver\(report\)\.observe\(frame, \{ attributes: true, attributeFilter: \["verdict", "name"\] \}\)/);
 });
 
@@ -39,4 +39,10 @@ test("embedded, the app fills the page and the host's window shows through in ev
   // One frame down, the app's frame takes the theme's scheme, as the app's page declares it, so immersive shows through.
   assert.match(page, /html\.embedded\.dark #view \{ color-scheme: dark; \}/);
   assert.match(page, /html\.embedded:not\(\.dark\) #view \{ color-scheme: light; \}/);
+});
+
+test("embedded, the host's IDE control opens the IDE, asked from the framing window only", async () => {
+  const space = await source("space.mjs");
+  assert.match(space, /if \(embedded\) addEventListener\("message", \(event\) => \{ if \(event\.source === window\.parent && event\.data\?\.holospaceHostIde === "toggle"\) toggleIde\(\); \}\);/);
+  assert.match(space, /frame\.addEventListener\("prism-ide", toggleIde\);/, "the same toggle as the frame's own control");
 });
