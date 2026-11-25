@@ -19,6 +19,7 @@
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
+import { adoptedView } from "./adopt.mjs";
 import { STORE_LOCK, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
@@ -84,10 +85,14 @@ function opensFromView(url) {
 }
 
 // What the host's bar shows: the app's name, its address and the verdict, as the frame's bar would. Public facts only.
+// `shown` says the app's own page has drawn (its View has loaded, styled and in the host's look), so a host can keep
+// its window quiet until then rather than show a page that is not yet there. `ide` says whether this holospace offers
+// its IDE and whether it is open ("none", "closed", "open"), so the host's bar can draw the IDE control the frame's
+// bar would.
 function report() {
   if (!embedded) return;
   const verdict = frame.getAttribute("verdict");
-  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "" } }, "*");
+  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "", shown: state.shown === true, ide: state.ideChoice ? (document.documentElement.classList.contains("ide-open") ? "open" : "closed") : "none" } }, "*");
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
@@ -150,6 +155,8 @@ async function begin() {
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
   let published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
+  // An older app's real interface is its publisher's card: asked for now, beside the app's bytes, and adopted as its View (adopt.mjs).
+  let adopting = published ? adoptedView(published) : Promise.resolve(null);
   let unheld = "";
   if (bytes === null && !asked.get("holo")) {
     // No address for the bytes: the stores the link names, those this browser learned and those the page names.
@@ -164,6 +171,7 @@ async function begin() {
       learnStore(found.store);
       state.store = found.store;
       if (h.store.writable !== false) await h.store.putBlob(bytes);
+      adopting = adoptedView(published);
     } else if (storesAsked.length) {
       state.store = null;
       unheld = `None of the ${storesAsked.length} stores asked holds ${address}; bytes that are not that label are never taken. `;
@@ -234,14 +242,31 @@ async function begin() {
     addEventListener("pagehide", keep);
   } else runner = h.run(opened);
   // The running app: its own View, sealed off from this page and from the network.
-  if (opened.view) {
+  const adopted = await adopting;
+  if (adopted) {
+    state.adopted = adopted.adopted;
+    say("run-state", `${$("run-state").textContent} Its interface is its publisher's own, from ${adopted.adopted.from}, sealed off like any View; every answer is the verified app's.`);
+  }
+  if (opened.view || adopted) {
     const view = $("view");
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
-    view.srcdoc = viewDocument(viewFiles(opened.view));
+    // The View says it has loaded by its first height (sent on its page's load, styles and images in), from that
+    // frame only: the app is then shown, and the host is told.
+    const drawn = (event) => {
+      if (event.source !== view.contentWindow || !Number.isFinite(event.data?.holospaceHeight)) return;
+      removeEventListener("message", drawn);
+      state.shown = true;
+      report();
+    };
+    addEventListener("message", drawn);
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view));
     $("mount").hidden = false;
+  } else {
+    state.shown = true;
+    report();
   }
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
   window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
@@ -335,13 +360,19 @@ async function begin() {
   if (chosen !== null) {
     frame.setAttribute("ide", "here");
     // Pressed again while the IDE is open, it goes back to the app; the IDE stays loaded, so the next press is instant.
-    frame.addEventListener("prism-ide", async () => {
+    const toggleIde = async () => {
       const root = document.documentElement;
-      if (root.classList.contains("ide-open")) { root.classList.remove("ide-open"); return; }
-      if (state.ide?.label) { root.classList.add("ide-open"); return; }
-      await window.holospace.edit();
-    });
+      if (root.classList.contains("ide-open")) root.classList.remove("ide-open");
+      else if (state.ide?.label) root.classList.add("ide-open");
+      else await window.holospace.edit();
+      report();
+    };
+    frame.addEventListener("prism-ide", toggleIde);
+    // Embedded, the frame's bar is not drawn and the host's bar has the IDE control: it asks { holospaceHostIde:
+    // "toggle" }, heard from the framing window only, and is told the IDE's state by the next report.
+    if (embedded) addEventListener("message", (event) => { if (event.source === window.parent && event.data?.holospaceHostIde === "toggle") toggleIde(); });
   }
+  report();
 }
 
 /** An app named by `sha256:<hex>` (the Prism index's names), fetched from `from` and taken only if its bytes are that name. */

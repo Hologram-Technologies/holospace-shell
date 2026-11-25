@@ -54,9 +54,17 @@ export async function listed() {
 export async function precache() {
   const files = await listed();
   const hash = createHash("sha256");
-  for (const file of files) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
+  // The SHA-256 of each file, by the name it is kept under: a later release copies from a held one
+  // every file whose bytes have not changed, and fetches only the rest.
+  const sums = {};
   // "./" is the page under the name a visitor navigates to.
-  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)] };
+  const name = (file) => (file === "index.html" ? "./" : `./${file}`);
+  for (const file of files) {
+    const bytes = await readFile(join(root, file));
+    hash.update(file).update("\0").update(bytes).update("\0");
+    sums[name(file)] = createHash("sha256").update(bytes).digest("hex");
+  }
+  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)], sums };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
