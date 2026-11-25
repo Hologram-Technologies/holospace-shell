@@ -15,8 +15,11 @@ const TREES = ["kernels", "vendor/xterm"];
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
 // answered only from a whole release. The store's worker is started by address, so it is named here.
-const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs"];
+const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
+// The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
+// immersive photos are fetched only when that theme is chosen, and are not kept ahead.
+const FRAME = "frame/published";
 
 /** Every module reachable from `entries` by an import of a relative address written out as text, static or dynamic. A file the site does not have (prism-code's Node-only parts) is left out. */
 async function closure(entries) {
@@ -44,7 +47,8 @@ async function walk(dir) {
 
 /** The paths kept, sorted. It reads no generated file, so it answers before the bundles are built. */
 export async function listed() {
-  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
+  const frame = existsSync(join(root, FRAME)) ? (await walk(join(root, FRAME))).filter((file) => !file.startsWith(`${FRAME}/backdrops/`)) : [];
+  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...frame, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
 }
 
 export async function precache() {

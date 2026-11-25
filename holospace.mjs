@@ -23,20 +23,22 @@
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
 import { openKernels, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
-import { ARCHITECTURES, createHost, identityOf, ownStorageOf } from "./host.mjs";
+import { ARCHITECTURES, createHost, identityOf, lifeOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
 import { STEPS_MAXIMUM, asBytes, asText, roomIn, sessionAt, stepOf } from "./session.mjs";
-import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
-import { HOLOSPACE_LIMITS } from "./hologram.mjs";
+import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, isBytes, quotaProvider, snapshotOf, walk, workspaceProvider } from "./workspace.mjs";
+import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine, sessionEngine } from "./hologram.mjs";
+import { readObjects } from "./vendor/prism-code/src/uorc.mjs";
+import { kernelPins, pinnedReprover } from "./reprove.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
-import { viewDocument, viewFiles, serveIntents, VIEW_POLICY } from "./view.mjs";
+import { viewDocument, viewFiles, serveHeight, serveIntents, serveTheme, VIEW_POLICY } from "./view.mjs";
 
 export {
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, STEPS_MAXIMUM, VIEW_POLICY,
   asBytes, asText, buildOf, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  openApp, openKernels, openStore, ownStorageOf, serveIntents, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
@@ -108,6 +110,27 @@ export function extensionLine({ resource, declared, denied, trusted, granted, ta
   return { place, line: permissionLine({ resource, declared: has, denied, trusted, inscope: place !== "outside", granted, route, own: place === "storage" }) };
 }
 
+// ── a project's ID ─────────────────────────────────────────────────────────────────────────────
+/** The file `prism-code init` writes the project's ID into, at the project's root. */
+export const PROJECT_FILE = "prism.project";
+/**
+ * The ID in a prism.project's text, or null. The file's rule, as prism-code writes and reads it:
+ * comment lines that start with "#", blank lines, and exactly one line id = "<64 lowercase hex>".
+ * Anything else, or a second id line, is no ID.
+ */
+export function projectIdOf(text) {
+  if (typeof text !== "string") return null;
+  let id = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const match = /^id\s*=\s*"([0-9a-f]{64})"$/.exec(line);
+    if (!match || id !== null) return null;
+    id = match[1];
+  }
+  return id;
+}
+
 /**
  * Open the runtime.
  *   base        where this release is published; the kernel holo and its pin are read from there
@@ -120,7 +143,7 @@ export function extensionLine({ resource, declared, denied, trusted, granted, ta
  *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -137,13 +160,17 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   const lock = { writable: locks ? false : "unknown", listeners: new Set() };
   if (locks) {
     const hold = () => new Promise(() => {}); // held for as long as this page lives
-    const taken = () => { lock.writable = true; for (const listener of [...lock.listeners]) listener(true); return hold(); };
+    // A listener that throws is its own fault and must not give the lock away.
+    const taken = () => { lock.writable = true; for (const listener of [...lock.listeners]) { try { listener(true); } catch { /* the listener's */ } } return hold(); };
+    // A request a browser will not take (a document that is being left answers InvalidStateError, at
+    // once or later) is no lock and no error: this tab reads, or writes where it cannot tell.
+    const ask = (options, callback) => { try { return Promise.resolve(locks.request(LOCK_NAME, options, callback)); } catch (error) { return Promise.reject(error); } };
     await new Promise((settled) => {
-      locks.request(LOCK_NAME, { mode: "exclusive", ifAvailable: true }, (held) => {
+      ask({ mode: "exclusive", ifAvailable: true }, (held) => {
         settled();
         if (held) return taken();
         // Another tab has it: wait in line, and write when it is this tab's turn.
-        locks.request(LOCK_NAME, { mode: "exclusive" }, taken).catch(() => {});
+        ask({ mode: "exclusive" }, taken).catch(() => {});
         return undefined;
       }).catch(() => { lock.writable = "unknown"; settled(); });
     });
@@ -183,9 +210,14 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    * is blocked here, by this code (the launch verdict kernel has no word for it yet: tested, not proved).
    * Without `reprove`, `reproved` is null and nothing is said about proofs.
    */
-  const open = async (bytes) => {
+  // "pinned": Lean's kernel from the package's own pins (reprove.mjs), its files at kernelBase (lean-kernel/ beside
+  // the library by default) and kept in this store by label once admitted.
+  if (reprove === "pinned") reprove = pinnedReprover({ base: kernelBase ?? new URL("./lean-kernel/", base), store: { get: (label) => store.getBlob(label), put: (bytes) => (store.writable === false ? null : store.putBlob(bytes)) } });
+  // `prove: false` judges a holo without re-proving it: for a page that opens an app as published, where the
+  // proof matters only when a build is to replace what runs.
+  const open = async (bytes, { prove = true } = {}) => {
     const opened = await openApp(bytes, kernels);
-    if (!reprove) return Object.freeze({ ...opened, reproved: null, proved: false });
+    if (!reprove || !prove) return Object.freeze({ ...opened, reproved: null, proved: false });
     let reproved;
     try { reproved = await reprove(bytes.slice()); } catch (error) { reproved = { passed: false, theorems: [], reason: error?.code ?? error?.message ?? "the proof could not be re-checked" }; }
     const proved = opened.verdict === "verified" && reproved?.passed === true;
@@ -218,6 +250,230 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     });
   }
 
+  /**
+   * A holospace from its definition: provisioned by the kernels, with its files, its own storage and the
+   * user's standing answers, all kept under its identity. `kind` names its files' folder; `named` is what
+   * the answer says it was named by.
+   */
+  async function holospaceOf(definition, kind, named, { arch, capabilities, trusted }) {
+      const space = await host.provision(definition, arch, { capabilities, scopes: {}, trusted });
+      const hex = space.id.slice(space.id.indexOf(":") + 1);
+      const repository = `holospace/${hex}`;
+      const kept = await store.getTag(repository, "grants").then((label) => (label ? store.getObject(label) : null)).catch((error) => { if (error?.code === "store.busy") throw error; return null; });
+      // Answers kept for another identity are not this app's, whatever tag points at them.
+      const mine = kept?.config?.schema === "holospace/grants/1" && kept.config.identity === space.id ? kept.config : { granted: [], denied: [] };
+      const page = { granted: [...(mine.granted ?? [])], denied: [...(mine.denied ?? [])] };
+      book.set(space.id, page);
+      const save = async () => {
+        const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.grants.v1+json", config: { schema: "holospace/grants/1", identity: space.id, granted: page.granted, denied: page.denied } });
+        await store.setTag(repository, "grants", put.manifest);
+      };
+      const without = (list, resource, prefix) => list.filter(([r, p]) => !(r === resource && p === prefix));
+      const answer = (kind, other) => async (resource, prefix = "") => {
+        if (!PERMISSION_FIELDS.resource.includes(resource) || typeof prefix !== "string") refuse("permission.field", `${JSON.stringify(resource)} of ${JSON.stringify(prefix)} is not a resource and a target`);
+        const before = { granted: page.granted, denied: page.denied };
+        page[kind] = [...without(page[kind], resource, prefix), [resource, prefix]];
+        page[other] = without(page[other], resource, prefix);
+        try { await save(); } catch (error) { Object.assign(page, before); throw error; }
+      };
+      const folder = storeFolder(store, `${kind}-${hex.slice(0, 62 - kind.length)}`);
+      const workspace = Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label, [STORED]: true });
+      return Object.freeze({
+        id: space.id, arch: space.arch, ...named, space, workspace,
+        storage: ownStorage(space),
+        grants: Object.freeze({
+          list: () => ({ granted: page.granted.map((row) => [...row]), denied: page.denied.map((row) => [...row]) }),
+          allow: answer("granted", "denied"),
+          refuse: answer("denied", "granted"),
+          async forget(resource, prefix = "") { const before = { granted: page.granted, denied: page.denied }; page.granted = without(page.granted, resource, prefix); page.denied = without(page.denied, resource, prefix); try { await save(); } catch (error) { Object.assign(page, before); throw error; } },
+        }),
+      });
+  }
+
+  /**
+   * The running build of a holospace that has no published app of its own (a project's), for a page
+   * that builds it. replace(holoBytes) judges the bytes here, with this library's own open(): the launch
+   * verdict, then the proof record re-proved by Lean's kernel (openHolospace's reprove). Only a build
+   * that verifies and is proved here runs: the first is started as a container, each later one replaces
+   * the running one, an app's session carried. The answers are those of a holospace page's replace():
+   *   { replaced: true, label, carried, judged, started }   (and reason "state.reset", why, when a session could not be carried)
+   *   { replaced: false, reason, judged }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
+   * step(request) asks the running build (container.none when nothing runs); running() says what runs.
+   */
+  function builds(space) {
+    let container = null;
+    let queue = Promise.resolve();
+    const replace = (holoBytes) => {
+      const turn = queue.then(async () => {
+        const bytes = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
+        const judgedApp = await open(bytes);
+        const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
+        if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
+        if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+        try {
+          if (container === null) {
+            container = await contain({ bytes, opened: judgedApp, space });
+            return { replaced: true, started: true, label: container.label, carried: 0, judged };
+          }
+          const swapped = await container.replace(bytes, judgedApp);
+          return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+        } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+      });
+      queue = turn.catch(() => {});
+      return turn;
+    };
+    return {
+      replace,
+      async step(request) { if (container === null) refuse("container.none", "no build runs here yet: a build runs once it is proved here"); return container.step(request); },
+      running: () => (container === null ? null : { label: container.label, stateful: container.stateful, phase: container.phase, limits: container.limits }),
+    };
+  }
+
+  // ── an app as a container ────────────────────────────────────────────────────────────────────────
+  const kappa = kappaStore(store);
+  // Where a container's saved history is found again: the κ of its newest journal object, kept as a tag
+  // under the holospace's own identity. A tag is the store's one kind of name; everything else is content.
+  const JOURNALS = "holospace/containers";
+  const names = Object.freeze({
+    get: (name) => store.getTag(JOURNALS, name).catch(() => null),
+    set: (name, value) => store.setTag(JOURNALS, name, value),
+  });
+  const runtime = containerRuntime({ store: kappa, engine: prismEngine(), names });
+  // An app that keeps a session runs on an engine of its own; it is made the first time one is contained.
+  let sessions = null;
+  // The guest of an opened app: the one WebAssembly object of the archive whose label is the one the
+  // archive's own record names as its guest. Any other module in the bytes is not it.
+  const guestOf = async (bytes, label) => {
+    const read = readObjects(bytes);
+    for (const object of read.objects ?? read) {
+      const data = object.bytes ?? object.content ?? object;
+      if (!(data instanceof Uint8Array) || data.length < 8 || data[0] !== 0 || data[1] !== 0x61 || data[2] !== 0x73 || data[3] !== 0x6d) continue;
+      const named = String(label).startsWith("sha256:") ? await sha256(data) : labelOf(data);
+      if (named === label) return data;
+    }
+    return refuse("container.guest", `the archive holds no WebAssembly module named ${label}`);
+  };
+  /**
+   * Run an opened, verified app as a container in a holospace: Hologram's lifecycle (hologram.mjs), with
+   * the limits a holospace grants, on a guest in a worker of its own. `bytes` are the holo's, `opened`
+   * what open() said of them, `space` the holospace (from app()).
+   *
+   * Every move is asked of the lifecycle kernel first, and happens only on its word: start, suspend,
+   * resume, terminate. A request that passes its time is stopped (engine.time), one that passes its
+   * memory traps (engine.memory, engine.trap), and each answered step is saved right after its answer,
+   * so a tab that goes away loses at most the steps not yet saved. On a later visit the saved history
+   * is found under the holospace's identity and the container goes on from it.
+   *
+   * Gives { id, limits, recovered, lost, stateful, phase, step(request), saved(), flush(), suspend(), resume(), terminate(), journal() }.
+   * An app that keeps a session across requests runs on sessionEngine: the whole holo is its code, its
+   * session is rebuilt from the journal, and a step that fails ends it; step() then gives all its answers.
+   */
+  async function contain({ bytes, opened, space } = {}) {
+    const grant = bounded({});
+    const storage = ownStorage(space, { quota: grant.storageQuotaBytes });
+    const base = space.id.slice(space.id.indexOf(":") + 1);
+    // One running build of the app: its runtime, container id, capability set, handle and life. The
+    // published build's history is kept under the holospace's name; a replacement's under a name of its
+    // own, so a reload, which opens the app as published, finds the published build's history intact.
+    async function build(holoBytes, judged, suffix) {
+      if (judged?.verdict !== "verified") refuse("shell.not-verified", "only a verified app runs");
+      const stateful = judged.stateful === true;
+      if (stateful ? typeof judged.open !== "function" : !judged.dispatch) refuse("container.kind", "the app neither answers each request alone nor opens a session");
+      if (!stateful && typeof judged.guest !== "string") refuse("container.guest", "the archive does not name its guest");
+      const name = `${base}${stateful ? "-session" : ""}${suffix}`;
+      const at = stateful ? (sessions ??= containerRuntime({ store: kappa, engine: sessionEngine(), names })) : runtime;
+      const id = await at.provision({ code: stateful ? holoBytes : await guestOf(holoBytes, judged.guest) });
+      const caps = await at.grant(grant);
+      const life = lifeOf(kernels);
+      return { at, id, caps, life, name, stateful, label: labelOf(holoBytes), handle: null, snapshot: null };
+    }
+    // The kernel's word for a move, or the move is not made.
+    const decide = async (run, action, wanted) => {
+      const answer = await run.life.step(action);
+      if (answer !== wanted) refuse("lifecycle.refused", `the lifecycle kernel answered ${JSON.stringify(answer)} to ${action} while ${run.life.state.phase}`);
+    };
+    let current = await build(bytes, opened, "");
+    await decide(current, "start", "started");
+    // A history saved on an earlier visit is taken up; one that cannot be read is said, and the container starts clean.
+    let lost = null;
+    if ((await names.get(current.name)) !== null) {
+      try { current.handle = await current.at.recover(current.name, current.id, current.caps, { storage }); } catch (error) { lost = error?.code ?? "container.history"; }
+    }
+    const recovered = current.handle !== null;
+    current.handle ??= await current.at.spawn(current.id, current.caps, { name: current.name, storage });
+    const running = () => { if (current.life.state.phase !== "running") refuse("runtime.phase", `the container is ${current.life.state.phase}`); };
+    const stepsOf = async (run) => { await run.at.flush(run.handle); return journalFrom(kappa, await run.at.stateOf(run.handle), { containerId: run.id }); };
+    // One replacement at a time; a request waits for it, and is answered by whichever build is running when it is taken.
+    let swapping = Promise.resolve();
+    return Object.freeze({
+      get id() { return current.id; },
+      get label() { return current.label; },
+      limits: Object.freeze({ memoryMaxBytes: Number(grant.memoryMaxBytes), cpuTimePerEventMs: Number(grant.cpuTimePerEventMs), storageQuotaBytes: Number(grant.storageQuotaBytes) }),
+      recovered, lost,
+      get stateful() { return current.stateful; },
+      get phase() { return current.life.state.phase; },
+      /** One request in, its answer out, as run() gives it: text, or "hex:…" for bytes that are not text. */
+      async step(request) {
+        await swapping;
+        running();
+        const answer = await current.at.event(current.handle, asBytes(request));
+        return current.stateful ? answer.map(asText) : [asText(answer)];
+      },
+      /** How far the steps are saved: { steps, saved, failed }. */
+      saved: () => current.at.saved(current.handle),
+      /** Wait until every answered step is saved. A page calls this when it is hidden. */
+      flush: () => current.at.flush(current.handle),
+      /** Suspend to a snapshot's κ, on the kernel's word. */
+      async suspend() { running(); await current.at.flush(current.handle); await decide(current, "suspend", "paused"); current.snapshot = await current.at.suspend(current.handle); return current.snapshot; },
+      /** Resume from the snapshot the last suspend made, on the kernel's word. */
+      async resume() {
+        if (current.snapshot === null) refuse("runtime.phase", "nothing was suspended here");
+        await decide(current, "resume", "resumed");
+        current.handle = await current.at.resume(current.snapshot, current.caps, { storage, name: current.name });
+      },
+      async terminate() { await decide(current, "terminate", "ended"); await current.at.terminate(current.handle); },
+      /** The steps so far, oldest first: [[request κ, answer κ]]. */
+      journal: async () => (await stepsOf(current)).map((step) => step.labels),
+      /**
+       * Replace the running build with another the caller has judged (`judged` is what open() said of
+       * `holoBytes`; the caller decides whether that is enough). The new build starts on the kernel's
+       * word in a container of its own. An app that keeps a session has its session carried: every
+       * request the old build was given goes to the new one, in order, and its answers are the new
+       * build's, since its rules may have changed. If the new build ends the session on one of them, it
+       * starts clean instead and says why (state.reset). The old build is ended on the kernel's word.
+       * Answers { label, carried, reset }.
+       */
+      replace(holoBytes, judged) {
+        const turn = swapping.then(async () => {
+          running();
+          const next = await build(holoBytes, judged, `-build-${labelOf(holoBytes).slice(7, 23)}`);
+          await decide(next, "start", "started");
+          next.handle = await next.at.spawn(next.id, next.caps, { name: next.name, storage });
+          let carried = 0;
+          let reset = null;
+          if (next.stateful && current.stateful) {
+            for (const step of await stepsOf(current)) {
+              try { await next.at.event(next.handle, step.request); carried += 1; }
+              catch (error) {
+                reset = `step ${carried + 1} of the session does not run on the new build (${error?.code ?? "error"}); it starts clean`;
+                await next.at.terminate(next.handle);
+                next.handle = await next.at.spawn(next.id, next.caps, { name: `${next.name}-reset`, storage });
+                carried = 0;
+                break;
+              }
+            }
+          }
+          await decide(current, "terminate", "ended");
+          await current.at.terminate(current.handle);
+          current = next;
+          return { label: next.label, carried, reset };
+        });
+        swapping = turn.catch(() => {});
+        return turn;
+      },
+    });
+  }
+
   // An app's own storage: behind the gate, and held to the quota a holospace grants. The gate is asked
   // first, so what may not be written is refused as that and is never weighed. `quota` may be less than
   // the holospace's limit, never more.
@@ -235,7 +491,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     kernel: Object.freeze({ address: kernels.address, sha256: kernels.sha256, fingerprint: kernels.fingerprint, vectors: kernels.vectors, commit: pinned.commit ?? null, repository: pinned.repository ?? null }),
     kernels, store, host, open, run,
     /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */
-    kappa: kappaStore(store),
+    kappa,
+    contain,
     /**
      * A workspace kept in the store, by name, as a file system provider. `label()` names its current version.
      * With `space`, a holospace of this host (an extension, an app), every request first asks the gate
@@ -261,38 +518,31 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
      */
     async app({ address, arch = ARCHITECTURES[0], capabilities = ["read", "write"], trusted = false } = {}) {
       if (typeof address !== "string" || !/^blake3:[0-9a-f]{64}$/.test(address)) refuse("app.address", `${JSON.stringify(address)} is not the BLAKE3 label of a published app`);
-      const space = await host.provision({ app: address }, arch, { capabilities, scopes: {}, trusted });
-      const hex = space.id.slice(space.id.indexOf(":") + 1);
-      const repository = `holospace/${hex}`;
-      const kept = await store.getTag(repository, "grants").then((label) => (label ? store.getObject(label) : null)).catch((error) => { if (error?.code === "store.busy") throw error; return null; });
-      // Answers kept for another identity are not this app's, whatever tag points at them.
-      const mine = kept?.config?.schema === "holospace/grants/1" && kept.config.identity === space.id ? kept.config : { granted: [], denied: [] };
-      const page = { granted: [...(mine.granted ?? [])], denied: [...(mine.denied ?? [])] };
-      book.set(space.id, page);
-      const save = async () => {
-        const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.grants.v1+json", config: { schema: "holospace/grants/1", identity: space.id, granted: page.granted, denied: page.denied } });
-        await store.setTag(repository, "grants", put.manifest);
-      };
-      const without = (list, resource, prefix) => list.filter(([r, p]) => !(r === resource && p === prefix));
-      const answer = (kind, other) => async (resource, prefix = "") => {
-        if (!PERMISSION_FIELDS.resource.includes(resource) || typeof prefix !== "string") refuse("permission.field", `${JSON.stringify(resource)} of ${JSON.stringify(prefix)} is not a resource and a target`);
-        const before = { granted: page.granted, denied: page.denied };
-        page[kind] = [...without(page[kind], resource, prefix), [resource, prefix]];
-        page[other] = without(page[other], resource, prefix);
-        try { await save(); } catch (error) { Object.assign(page, before); throw error; }
-      };
-      const folder = storeFolder(store, `app-${hex.slice(0, 58)}`);
-      const workspace = Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label, [STORED]: true });
-      return Object.freeze({
-        id: space.id, arch: space.arch, address, space, workspace,
-        storage: ownStorage(space),
-        grants: Object.freeze({
-          list: () => ({ granted: page.granted.map((row) => [...row]), denied: page.denied.map((row) => [...row]) }),
-          allow: answer("granted", "denied"),
-          refuse: answer("denied", "granted"),
-          async forget(resource, prefix = "") { const before = { granted: page.granted, denied: page.denied }; page.granted = without(page.granted, resource, prefix); page.denied = without(page.denied, resource, prefix); try { await save(); } catch (error) { Object.assign(page, before); throw error; } },
-        }),
-      });
+      return holospaceOf({ app: address }, "app", { address }, { arch, capabilities, trusted });
+    },
+    /**
+     * A project's own holospace, for an app that is being written: named by the project's ID, which
+     * `prism-code init` writes into the file prism.project at the project's root (comment lines starting
+     * with "#", then exactly one line id = "<64 lowercase hex>", from 32 random bytes) and never
+     * rewrites. No build reads that file, so the ID is in no holo. `files` are the project's files as
+     * they were read, path to bytes, prism.project among them. The ID is read here, not by the caller,
+     * and only from the project's own file: a holo is opened by its address (app()), never by an ID.
+     *
+     * The project's files are written into the holospace's workspace, and that workspace is given back
+     * for the editor to open. Gives { id, project, arch, space, workspace, storage, grants }. A folder
+     * with no prism.project, or one whose ID is not well formed, is refused (project.id): init writes one.
+     */
+    async project({ files, arch = ARCHITECTURES[0], capabilities = ["read", "write"], trusted = false } = {}) {
+      const entries = files instanceof Map ? [...files] : Object.entries(files ?? {});
+      const marker = entries.find(([path]) => path.replace(/^\/+/, "") === PROJECT_FILE);
+      if (!marker || !isBytes(marker[1])) refuse("project.id", `the folder has no ${PROJECT_FILE}; run \`npx prism-code@latest init\` in it, which writes one with the project's ID and changes nothing else`);
+      let text;
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(marker[1]); } catch { refuse("project.id", `${PROJECT_FILE} is not text`); }
+      const id = projectIdOf(text);
+      if (id === null) refuse("project.id", `${PROJECT_FILE} does not hold exactly one line id = "<64 lowercase hex>"; run \`npx prism-code@latest init\` in the folder to report it`);
+      const held = await holospaceOf({ project: id }, "proj", { project: id }, { arch, capabilities, trusted });
+      await held.workspace.writeFiles(entries.map(([path, bytes]) => [path.replace(/^\/+/, ""), bytes]));
+      return Object.freeze({ ...held, ...builds(held.space) });
     },
     /**
      * A holospace's own storage: a folder kept in the store under its identity, behind the gate. The

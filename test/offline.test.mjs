@@ -30,7 +30,10 @@ test("the release kept at install holds both pages and every module the host pag
 test("every file the release lists is one the site build publishes: a listed file that is not there would stop the worker installing", async () => {
   // The list alone: the version is a hash over the files and needs the bundles, which a test run may not have built.
   const files = ["./", ...(await listed()).filter((name) => name !== "index.html").map((name) => `./${name}`)];
-  const line = (await text(".github/workflows/pages.yml")).split("\n").find((entry) => entry.includes("cp -r index.html"));
-  const copied = line.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1);
+  const lines = (await text(".github/workflows/pages.yml")).split("\n");
+  const line = lines.find((entry) => entry.includes("cp -r index.html"));
+  // The frame is copied on a line of its own, into _site/frame/, so its paths keep their place.
+  const frame = lines.find((entry) => entry.includes("cp -r frame/") && entry.trim().endsWith("_site/frame/"));
+  const copied = [...line.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1), ...(frame ? frame.split("cp -r ")[1].trim().split(/\s+/).slice(0, -1) : [])];
   for (const file of files.filter((name) => name !== "./").map((name) => name.slice(2))) assert.ok(copied.some((entry) => file === entry || file.startsWith(`${entry}/`)), `${file} is listed and not published`);
 });

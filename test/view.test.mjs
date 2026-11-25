@@ -80,3 +80,38 @@ test("a View larger than the bound is refused, and names that are object keys ar
   assert.ok(html.includes('<img src="constructor"><img src="__proto__">'));
   assert.doesNotMatch(html, /<style>/);
 });
+
+test("a View's modules import one another, as prism-code's pages import prism.js, and only from files the View carries", async () => {
+  const files = {
+    "index.html": '<!doctype html><html><head><script type="module" src="app.js"></script></head><body></body></html>',
+    "app.js": "import { invoke } from './prism.js';\nimport { two } from './lib/two.js';\nimport { gone } from './missing.js';\nexport const app = [invoke, two, gone];",
+    "prism.js": "export const invoke = 'invoke';",
+    "lib/two.js": "import { invoke } from '../prism.js';\nexport const two = invoke;",
+  };
+  const html = viewDocument({ entry: "index.html", files });
+  const scripts = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 1);
+  const urls = [...scripts[0].matchAll(/from '(data:text\/javascript;base64,[^']+)'/g)].map((m) => m[1]);
+  assert.equal(urls.length, 2, "both carried modules are linked");
+  const decode = (url) => Buffer.from(url.slice("data:text/javascript;base64,".length), "base64").toString("utf8");
+  assert.equal(decode(urls[0]), files["prism.js"]);
+  // A module's own imports are linked too, relative to where it sits, and one file is one module wherever it is imported.
+  assert.match(decode(urls[1]), new RegExp(`from '${urls[0].replace(/[+/]/g, "\$&")}'`));
+  assert.match(scripts[0], /from '\.\/missing\.js'/, "a module the View does not carry is left to fail");
+  // Scripts may be data: modules and nothing more; the network stays closed.
+  assert.match(VIEW_POLICY, /script-src 'unsafe-inline' data:;/);
+  assert.match(VIEW_POLICY, /^default-src 'none';/);
+});
+
+test("a View is told the frame's theme: its document asks for it and says which one its page shows", async () => {
+  const { THEMES, themeOf } = await import("../view.mjs");
+  const marks = (...names) => ({ contains: (name) => names.includes(name) });
+  assert.deepEqual(THEMES, ["light", "dark", "immersive"]);
+  assert.equal(themeOf(marks("framed")), "light");
+  assert.equal(themeOf(marks("framed", "dark")), "dark");
+  assert.equal(themeOf(marks("framed", "dark", "immersive")), "immersive");
+  const html = viewDocument({ entry: "index.html", files: { "index.html": "<html><head><script>window.mine = 1;</script></head><body></body></html>" } });
+  assert.ok(html.includes('parent.postMessage({ holospaceAsks: "theme" }, "*")'), "the document asks for the theme");
+  assert.ok(html.includes("holospaceThemed"), "the document says which theme its page shows");
+  assert.ok(html.indexOf("holospaceAsks") < html.indexOf("window.mine"), "it asks before the View's own script runs");
+});

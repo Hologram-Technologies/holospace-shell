@@ -6,22 +6,67 @@
 <title>A holospace</title>
 <link rel="stylesheet" href="./shell.css">
 <style>
-  #ide { width: 100%; height: 70vh; border: 1px solid currentColor; }
-  #view { width: 100%; min-height: 16rem; }
+  main { max-width: 56rem; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; margin-bottom: 1.5rem; }
+  header h1 { margin: 0; flex: 1 1 auto; }
+  header button { padding: 0.375rem 0.75rem; font-size: 0.875rem; color: var(--muted-foreground); }
+  #verdict, #container { margin: 0.25rem 0; font-size: 0.875rem; color: var(--muted-foreground); }
+  #verdict[data-state="good"]::before { content: "\2713  "; color: var(--success); }
+  details { margin: 0.25rem 0 1rem; font-size: 0.875rem; color: var(--muted-foreground); }
+  summary { cursor: pointer; }
+  #identity { margin: 0.25rem 0 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+  /* The app's own page is the surface: no box of ours around its card, so it looks the same in any host. */
+  #view { display: block; width: 100%; height: 15rem; border: 0; border-radius: 0; background: transparent; }
+  #run-state { margin: 0.25rem 0 0; }
+  #choose { display: grid; gap: 0.5rem; padding: 1.5rem; border: 1px dashed var(--border); border-radius: var(--radius); }
+  #choose.over { border-color: var(--ring); background: var(--muted); }
+  #ide { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: var(--radius); }
+  /* The IDE open: it takes the whole window under the bar, as vscode.dev does, with the app in its own preview tab.
+     The bar's IDE control goes back to the app, which keeps running underneath, and opens the IDE again at once. */
+  html.ide-open #ide-mount:not([hidden]) { position: fixed; inset: var(--prism-window-top, 3.5rem) 0 0 0; z-index: 5; background: var(--background); }
+  html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
+  html.ide-open body { overflow: hidden; }
+  html:not(.ide-open) #ide-mount { display: none; }
+  /* Framed, the bar's shield says the verdict and its panel the details, so the page above the app says nothing more:
+     no verdict line, no account of the holospace, no account of the IDE's files. What went wrong is still said. */
+  html.framed #verdict[data-state="good"], html.framed #about, html.framed #ide-state[data-state="good"] { display: none; }
+  html.framed #container:empty { display: none; }
+  /* Framed, the app is the screen: its page fills the frame's window, the area under the bar the frame draws and
+     publishes (--prism-window-*), edge to edge on a phone, with the frame's gutters and corners on a larger screen.
+     The page scrolls inside it, so its height is the window's whatever the page asks for. */
+  html.framed #mount:not([hidden]) { position: fixed; top: var(--prism-window-top, 3.5rem); right: var(--prism-window-right, 0px); bottom: var(--prism-window-bottom, 0px); left: var(--prism-window-left, 0px); border-radius: var(--prism-window-radius, 0px); overflow: hidden; z-index: 1; background: var(--background); }
+  html.framed #view { width: 100%; height: 100% !important; }
+  /* Immersive is the frame's photo behind everything. A page that drew itself for it says so (view.mjs, data-themed)
+     and is shown over the photo; any other page keeps the ground it was given, so its text stays readable. */
+  html.framed.immersive #mount:has(> #view[data-themed="immersive"]), html.framed.immersive #view[data-themed="immersive"] { background: transparent; }
+  /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
+     scripts, out of sight; the page sits in the frame's window, under the bar. */
+  html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }
+  html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
 <body>
 <main>
-  <h1>A holospace</h1>
+  <header>
+    <h1 id="name">A holospace</h1>
+    <button id="edit" type="button" hidden>Edit</button>
+  </header>
   <p id="verdict" role="status">Opening the app…</p>
-  <p id="identity"></p>
-  <section id="mount" hidden>
-    <h2>The app's own View</h2>
+  <p id="container" role="status"></p>
+  <details id="about" hidden>
+    <summary>This holospace</summary>
+    <p id="identity"></p>
+    <p id="run-state"></p>
+  </details>
+  <section id="choose" hidden>
+    <label for="pick">This browser does not hold the app, and the link does not say where it is published. Choose its .holo file, or drop it here. It is opened only if it is the app this link names.</label>
+    <input id="pick" type="file" accept=".holo,application/octet-stream">
+  </section>
+  <section id="mount" hidden aria-label="The app">
     <iframe id="view" sandbox="allow-scripts allow-forms" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
-  <p><button id="edit" type="button" hidden>Edit</button> <output id="ide-state" aria-live="polite"></output></p>
-  <section id="ide-mount" hidden>
-    <h2>The IDE, on this app</h2>
+  <output id="ide-state" aria-live="polite"></output>
+  <section id="ide-mount" hidden aria-label="The IDE, on this app">
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
   </section>
 </main>

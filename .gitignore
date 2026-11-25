@@ -4,7 +4,10 @@ precache.json
 worker.bundle.mjs
 holospace.bundle.mjs
 store-worker.bundle.mjs
+session-worker.bundle.mjs
 library.json
 machine/cache/
 machine/dist/
 spike/v64/cache/
+frame/source/node_modules/
+frame/published/

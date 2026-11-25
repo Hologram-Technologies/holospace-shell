@@ -55,8 +55,12 @@ export async function inspect(bytes) {
   };
   let attestations = 0;
   try {
-    attestations = app.attestations ? app.attestations().length : 0;
-    if (attestations === 0) facts.signature = "absent";
+    const statements = app.attestations ? app.attestations() : [];
+    attestations = statements.length;
+    // A statement with no signature bytes signs nothing. A build since the proof record (prismpm#853)
+    // carries one such: its kernel-proof record, whose claim only re-proving judges, never a signature.
+    const signed = statements.filter((statement) => (statement.envelope?.signatures ?? []).some((entry) => typeof entry?.sig === "string" && entry.sig !== ""));
+    if (signed.length === 0) facts.signature = "absent";
   } catch { /* statements that cannot even be read stay unjudged */ }
   let replay = null;
   if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
@@ -92,6 +96,8 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
     attestations,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
     fingerprint: app?.identities?.archiveFingerprint ?? null,
+    // The label of the app's guest, as the archive's own record names it: what a container is made of.
+    guest: app?.identities?.guestKappa ?? null,
     format: app?.archive?.format ?? app?.archive?.version ?? null,
     world: app?.world?.contract ?? null,
     build: buildOf(app?.provenance?.model ?? null),

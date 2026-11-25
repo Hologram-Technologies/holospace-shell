@@ -21,7 +21,8 @@ function visit(file) {
   const named = [...text.matchAll(/\bfrom\s*['"](\.[^'"]+)['"]/g), ...text.matchAll(/(?:^|\n)\s*import\s*['"](\.[^'"]+)['"]/g)];
   for (const match of named) visit(resolve(dirname(file), match[1]));
 }
-for (const entry of ["index.mjs", "blake3.mjs", "browser.mjs"]) visit(join(source, entry));
+// journey/: the proof record re-proved in a page (reprove), Lean's kernel opened from its pins (openKernelFrom, MODEL_KERNEL_FILES).
+for (const entry of ["index.mjs", "blake3.mjs", "browser.mjs", "journey/proof-record.mjs", "journey/prove-core.mjs", "journey/model-kernel-pins.mjs"]) visit(join(source, entry));
 
 rmSync(join(here, "src"), { recursive: true, force: true });
 for (const file of [...seen].sort()) {

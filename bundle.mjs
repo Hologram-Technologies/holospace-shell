@@ -15,12 +15,12 @@ const ESBUILD = "esbuild@0.25.10";
 const NODE_ONLY = ["node:*", "./node.mjs", "./images-namespace.mjs", "./check.mjs", "./attest.mjs", "./verify-closure.mjs"];
 const root = fileURLToPath(new URL("./", import.meta.url));
 // Two bundles: the shell page's worker, and the library another page imports in one request.
-for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["holospace.mjs", "holospace.bundle.mjs"], ["store-worker.mjs", "store-worker.bundle.mjs"]]) {
+for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["holospace.mjs", "holospace.bundle.mjs"], ["store-worker.mjs", "store-worker.bundle.mjs"], ["session-worker.mjs", "session-worker.bundle.mjs"]]) {
   execFileSync("npx", ["--yes", ESBUILD, entry, "--bundle", "--format=esm", "--target=es2022", `--outfile=${out}`, "--log-level=warning", ...NODE_ONLY.map((name) => `--external:${name}`)], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
 }
 
 /** The files a site copies to carry the library, in the folder it gives openHolospace as `base`. */
-export const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"];
+export const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"];
 const git = (...args) => { try { return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim(); } catch { return null; } };
 const files = [];
 for (const path of LIBRARY_FILES) {
