@@ -13,7 +13,7 @@
 // The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
-import { openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveTheme } from "./holospace.mjs";
+import { STORE_LOCK, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
@@ -57,6 +57,23 @@ function embed() {
   });
   window.parent.postMessage({ holospaceAsks: "theme" }, "*");
   return Promise.resolve();
+}
+
+// A link the running app's View asks to open (serveOpens). A holospace link, a space.html with an app's label and
+// where its holo is published, opens that app: in a host's window, where the host decides (it is told the label and
+// the address, public facts), or else here, in place, so the browser's back returns to this app. The bytes are held
+// to the label as for any link, so whose page the link names changes nothing. Any other https link opens in a tab.
+function opensFromView(url) {
+  const linked = new URLSearchParams(url.hash.slice(1));
+  const app = linked.get("app") ?? "";
+  if (url.pathname.endsWith("/space.html") && (/^blake3:[0-9a-f]{64}$/.test(app) || /^sha256:[0-9a-f]{64}$/.test(app))) {
+    if (embedded) return window.parent.postMessage({ holospaceOpens: { app, holo: linked.get("holo") ?? "" } }, "*");
+    const here = new URL(location.href);
+    here.hash = new URLSearchParams({ app, ...(linked.get("holo") ? { holo: linked.get("holo") } : {}) }).toString();
+    location.assign(here.href);
+    return location.reload();
+  }
+  window.open(url.href, "_blank", "noopener");
 }
 
 // What the host's bar shows: the app's name, its address and the verdict, as the frame's bar would. Public facts only.
@@ -104,8 +121,13 @@ async function begin() {
   }
   state.origin = domain === null ? "shared" : location.origin;
   frame.setAttribute("open", opensAt(location.href, domain));
+  // One tab at a time keeps this browser's holospace store. A tab opened while another keeps it (the App Store in a
+  // tab of its own, and again in Foundry's window) runs its app from memory instead: it is opened, judged and run as
+  // ever, and only what it would have kept is let go when it closes. Without this it could open nothing at all.
+  const shared = await globalThis.navigator?.locks?.query?.().then((held) => held.held.some((lock) => lock.name === STORE_LOCK)).catch(() => false);
+  if (shared) say("run-state", "Another tab keeps this browser's holospace store, so this one runs from memory and keeps nothing once it closes.");
   // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
-  const h = await openHolospace({ reprove: "pinned" });
+  const h = await openHolospace({ reprove: "pinned", ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
@@ -180,6 +202,7 @@ async function begin() {
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
     serveHeight(view);
     serveTheme(view);
+    serveOpens(view, opensFromView);
     view.srcdoc = viewDocument(viewFiles(opened.view));
     $("mount").hidden = false;
   }
