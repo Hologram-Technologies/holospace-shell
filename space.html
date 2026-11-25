@@ -42,6 +42,19 @@
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }
+  /* Embedded (space.mjs, #embed=1): the host draws the bar, so there is none here. The app fills the whole page, edge
+     to edge, and the host's window gives the corners. The holospace paints no ground of its own in any theme: the
+     host's window, as its theme draws it (light, dark or immersive's photo), is always what shows behind the app.
+     Its colour scheme is normal, as the host's frame must be too (the contract is in space.mjs): a browser paints an
+     opaque ground behind a framed page whose scheme differs from its frame's. The theme still sets the text colours. */
+  html.framed.embedded, html.framed.embedded.dark { color-scheme: normal; }
+  html.embedded, html.embedded body { background: transparent; }
+  html.embedded #mount:not([hidden]) { inset: 0; border-radius: 0; background: transparent; }
+  /* The same rule one frame down: the app's page declares the theme's scheme (light, or dark for dark and immersive),
+     so the app's frame is given that scheme, and an app that draws itself for immersive shows the host's photo. */
+  html.embedded.dark #view { color-scheme: dark; }
+  html.embedded:not(.dark) #view { color-scheme: light; }
+  html.embedded main { padding-top: 1rem; }
   html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>

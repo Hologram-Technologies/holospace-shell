@@ -31,10 +31,41 @@ const frame = document.createElement("prism-frame");
 frame.setAttribute("verdict", "wait");
 frame.setAttribute("verdict-label", "Opening the app");
 frame.setAttribute("home", new URL("./", location.href).href);
-const framed = loadFrame().then(
+// Embedded (#embed=1): the holospace is a window inside a host page that draws its own bar (Prism Foundry). The
+// frame is not drawn: the app fills the whole page, the host's theme is taken, and the host is told the app's name
+// and verdict so its bar can say them. Only what the link names changes this; the app is opened and judged as ever.
+// The holospace paints no ground, so the host's window shows through in every theme; the host frames it with
+// `color-scheme: normal` on the iframe, the scheme this page declares, or the browser paints an opaque ground.
+const embedded = new URLSearchParams(location.hash.slice(1)).get("embed") === "1" && window.parent !== window;
+const framed = embedded ? embed() : loadFrame().then(
   () => { document.body.prepend(frame); document.documentElement.classList.add("framed"); state.frame = { shown: true }; },
   (error) => { state.frame = { shown: false, error: error?.code ?? "frame.failed", message: String(error?.message ?? error) }; },
 );
+
+// The host's theme, from the window that frames this one and no other: { holospaceHostTheme: "light" | "dark" |
+// "immersive" }. The root is marked as the frame marks it, so serveTheme tells the app the same theme. Dark until told.
+function embed() {
+  const root = document.documentElement;
+  root.classList.add("framed", "embedded", "dark");
+  state.frame = { shown: false, embedded: true };
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const theme = event.data?.holospaceHostTheme;
+    if (!["light", "dark", "immersive"].includes(theme)) return;
+    root.classList.toggle("dark", theme !== "light");
+    root.classList.toggle("immersive", theme === "immersive");
+  });
+  window.parent.postMessage({ holospaceAsks: "theme" }, "*");
+  return Promise.resolve();
+}
+
+// What the host's bar shows: the app's name, its address and the verdict, as the frame's bar would. Public facts only.
+function report() {
+  if (!embedded) return;
+  const verdict = frame.getAttribute("verdict");
+  window.parent.postMessage({ holospace: { name: frame.getAttribute("name") ?? "", address: state.app?.address ?? asked.get("app") ?? "", verdict, label: frame.getAttribute("verdict-label") ?? "" } }, "*");
+}
+new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
 if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
 

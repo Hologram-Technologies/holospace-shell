@@ -1,0 +1,42 @@
+// Embedded holospace (space.html#embed=1): a host page such as Prism Foundry draws the bar, so the holospace draws
+// none, fills the page, takes the host's theme and tells the host the app's name and verdict. Read from the sources.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+const source = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+
+test("embedded only when the link asks for it and the page is framed", async () => {
+  const space = await source("space.mjs");
+  assert.match(space, /const embedded = new URLSearchParams\(location\.hash\.slice\(1\)\)\.get\("embed"\) === "1" && window\.parent !== window;/);
+  // Embedded, the frame is never loaded or drawn; otherwise it is, as before.
+  assert.match(space, /const framed = embedded \? embed\(\) : loadFrame\(\)\.then\(/);
+});
+
+test("the host's theme is taken from the framing window alone, and only a known theme", async () => {
+  const space = await source("space.mjs");
+  const body = space.slice(space.indexOf("function embed()"), space.indexOf("function report()"));
+  assert.match(body, /if \(event\.source !== window\.parent\) return;/);
+  assert.match(body, /\["light", "dark", "immersive"\]\.includes\(theme\)/);
+  assert.match(body, /root\.classList\.add\("framed", "embedded", "dark"\)/, "dark until the host says otherwise");
+});
+
+test("the host is told the app's name, address and verdict, and nothing else", async () => {
+  const space = await source("space.mjs");
+  const body = space.slice(space.indexOf("function report()"), space.indexOf("new MutationObserver(report)"));
+  assert.match(body, /if \(!embedded\) return;/);
+  const sent = /postMessage\(\{ holospace: \{ ([^}]*) \} \}/.exec(body)?.[1] ?? "";
+  assert.deepEqual(sent.split(",").map((part) => part.trim().split(":")[0]), ["name", "address", "verdict", "label"]);
+  assert.match(space, /new MutationObserver\(report\)\.observe\(frame, \{ attributes: true, attributeFilter: \["verdict", "name"\] \}\)/);
+});
+
+test("embedded, the app fills the page and the host's window shows through in every theme", async () => {
+  const page = await source("space.html");
+  assert.match(page, /html\.embedded #mount:not\(\[hidden\]\) \{ inset: 0; border-radius: 0; background: transparent; \}/);
+  assert.match(page, /html\.embedded, html\.embedded body \{ background: transparent; \}/);
+  // A scheme that differs from the host frame's makes the browser paint an opaque ground: normal, in every theme.
+  assert.match(page, /html\.framed\.embedded, html\.framed\.embedded\.dark \{ color-scheme: normal; \}/);
+  // One frame down, the app's frame takes the theme's scheme, as the app's page declares it, so immersive shows through.
+  assert.match(page, /html\.embedded\.dark #view \{ color-scheme: dark; \}/);
+  assert.match(page, /html\.embedded:not\(\.dark\) #view \{ color-scheme: light; \}/);
+});
