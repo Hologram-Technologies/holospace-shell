@@ -202,9 +202,14 @@ export function containerRuntime({ store, engine, names = null }) {
   }
 
   return Object.freeze({
-    /** Store the code, the initial state and the parameters, then the manifest. Its κ is the container's id. */
+    /**
+     * Store the code, the initial state and the parameters, then the manifest. Its κ is the container's id.
+     * `code` may be the κ of code the store already holds, which is then neither read nor written again: the
+     * id is a function of the labels alone. Code the store does not hold is refused (runtime.absent).
+     */
     async provision({ code, initialState = new Uint8Array(), parameters = new Uint8Array() }) {
-      return put(containerManifestBytes({ code: await put(code), initialState: await put(initialState), parameters: await put(parameters) }));
+      const codeKappa = typeof code === "string" ? ((await store.contains(code)) ? code : refuse("runtime.absent", `the code ${code} is not in the store`)) : await put(code);
+      return put(containerManifestBytes({ code: codeKappa, initialState: await put(initialState), parameters: await put(parameters) }));
     },
     /** Store a capability set. Its κ is the authority a container is spawned under. */
     grant: (caps) => put(capabilitySetBytes(caps)),

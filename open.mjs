@@ -3,7 +3,7 @@
 // the kernel answers "verified" (guarantees 14 to 16). Fetching by hash asks
 // the admission kernel what to do with each response (guarantees 10 to 13).
 import { loadArchive } from "./vendor/prism-code/src/index.mjs";
-import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3Hex } from "./hash.mjs";
 import { sha256 } from "./kernel.mjs";
 
 /**
@@ -36,7 +36,7 @@ export function kindOf(bytes) {
  * only "absent" (none carried) or "unjudged" (some carried, or not readable),
  * never "valid", and the kernel blocks an app whose signature is unjudged.
  */
-export async function inspect(bytes) {
+export async function inspect(bytes, { receipt = null } = {}) {
   let app = null;
   try {
     app = await loadArchive(bytes, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
@@ -63,7 +63,15 @@ export async function inspect(bytes) {
     if (signed.length === 0) facts.signature = "absent";
   } catch { /* statements that cannot even be read stay unjudged */ }
   let replay = null;
-  if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
+  // A verdict receipt (receipt.mjs) stands in for the replay, and only when every fact read from these bytes
+  // just now is the one it records: the bytes are the ones it was written for, read the same way. It may be
+  // a promise, read while the bytes were being read.
+  receipt = await Promise.resolve(receipt).catch(() => null);
+  const answered = receipt !== null && receipt !== undefined && receipt.facts?.vectors === "passed" && ["seal", "members", "provenance", "signature"].every((name) => receipt.facts[name] === facts[name]);
+  if (answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
+    facts.vectors = "passed";
+    replay = { total: receipt.replay.total, passed: receipt.replay.passed };
+  } else if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
     try {
       const result = await app.acceptance();
       replay = { total: result.total, passed: result.passed };
@@ -73,15 +81,16 @@ export async function inspect(bytes) {
       facts.vectors = "failed";
     }
   }
-  return { facts, app, replay, attestations, error: null };
+  // Whether the replay was skipped for a receipt: "used", or null when the vectors were replayed (or could not run).
+  return { facts, app, replay, attestations, error: null, receipt: answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent" ? "used" : null };
 }
 
 /**
  * Open a holo from bytes. Returns the facts, the kernel's verdict and, only
  * when the verdict is "verified", a handle that answers requests.
  */
-export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
-  const { facts, app, replay, attestations = 0, error } = await inspector(bytes);
+export async function openApp(bytes, kernels, { inspector = inspect, receipt = null } = {}) {
+  const { facts, app, replay, attestations = 0, error, receipt: used = null } = await inspector(bytes, { receipt });
   const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
   // A stateful app keeps state across steps. It is handed out as `open`, which begins a session, and
@@ -90,6 +99,8 @@ export async function openApp(bytes, kernels, { inspector = inspect } = {}) {
   const run = verdict === "verified" && app !== null;
   return Object.freeze({
     facts, verdict, replay, kind, stateful,
+    // What the vectors fact rests on: "vectors" replayed just now, "receipt" a verdict receipt for these bytes (receipt.mjs), null when they were not run.
+    replayedFrom: used === "used" ? "receipt" : replay === null ? null : "vectors",
     // Why nothing runs, when the verdict alone does not say: a Hologram archive, or an unjudged signature.
     error: kind === "hologram" ? "format.hologram" : error ?? (verdict !== "verified" && facts.signature === "unjudged" && facts.vectors === "passed" ? "signature.unjudged" : null),
     // Signed statements the holo carries about who built it. They are counted; none can be judged yet.

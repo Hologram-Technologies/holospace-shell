@@ -1556,3 +1556,36 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     } finally { await browser.close(); }
   });
 }
+
+// Opening an app seen before: labels by the pinned WebAssembly hasher, and a verdict receipt sealed with a key
+// this origin keeps in IndexedDB, used on the next page and refused when the store's copy is changed.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: the library hashes with WebAssembly, and a verdict receipt sealed in IndexedDB stands in for an app's vectors on the next page`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const visit = async () => {
+        await page.goto(`${url}other-page.html`);
+        await page.waitForFunction(() => window.library !== undefined);
+        return page.evaluate(async () => {
+          const h = await window.library.openHolospace({ receipt: true });
+          const bytes = new Uint8Array(await (await fetch("./fixtures/loan.v6.holo")).arrayBuffer());
+          const opened = await h.open(bytes, { receipt: true });
+          const step = await h.run(opened).step(new TextDecoder().decode(opened.vectors[0].request));
+          return { hashing: h.hashing(), build: h.build, verdict: opened.verdict, receipt: opened.receipt, from: opened.replayedFrom, step, want: new TextDecoder().decode(opened.vectors[0].response), durable: h.store.durable };
+        });
+      };
+      const first = await visit();
+      assert.equal(first.hashing, "wasm");
+      assert.match(first.build, /^blake3:[0-9a-f]{64}$/);
+      assert.deepEqual([first.verdict, first.receipt, first.from, first.step], ["verified", "written", "vectors", [first.want]]);
+      const second = await visit();
+      // A store that keeps nothing across a page (WebKit under this tool, with no service worker) has no receipt to find.
+      if (!second.durable || (name === "webkit" && second.receipt === "written")) console.log(`# ${name}: the receipt was not there on the next page: ${second.receipt}`);
+      else assert.deepEqual([second.verdict, second.receipt, second.from, second.step], ["verified", "used", "receipt", [first.want]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
