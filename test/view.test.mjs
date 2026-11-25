@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openApp } from "../open.mjs";
-import { VIEW_MAXIMUM, VIEW_POLICY, serveHeight, serveIntents, viewDocument, viewFiles } from "../view.mjs";
+import { VIEW_MAXIMUM, VIEW_POLICY, serveHeight, serveIntents, serveOpens, viewDocument, viewFiles } from "../view.mjs";
 import { bytes, kernels, pinned } from "./helpers.mjs";
 
 const textOf = (view) => ({ entry: view.entry, files: Object.fromEntries([...view.files].map(([name, b]) => [name, new TextDecoder().decode(b?.content ?? b)])) });
@@ -152,4 +152,29 @@ test("a View takes answers from the window that holds it or one above, never fro
   assert.match(shim, /for \(let at = parent; ; at = at\.parent\)/, "the shim walks up from its parent");
   assert.doesNotMatch(shim, /event\.source !== parent/, "no listener of the shim insists on the parent alone");
   assert.equal(shim.match(/!above\(event\.source\)/g)?.length, 2, "both of its listeners use the same rule");
+});
+
+// A View can open nothing itself, so a click on an https link it did not handle asks the shell, which hears only the
+// frame's own window and only an https address, and decides what to open.
+test("a View's links are asked of the shell: https from its own frame, and nothing else", () => {
+  const html = viewDocument({ entry: "index.html", files: { "index.html": "<!doctype html><html><head></head><body></body></html>" } });
+  const shim = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.match(shim, /closest\("a\[href\]"\)/, "the shim finds the link that was clicked");
+  assert.match(shim, /event\.defaultPrevented/, "a link the page handled itself is left to the page");
+  assert.match(shim, /parent\.postMessage\(\{ holospaceOpens: link\.href \}, "\*"\)/, "it asks the shell with the link's address");
+  const scope = new EventTarget();
+  const view = {};
+  const frame = { ownerDocument: { defaultView: scope }, contentWindow: view };
+  const message = (data, source = view) => Object.assign(new Event("message"), { data, source });
+  const opened = [];
+  const stop = serveOpens(frame, (url) => opened.push(url.href));
+  scope.dispatchEvent(message({ holospaceOpens: "https://example.org/space.html#app=x" }));
+  scope.dispatchEvent(message({ holospaceOpens: "javascript:alert(1)" }));
+  scope.dispatchEvent(message({ holospaceOpens: "http://example.org/" }));
+  scope.dispatchEvent(message({ holospaceOpens: "not a url" }));
+  scope.dispatchEvent(message({ holospaceOpens: "https://elsewhere.example/" }, {}));
+  assert.deepEqual(opened, ["https://example.org/space.html#app=x"], "only an https address from the frame's own window");
+  stop();
+  scope.dispatchEvent(message({ holospaceOpens: "https://example.org/after" }));
+  assert.equal(opened.length, 1, "a stopped channel hears nothing");
 });

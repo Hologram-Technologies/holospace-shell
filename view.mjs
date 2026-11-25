@@ -68,6 +68,14 @@ const SHIM = `(() => {
     }, 0);
   });
   parent.postMessage({ holospaceAsks: "theme" }, "*");
+  // A link out of the page. The frame may open nothing itself (no pop-ups, no top-level navigation), so a click on an
+  // https link the page did not handle asks the shell instead, { holospaceOpens: href }, and the shell decides.
+  addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!link || event.defaultPrevented || event.button !== 0 || !/^https:\\/\\//.test(link.href)) return;
+    event.preventDefault();
+    parent.postMessage({ holospaceOpens: link.href }, "*");
+  });
   // How tall the page is, so the frame can be as tall and the View never scrolls inside it. A number, nothing else.
   const tell = () => parent.postMessage({ holospaceHeight: Math.ceil(document.documentElement.scrollHeight) }, "*");
   addEventListener("load", () => { tell(); if (typeof ResizeObserver === "function") new ResizeObserver(tell).observe(document.documentElement); });
@@ -219,6 +227,23 @@ export function serveTheme(frame, { root = document.documentElement } = {}) {
   const scope = windowOf(frame);
   scope.addEventListener("message", onMessage);
   return () => { watch.disconnect(); frame.removeEventListener("load", onLoad); scope.removeEventListener("message", onMessage); };
+}
+
+/**
+ * A View's request to open a link, { holospaceOpens: href }: an https address and nothing else, read only from that
+ * frame's window and passed to `open` as a URL. What it opens, and where, is the page's to decide. Returns the remover.
+ */
+export function serveOpens(frame, open) {
+  const onMessage = (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null) return;
+    const href = event.data.holospaceOpens;
+    if (typeof href !== "string" || href.length > 4096 || !URL.canParse(href)) return;
+    const url = new URL(href);
+    if (url.protocol === "https:") open(url);
+  };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
 }
 
 export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
