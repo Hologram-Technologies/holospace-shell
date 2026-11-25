@@ -19,18 +19,23 @@
 // changes, so a later visit, or another version of the machine sharing it, does not fetch it again.
 
 const SIZE = 4096;
+// How many pieces a piece asked for early brings with it: the warm pack's, then a cold pack's.
+const AHEAD_WARM = 128;
+const AHEAD_COLD = 16;
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const CACHE = "holospace-machine-pieces";
 
 /**
  * `named`: the record's `named` part. `from`: the folder serving each object under the 64 hex of its label.
+ * `fetched`: packs the page fetched already (label → ArrayBuffer), checked against their labels.
  * Gives { piece(label), learn(names), hot(), stream(provide), stats }.
  */
-export function machinePieces(named, from) {
+export function machinePieces(named, from, fetched = {}) {
   const have = new Map(); // label → bytes, for pieces asked before or while streaming
   const pages = new Map(); // label → [page index]
   const where = new Map(); // label → { pack, offset, size }
-  const packs = new Map(); // pack label → bytes, a pack held whole
+  const inPack = new Map(); // pack label → its pieces' labels, in order
+  const packs = new Map(Object.entries(fetched).map(([l, b]) => [l, new Uint8Array(b)])); // pack label → bytes, a pack held whole
   const stats = { hotBytes: 0, streamedBytes: 0, demanded: 0, demandedBytes: 0, cacheHits: 0 };
   let order = [];
   let hotList = [];
@@ -82,6 +87,7 @@ export function machinePieces(named, from) {
     warmList = [];
     for (let o = 0; o < warmIndex.length; o += 32) warmList.push(`blake3:${hex(warmIndex.subarray(o, o + 32))}`);
     warmList.forEach((label, i) => where.set(label, { pack: named.warm.pack, offset: i * SIZE, size: SIZE }));
+    if (named.warm) inPack.set(named.warm.pack, warmList);
     hotList = [];
     for (let o = 0; o < index.length; o += 32) hotList.push(`blake3:${hex(index.subarray(o, o + 32))}`);
     let at = 0;
@@ -96,7 +102,9 @@ export function machinePieces(named, from) {
     const cold = order.filter((l) => !hotSet.has(l));
     for (let p = 0; p * named.perPack < cold.length; p++) {
       let offset = 0;
-      for (const label of cold.slice(p * named.perPack, (p + 1) * named.perPack)) {
+      const members = cold.slice(p * named.perPack, (p + 1) * named.perPack);
+      inPack.set(named.cold[p], members);
+      for (const label of members) {
         where.set(label, { pack: named.cold[p], offset, size: SIZE });
         offset += SIZE;
       }
@@ -113,16 +121,19 @@ export function machinePieces(named, from) {
     const whole = packs.get(w.pack);
     if (whole) return whole.subarray(w.offset, w.offset + w.size);
     stats.demanded++;
+    const members = inPack.get(w.pack) ?? [label];
+    const first = w.offset / SIZE;
+    const ahead = members.slice(first, first + (w.pack === named.warm?.pack ? AHEAD_WARM : AHEAD_COLD));
     const x = new XMLHttpRequest();
     x.open("GET", url(w.pack), false);
     x.responseType = "arraybuffer";
-    x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + w.size - 1}`);
+    x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + ahead.length * SIZE - 1}`);
     x.send();
     if (x.status === 206) {
       const bytes = new Uint8Array(x.response);
       stats.demandedBytes += bytes.length;
-      if (!pages.has(label)) have.set(label, bytes);
-      return bytes;
+      ahead.forEach((l, i) => { if (!have.has(l) && (i + 1) * SIZE <= bytes.length) have.set(l, bytes.subarray(i * SIZE, (i + 1) * SIZE)); });
+      return have.get(label);
     }
     if (x.status === 200) {
       const all = new Uint8Array(x.response);

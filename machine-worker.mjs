@@ -105,10 +105,10 @@ const handlers = {
    * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
    * before then is fetched on the spot. Every piece is checked against its name by the emulator.
    */
-  async startLazy({ module, wasm, manifest, named, from }) {
+  async startLazy({ module, wasm, manifest, packs, named, from }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
-    const pieces = machinePieces(named, from);
+    const pieces = machinePieces(named, from, packs);
     await load(module, wasm);
     if (typeof emulator.X64Workspace?.resumeLazy !== "function") refuse("machine.emulator", "this emulator cannot resume a machine by name");
     arch = "x86_64";

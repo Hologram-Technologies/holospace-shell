@@ -97,10 +97,10 @@
       }
     },
     "snapshot": {
-      "sha256": "bf3471cbfda506ac943a7e23492f137f265af5a58071ab3b2d28a57ee400f3cc",
-      "bytes": 189345630,
-      "instructions": 6148000000
+      "sha256": "eb0ef44b6d3d71f51b6c0ffeda0766bc911c1b2d12e95f3b5404be7150063d84",
+      "bytes": 175605438,
+      "instructions": 6318000000
     },
-    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 random.trust_cpu=on"
+    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 random.trust_cpu=on init_on_free=1"
   }
 }

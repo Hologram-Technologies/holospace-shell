@@ -44,11 +44,12 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
   const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await byLabel(name, "record")));
   if (record?.schema !== "holospace/machine/1" && record?.schema !== "holospace/machine/2") refuse("machine.record", "the machine's record is not a holospace/machine record");
   if (record.arch !== "x86_64") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
-  // By name (holospace/machine/2): only the emulator and the manifest now; the machine fetches the rest
-  // as it reaches it (machine-pieces.mjs).
+  // By name (holospace/machine/2): the emulator, the manifest and the hot pack now, all at once; the
+  // machine fetches the rest as it reaches it (machine-pieces.mjs).
   if (byName && record.named) {
-    const [module, wasm, manifest] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.named.manifest, "manifest")]);
-    return { record, module, wasm, manifest, from, fetchMs: Math.round(performance.now() - started), checkMs: 0 };
+    const early = [record.named.hot?.index, record.named.hot?.pack, record.named.warm?.index].filter(Boolean);
+    const [module, wasm, manifest, ...packs] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.named.manifest, "manifest"), ...early.map((l) => byLabel(l, "hot pack"))]);
+    return { record, module, wasm, manifest, packs: Object.fromEntries(early.map((l, i) => [l, packs[i]])), from, fetchMs: Math.round(performance.now() - started), checkMs: 0 };
   }
   const [module, wasm, packed] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.snapshot?.packed, "snapshot")]);
   const fetched = performance.now();
@@ -113,7 +114,8 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   let started;
   if (machine.manifest) {
     const manifest = machine.manifest.slice().buffer;
-    started = await call("startLazy", { module: moduleUrl, wasm, manifest, named: machine.record.named, from: machine.from }, [wasm, manifest]);
+    const packs = Object.fromEntries(Object.entries(machine.packs ?? {}).map(([l, b]) => [l, b.slice().buffer]));
+    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from }, [wasm, manifest, ...Object.values(packs)]);
   } else {
     const snapshot = machine.snapshot.slice().buffer;
     started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);
