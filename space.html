@@ -42,6 +42,11 @@
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }
+  /* Embedded (space.mjs, #embed=1): the host draws the bar, so there is none here. The app fills the whole page, edge
+     to edge, and the host's window gives the corners. In immersive the host's photo shows through, as under the frame. */
+  html.embedded #mount:not([hidden]) { inset: 0; border-radius: 0; }
+  html.embedded main { padding-top: 1rem; }
+  html.embedded.immersive, html.embedded.immersive body { background: transparent; }
   html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
