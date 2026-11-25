@@ -66,15 +66,33 @@ async function defaultFetch(url) {
 }
 
 // Control sequences dropped, carriage returns and backspaces honoured: what the screen would show.
-function plain(text) {
+export function plain(text) {
   let out = "";
-  for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008)/)) {
-    if (part === "\r\n" || part === "\n") out += "\n";
+  // A carriage return before a line feed ends the line; it erases nothing (the shell's line editor wraps a
+  // long command line with "\r\r\n").
+  for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").replace(/\r+\n/g, "\n").split(/(\n|\r|\u0008)/)) {
+    if (part === "\n") out += "\n";
     else if (part === "\r") out = out.slice(0, out.lastIndexOf("\n") + 1);
     else if (part === "\u0008") { if (out && !out.endsWith("\n")) out = out.slice(0, -1); }
     else out += part;
   }
   return out;
+}
+
+/**
+ * Where the echo of `line` ends in `seen` (the line feed after it), or -1 before it has all been echoed.
+ * The shell breaks a command line longer than its terminal is wide, so the echo is the command's own
+ * characters with line feeds among them; anything else there, and the echo ends at the first line feed.
+ */
+export function echoEnd(seen, line) {
+  let i = 0;
+  for (let j = 0; j < line.length; ) {
+    if (i >= seen.length) return -1;
+    if (seen[i] === line[j]) { i++; j++; }
+    else if (seen[i] === "\n") i++;
+    else return seen.indexOf("\n");
+  }
+  return seen.indexOf("\n", i);
 }
 
 /**
@@ -131,7 +149,7 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
     for (;;) {
       const seen = plain(printed.slice(from));
       // The echo of the command, then what it printed, then the prompt again.
-      const echoed = seen.indexOf("\n");
+      const echoed = echoEnd(seen, line);
       const back = typeof prompt === "string" && prompt !== "" ? seen.lastIndexOf(prompt) : -1;
       if (echoed >= 0 && back > echoed) return clip(seen.slice(echoed + 1, back).replace(/\n$/, ""));
       if (performance.now() > deadline) return clip(echoed >= 0 ? seen.slice(echoed + 1) : seen);
