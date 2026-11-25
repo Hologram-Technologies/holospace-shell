@@ -52,7 +52,7 @@ const standIn = await (async () => {
 
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
 let down = false;
-// A later release: the same files under another version, as precache.json would say after a deploy.
+// A later release, as precache.json would say after a deploy: the same files under another version, but for the page, which is marked.
 let later = false;
 // What /ide.json answers: null is "no default", as a site with no ide.json.
 let ideDefault = null;
@@ -97,7 +97,12 @@ const server = createServer(async (request, response) => {
     if (pathname === "/precache.json" && later) {
       const manifest = JSON.parse(await readFile(join(root, "precache.json"), "utf8"));
       response.setHeader("content-type", types[".json"]);
-      return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later` }));
+      const { "./": _page, ...sums } = manifest.sums;
+      return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later`, sums }));
+    }
+    if (pathname === "/index.html" && later) {
+      response.setHeader("content-type", types[".html"]);
+      return response.end(`${await readFile(join(root, "index.html"), "utf8")}<meta name="holospace-release" content="later">`);
     }
     if (pathname.startsWith("/stand-in-ide/")) {
       const path = pathname.slice("/stand-in-ide/".length);
@@ -723,9 +728,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
-// Releases: a returning visit is answered from the release held, and a newer one is taken in the background.
+// Releases: a returning visit is answered from the release held, and a deploy is what the next load opens.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: a returning visit needs no network, and a newer release is kept beside the one in use until the next visit`, async () => {
+  test(`${name}: a returning visit opens on the release held, and a deploy is what the next load opens, with no hard reload`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await (await browser.newContext()).newPage();
@@ -745,22 +750,25 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForTimeout(500);
       assert.equal(await page.isVisible("#release"), false);
 
-      // A later release appears. This visit still runs the one it started with, and is told.
+      // A later release is published. The next load opens on it: its page, not the one held before.
+      const marked = () => page.evaluate(() => document.querySelector('meta[name="holospace-release"]')?.content ?? null);
+      assert.equal(await marked(), null);
       later = true;
       await page.reload();
       await ready(page);
-      await page.waitForFunction(() => typeof window.holospace.release === "string", null, { timeout: 60_000 });
-      assert.equal(await page.isVisible("#release"), true);
-      assert.deepEqual(await releases(), [first[0], `${first[0]}-later`]);
+      assert.equal(await marked(), "later", "the load after a deploy opened the earlier release");
+      assert.ok((await releases()).includes(`${first[0]}-later`));
+      assert.equal(await page.isVisible("#release"), false);
       // Driven from the page's own script: after a reload answered by the service worker, Firefox under
       // this test tool does not always deliver a synthetic click.
       await page.evaluate(() => { window.holospace.opened = null; document.getElementById("source").value = "./fixtures/Calculator.holo"; document.getElementById("open").requestSubmit(); });
       await page.waitForFunction(() => window.holospace.opened !== null);
       assert.equal(await page.evaluate(() => window.holospace.opened.verdict), "verified");
 
-      // The next visit is the later release, and the earlier one is gone.
-      await page.evaluate(() => document.getElementById("release-reload").click());
-      await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.release === undefined);
+      // Once no page opened on it is left, the earlier release is gone.
+      await page.reload();
+      await ready(page);
+      assert.equal(await marked(), "later");
       await page.waitForFunction(async (expected) => { const held = (await caches.keys()).filter((key) => key.startsWith("holospace-shell-")); return held.length === 1 && held[0] === expected; }, `${first[0]}-later`);
       assert.equal(await page.isVisible("#release"), false);
 
@@ -770,6 +778,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await page.reload();
         await ready(page);
         assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
+        assert.equal(await marked(), "later", "with no network, the release held is the later one");
       } finally { down = false; later = false; }
       assert.deepEqual(errors, []);
     } finally { await browser.close(); later = false; down = false; }
@@ -927,7 +936,12 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const byDefault = await page.evaluate(() => window.holospace.edit());
       assert.deepEqual([byDefault.error, byDefault.label], [undefined, standIn.label], JSON.stringify(byDefault));
       assert.equal((await framed()).done, true);
-      // The service worker keeps the file with the release it was fetched in: the default changes when the shell's release does.
+      // The page asks for ide.json fresh, and the service worker answers it from the site: a new pin is the next load's,
+      // within the same release of the shell, and a site that drops it offers none.
+      ideDefault = null;
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "the pin the site dropped is still offered");
       // (A default that is not a label is no default: test/ide.test.mjs.)
       } finally { ideDefault = null; }
 
