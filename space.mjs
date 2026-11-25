@@ -67,10 +67,17 @@ function report() {
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
-if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
-
 const asked = new URLSearchParams(location.hash.slice(1));
 const LABEL = /^blake3:[0-9a-f]{64}$/;
+// The app's bytes start on their way at once, beside the worker, the origin check and the kernel, none of which
+// needs them: a first open no longer waits for all three before its download begins. The browser may answer from
+// its own cache, since nothing is taken for where it came from: begin() takes these bytes only if they are the
+// label the link names, and otherwise fetches again past every cache, as it always has.
+const early = LABEL.test(asked.get("app") ?? "") && asked.get("holo")
+  ? fetch(new URL(asked.get("holo"), location.href)).then((response) => (response.ok ? response.arrayBuffer() : null)).catch(() => null)
+  : null;
+
+if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
 
 async function begin() {
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
@@ -106,10 +113,14 @@ async function begin() {
   if (bytes === null) {
     const from = asked.get("holo") ?? (store ? new URL(address.slice(7), store).href : null);
     if (from) {
-      const response = await fetch(new URL(from, location.href), { cache: "no-store" });
-      if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
-      bytes = new Uint8Array(await response.arrayBuffer());
-      if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
+      const ahead = early && from === asked.get("holo") ? await early : null;
+      if (ahead && labelOf(new Uint8Array(ahead)) === address) bytes = new Uint8Array(ahead);
+      else {
+        const response = await fetch(new URL(from, location.href), { cache: "no-store" });
+        if (!response.ok) refuse("app.fetch", `${from} answered ${response.status}`);
+        bytes = new Uint8Array(await response.arrayBuffer());
+        if (labelOf(bytes) !== address) refuse("app.altered", `the bytes at ${from} are ${labelOf(bytes)}, not the app this page was opened for`);
+      }
     } else {
       // No address to fetch from: the person gives the file. How the bytes arrive changes nothing about
       // whether they are taken: the label in the link decides, and other bytes are refused, as for a fetch.
