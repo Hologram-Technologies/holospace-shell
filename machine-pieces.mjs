@@ -5,14 +5,14 @@
 // takes it only if it is what the name names. This module answers those asks. A page of the guest's page
 // cache and the disk block it was read from are one name, so one piece.
 //
-// The pieces are published in packs, each named by BLAKE3: the hot pack, the pieces a first session
-// reached when the machine was built, in the order it reached them, with a list of their digests; and
-// the cold packs, every other piece in the order the emulator lists names (RAM pages by index, then
+// The pieces are published in packs, each named by BLAKE3: the hot pack, the pieces the machine reached
+// idling at its prompt when it was built, in the order it reached them, with a list of their digests; the
+// warm pack, likewise, the further pieces its first commands reached; and the cold packs, every other piece in the order the emulator lists names (RAM pages by index, then
 // disk blocks), a fixed number to a pack. That order is derived here from the emulator's own list, so which
 // pack holds a piece, and where, needs no index of its own.
 //
-// The hot pack is fetched before the machine runs. The cold packs that hold RAM are then fetched in
-// order in the background and their pages pushed into the machine ahead of need. A piece the machine
+// The hot pack is fetched before the machine runs. The warm pack is fetched as soon as it does, and
+// then the cold packs that hold RAM, in order, in the background and their pages pushed into the machine ahead of need. A piece the machine
 // asks for before its pack has arrived is fetched on the spot: a Range request for its bytes alone, or
 // its whole pack where the server ignores ranges. Disk blocks are fetched only when the guest reads
 // them. Every pack is kept in the Cache API under its address; being named by its content, it never
@@ -34,7 +34,9 @@ export function machinePieces(named, from) {
   const stats = { hotBytes: 0, streamedBytes: 0, demanded: 0, demandedBytes: 0, cacheHits: 0 };
   let order = [];
   let hotList = [];
+  let warmList = [];
   const url = (label) => new URL(label.slice(7), from).href;
+  const opened = performance.now();
 
   async function fetchPack(label) {
     if (packs.has(label)) return packs.get(label);
@@ -72,9 +74,14 @@ export function machinePieces(named, from) {
     }
   }
 
-  /** The hot pack and its list, before the machine runs; then where every cold piece is. */
+  /** The hot pack and its list, before the machine runs; then where every warm and cold piece is. */
   async function hot() {
-    const [index, pack] = await Promise.all([fetchPack(named.hot.index), fetchPack(named.hot.pack)]);
+    const [index, pack, warmIndex] = await Promise.all([fetchPack(named.hot.index), fetchPack(named.hot.pack), named.warm ? fetchPack(named.warm.index) : new Uint8Array(0)]);
+    packs.delete(named.hot.index);
+    packs.delete(named.warm?.index);
+    warmList = [];
+    for (let o = 0; o < warmIndex.length; o += 32) warmList.push(`blake3:${hex(warmIndex.subarray(o, o + 32))}`);
+    warmList.forEach((label, i) => where.set(label, { pack: named.warm.pack, offset: i * SIZE, size: SIZE }));
     hotList = [];
     for (let o = 0; o < index.length; o += 32) hotList.push(`blake3:${hex(index.subarray(o, o + 32))}`);
     let at = 0;
@@ -83,8 +90,9 @@ export function machinePieces(named, from) {
       at += SIZE;
     }
     stats.hotBytes = pack.length;
+    stats.warmBytes = warmList.length * SIZE;
     packs.delete(named.hot.pack);
-    const hotSet = new Set(hotList);
+    const hotSet = new Set([...hotList, ...warmList]);
     const cold = order.filter((l) => !hotSet.has(l));
     for (let p = 0; p * named.perPack < cold.length; p++) {
       let offset = 0;
@@ -126,17 +134,22 @@ export function machinePieces(named, from) {
   }
 
   /**
-   * Fetch the cold packs that hold RAM, in order, and push their pages: `provide(index, bytes)`.
+   * Fetch the warm pack, then the cold packs that hold RAM, in order, and push their pages:
+   * `provide(index, bytes)`. The warm pack's disk blocks are kept for when the guest reads them.
    * `between()` is awaited after each pack, so the machine keeps running meanwhile.
    */
   async function stream(provide, between = async () => {}) {
     const ramPacks = [...new Set([...where.entries()].filter(([l]) => pages.has(l)).map(([, w]) => w.pack))];
-    for (const label of ramPacks) {
+    const first = named.warm ? [named.warm.pack, ...ramPacks.filter((p) => p !== named.warm.pack)] : ramPacks;
+    for (const label of first) {
       const bytes = await fetchPack(label);
       stats.streamedBytes += bytes.length;
+      if (label === named.warm?.pack) stats.warmAt = Math.round(performance.now() - opened);
       for (const [l, w] of where) {
-        if (w.pack !== label || !pages.has(l)) continue;
-        for (const index of pages.get(l) ?? []) provide(index, bytes.subarray(w.offset, w.offset + w.size));
+        if (w.pack !== label) continue;
+        const piece = bytes.subarray(w.offset, w.offset + w.size);
+        if (pages.has(l)) for (const index of pages.get(l)) provide(index, piece);
+        else if (label === named.warm?.pack) have.set(l, piece);
       }
       packs.delete(label);
       await between();

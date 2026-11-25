@@ -202,8 +202,9 @@ const PACK_PIECES = 1024;
 /**
  * The machine by name, for a page that fetches only what the machine reaches (holospace/machine/2):
  * the manifest (state, and the BLAKE3 name of every non-zero RAM page and occupied 4 KiB disk block), the hot
- * pack (the pieces a first session reaches, recorded here by resuming the machine by name and running
- * one, with the list of their digests in the order they were reached), and the cold packs (every other
+ * pack (the pieces the machine reaches idling at its prompt, recorded here by resuming it by name, with
+ * the list of their digests in the order they were reached), the warm pack (likewise, the further pieces
+ * its first commands reach), and the cold packs (every other
  * piece, in the order the emulator lists names, PACK_PIECES to a pack). The page derives which pack holds
  * a piece from that same order, so no index is published.
  */
@@ -222,6 +223,7 @@ function namedForm(emulator, machine, dec, enc) {
     }
   };
   run(25);
+  const idle = order.length;
   for (const line of ["ls", "cat /etc/alpine-release; uname -m", "apk --version"]) {
     probe.feed_input(enc.encode(line + "\n"));
     run(150);
@@ -234,17 +236,20 @@ function namedForm(emulator, machine, dec, enc) {
     const l = `blake3:${hex(names.subarray(o + 5, o + 37))}`;
     if (!listed.has(l)) { listed.add(l); all.push(l); }
   }
-  const hot = order.filter((l) => listed.has(l));
-  const hotSet = new Set(hot);
+  const hot = order.slice(0, idle).filter((l) => listed.has(l));
+  const warm = order.slice(idle).filter((l) => listed.has(l));
+  const hotSet = new Set([...hot, ...warm]);
   const cold = all.filter((l) => !hotSet.has(l));
   const pack = (list) => Buffer.concat(list.map((l) => Buffer.from(byLabel.get(l))));
   const coldPacks = [];
   for (let i = 0; i < cold.length; i += PACK_PIECES) coldPacks.push(pack(cold.slice(i, i + PACK_PIECES)));
-  console.log(`x86-64 by name: ${all.length} distinct pieces; hot ${hot.length} (${Math.round(pack(hot).length / 1e5) / 10} MB), cold ${coldPacks.length} packs; manifest ${manifest.length} bytes`);
+  console.log(`x86-64 by name: ${all.length} distinct pieces; hot ${hot.length} (${Math.round(pack(hot).length / 1e5) / 10} MB), warm ${warm.length} (${Math.round(pack(warm).length / 1e5) / 10} MB), cold ${coldPacks.length} packs; manifest ${manifest.length} bytes`);
   return {
     manifest: Buffer.from(manifest),
     hotIndex: Buffer.concat(hot.map((l) => Buffer.from(l.slice(7), "hex"))),
     hotPack: pack(hot),
+    warmIndex: Buffer.concat(warm.map((l) => Buffer.from(l.slice(7), "hex"))),
+    warmPack: pack(warm),
     coldPacks,
   };
 }
@@ -256,7 +261,7 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
-    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, cold, piece: 4096, perPack: PACK_PIECES };
+    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, warm: { index: await put(named.warmIndex), pack: await put(named.warmPack) }, cold, piece: 4096, perPack: PACK_PIECES };
   }
   const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));
   return put(Buffer.from(canonical(record), "utf8"));
