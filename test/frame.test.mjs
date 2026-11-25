@@ -32,6 +32,25 @@ test("the change to frame.mjs adds the host's two attributes and keeps the frame
   assert.match(text, /<a id="home"[^>]*aria-label="Prism: home"[^>]*><svg class="mark fill" viewBox="0 0 100 100"[^>]*><path d="M50 8 L50 60 L8 86 Z"\/><path d="M50 8 L92 86 L50 60 Z" fill-opacity="0\.6"\/><path d="M8 86 L50 60 L92 86 Z" fill-opacity="0\.3"\/><\/svg><\/a>/);
 });
 
+test("a suggestion's mark is drawn for the app it names, never the host's icon a live page serves", async () => {
+  const text = await readFile(at("source/frame/frame.mjs"), "utf8");
+  const css = await readFile(at("source/frame/frame.css"), "utf8");
+  assert.doesNotMatch(text, /icons\/icon-192\.png"/, "a live page's icons/icon-192.png is never guessed");
+  const template = new RegExp(/const TEMPLATE_ICON = \/(.+)\/;/.exec(text)?.[1] ?? "$^");
+  assert.ok(template.test(new URL("https://humuhumu33.github.io/prism-luhn/icons/icon-192.png").pathname), "an entry naming the template's icon gets its mark");
+  assert.ok(!template.test(new URL("https://example.org/app/brand/mark.svg").pathname), "an entry naming a picture of its own keeps it");
+  assert.match(text, /const selfIcon = "";/, "the page's favicon is the holospace's, not this app's");
+  const rules = [...text.matchAll(/\[\/([^/]+)\/, '/g)].map(([, words]) => new RegExp(words));
+  const glyphOf = (name) => rules.findIndex((words) => words.test(name.toLowerCase()));
+  // The apps the index lists today each get a glyph of their own, and two apps of different kinds never share one.
+  const named = ["Chess", "Legal chess", "Leap year", "Luhn check", "UOR Foundation community decision", "Calculator"].map(glyphOf);
+  assert.ok(named.every((at) => at >= 0), "every listed app is drawn");
+  assert.equal(named[0], named[1], "both chess apps are chess");
+  assert.equal(new Set(named.slice(1)).size, 5, "each other kind of app has its own glyph");
+  assert.equal(glyphOf("Zq"), -1, "an app no rule names gets its initials");
+  assert.match(css, /\.opt-icon \.opt-mark \{/, "the mark is styled where the frame's own sheet can outrank the panels'");
+});
+
 test("another app opens at the shell's own origin, by SHA-256 and where it is published", () => {
   assert.equal(opensAt("https://shell.example/space.html?open=11#app=blake3:00", null), "https://shell.example/space.html?open={sha256}#app=sha256:{sha256}&holo={holo}");
   const base32 = "a".repeat(52);

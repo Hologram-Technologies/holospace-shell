@@ -1101,15 +1101,20 @@ class PrismFrame extends Element {
     let active = 0;
 
     const short = (hex) => (hex.length > 12 ? `${hex.slice(0, 8)}…${hex.slice(-4)}` : hex);
-    // This app's icon is the page's own; a registry entry's is the one it
-    // names, or its live page's, where Prism apps keep icons/icon-192.png.
-    const selfIcon = document.querySelector('link[rel="icon"]')?.href ?? "";
+    // An app's picture is the one its entry names, unless that is icons/icon-192.png: there every app the template
+    // made serves the template's own mark, so it says nothing about which app a row is. The page's favicon is the
+    // holospace's, not the app's. Every other row gets its mark (markFor), drawn from what the app is called; an app
+    // with a picture of its own names it at any other path.
+    const selfIcon = "";
+    const TEMPLATE_ICON = /\/icons\/icon-192\.png$/;
     const iconOf = (entry) => {
       try {
-        if (typeof entry.icon === "string") return new URL(entry.icon, search).href;
-        if (typeof entry.live === "string") return new URL("icons/icon-192.png", new URL(entry.live)).href;
+        if (typeof entry.icon === "string") {
+          const link = new URL(entry.icon, search);
+          return TEMPLATE_ICON.test(link.pathname) ? "" : link.href;
+        }
       } catch {
-        // No usable link: the tile stands in.
+        // No usable link: the mark stands in.
       }
       return "";
     };
@@ -1235,14 +1240,50 @@ class PrismFrame extends Element {
       open: '<path d="M5 12h14M13 6l6 6-6 6" />',
       search: '<circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" />',
     };
-    // A tile: the name's first letter on a hue taken from the fingerprint, so
-    // an app keeps its colour wherever it is listed.
-    const tile = (row) => {
-      const span = Object.assign(document.createElement("span"), { className: "opt-tile", textContent: (row.title.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase() });
-      const seed = /^[0-9a-f]{4}/i.test(row.print) ? parseInt(row.print.slice(0, 4), 16) : [...row.title].reduce((sum, c) => sum * 31 + c.codePointAt(0), 7);
-      span.style.setProperty("--tile-hue", String(Math.abs(seed) % 360));
+    // A mark: a line glyph for what the app is, read from its name and address, first rule that matches; an app no
+    // rule names gets its initials. Drawn on a 24-unit grid with one stroke, so every mark is as sharp as the text.
+    const GLYPHS = [
+      [/chess|pawn|knight|checkmate/, '<circle cx="12" cy="6.25" r="2.5"/><path d="M9.25 10.25h5.5M10.4 10.25c0 3.1-1.2 5.1-2.4 6.75h8c-1.2-1.65-2.4-3.65-2.4-6.75M6.5 20.25h11M7.25 17h9.5"/>'],
+      [/luhn|card|payment|iban|bank/, '<rect x="3" y="5.75" width="18" height="12.5" rx="2.25"/><path d="M3 10h18M6.75 14.5h3.5"/>'],
+      [/leap|year|calendar|date|day|week|month|schedule/, '<rect x="4" y="5" width="16" height="15" rx="2.25"/><path d="M4 9.75h16M8.25 3v4M15.75 3v4M8.25 13.75h.01M12 13.75h.01M15.75 13.75h.01M8.25 17h.01M12 17h.01"/>'],
+      [/communit|decision|vote|govern|dao|poll|member|team|people/, '<circle cx="9" cy="8.25" r="3"/><path d="M3.5 19.25c.55-3 2.75-4.75 5.5-4.75s4.95 1.75 5.5 4.75"/><circle cx="16.75" cy="9.25" r="2.25"/><path d="M16.25 14.25c2.25.15 3.85 1.6 4.4 4.25"/>'],
+      [/legal|law|contract|court|justice|policy/, '<path d="M12 4v16M8 20h8M5.5 7h13M5.5 7 3 13.5a2.75 2.75 0 0 0 5 0zM18.5 7 16 13.5a2.75 2.75 0 0 0 5 0z"/>'],
+      [/calc|math|arith|sum|number/, '<rect x="5" y="3" width="14" height="18" rx="2.25"/><path d="M8.5 7h7M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01M8.5 15h.01M12 15h.01M15.5 15h.01M8.5 18h.01M12 18h3.5"/>'],
+      [/clock|time|timer|alarm/, '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'],
+      [/budget|finance|ledger|tax|invoice|money|price|cost|stat|metric|chart/, '<path d="M4 20h16M7 16.5v-4.5M12 16.5V7.5M17 16.5V10"/>'],
+      [/verif|proof|trust|secur|auth|sign|guard/, '<path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.55 7 9 4.1-1.45 7-4.8 7-9V6z"/><path d="m9.25 12 2 2 3.75-3.75"/>'],
+      [/hash|crypt|cipher|password|key|lock|vault/, '<rect x="5" y="10.5" width="14" height="10" rx="2.25"/><path d="M8.25 10.5V8a3.75 3.75 0 0 1 7.5 0v2.5M12 14.5v2"/>'],
+      [/game|play|puzzle|sudoku|dice/, '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/>'],
+      [/check|todo|task|list|valid/, '<path d="M9.5 6.5h10M9.5 12h10M9.5 17.5h10"/><path d="m3.75 6.5 1.25 1.25 2.25-2.5M3.75 12l1.25 1.25 2.25-2.5M3.75 17.5 5 18.75l2.25-2.5"/>'],
+      [/text|note|doc|write|markdown|word|letter/, '<path d="M14 3.5H7.25A1.25 1.25 0 0 0 6 4.75v14.5a1.25 1.25 0 0 0 1.25 1.25h9.5A1.25 1.25 0 0 0 18 19.25V7.5z"/><path d="M14 3.5v4h4M9 12.5h6M9 16h4"/>'],
+      [/code|compil|parse|regex|lang|script/, '<path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.25 5.5l-2.5 13"/>'],
+      [/geometr|shape|cube|3d|space|model/, '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>'],
+      [/map|geo|world|globe|web|site|net/, '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.5 5.1 3.5 8.5s-1.1 6.2-3.5 8.5c-2.4-2.3-3.5-5.1-3.5-8.5S9.6 5.8 12 3.5z"/>'],
+      [/music|sound|audio|song|synth/, '<path d="M9 18V5.5l10-2v12.25"/><circle cx="6.75" cy="18" r="2.25"/><circle cx="16.75" cy="15.75" r="2.25"/>'],
+      [/chat|message|mail|talk|agent|assist/, '<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H10l-4.5 3.5V17h-1a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z"/>'],
+    ];
+    const hueOf = (row) => {
+      const seed = /^[0-9a-f]{4}/i.test(row.print ?? "") ? parseInt(row.print.slice(0, 4), 16) : [...row.title].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) % 1000003, 7);
+      return String(Math.abs(seed) % 360);
+    };
+    const markFor = (row) => {
+      const span = document.createElement("span");
+      span.className = "opt-mark";
+      span.style.setProperty("--tile-hue", hueOf(row));
+      const said = `${row.title} ${row.sub ?? ""}`.toLowerCase();
+      const glyph = GLYPHS.find(([words]) => words.test(said))?.[1];
+      if (glyph) {
+        span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${glyph}</svg>`;
+        return span;
+      }
+      // Initials: the first letter of the first two words, or the first two letters of one; letters before digits,
+      // so "cs1.618" reads CS. A name of digits alone uses them.
+      const words = row.title.match(/\p{L}+/gu) ?? row.title.match(/\p{N}+/gu) ?? ["?"];
+      span.classList.add("initials");
+      span.textContent = (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 2)).toUpperCase();
       return span;
     };
+    const tile = markFor;
     const iconFor = (row) => {
       const box = document.createElement("span");
       box.className = "opt-icon";

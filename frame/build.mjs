@@ -5,7 +5,8 @@
 //                               <sha256>/prism-panels.mjs, <sha256>/prism-id.mjs and backdrops/
 //
 // The sources are UOR-Foundation/template's frame at the commit SOURCE.md names, byte for byte, except
-// frame.mjs, which adds two attributes for a page that hosts apps (ide="here" and open). Terser is the
+// frame.mjs, which adds two attributes for a page that hosts apps (ide="here" and open) and draws each
+// suggestion's mark from what the app is called, and frame.css, which styles that mark. Terser is the
 // version the template pins, so the same sources always give the same bytes. The frame fetches its
 // panels from where it is published: this site's frame/published/, or PRISM_FRAME_HOST for a test.
 import { execFileSync } from "node:child_process";
