@@ -201,7 +201,7 @@ const PACK_PIECES = 1024;
 
 /**
  * The machine by name, for a page that fetches only what the machine reaches (holospace/machine/2):
- * the manifest (state, and the BLAKE3 name of every non-zero RAM page and occupied disk sector), the hot
+ * the manifest (state, and the BLAKE3 name of every non-zero RAM page and occupied 4 KiB disk block), the hot
  * pack (the pieces a first session reaches, recorded here by resuming the machine by name and running
  * one, with the list of their digests in the order they were reached), and the cold packs (every other
  * piece, in the order the emulator lists names, PACK_PIECES to a pack). The page derives which pack holds
@@ -256,7 +256,7 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
-    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, cold, piece: { page: 4096, sector: 512 }, perPack: PACK_PIECES };
+    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, cold, piece: 4096, perPack: PACK_PIECES };
   }
   const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));
   return put(Buffer.from(canonical(record), "utf8"));

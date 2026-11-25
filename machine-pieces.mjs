@@ -1,23 +1,24 @@
 // The pieces of a machine resumed by name (holospace/machine/2), for the machine's worker.
 //
 // The emulator resumes from a manifest and reads nothing of RAM or the disk until the guest reaches it:
-// it asks for each 4 KiB RAM page and each 512-byte disk sector by its BLAKE3 name, synchronously, and
-// takes it only if it is what the name names. This module answers those asks.
+// it asks for each 4 KiB RAM page and each 4 KiB disk block by its BLAKE3 name, synchronously, and
+// takes it only if it is what the name names. This module answers those asks. A page of the guest's page
+// cache and the disk block it was read from are one name, so one piece.
 //
 // The pieces are published in packs, each named by BLAKE3: the hot pack, the pieces a first session
 // reached when the machine was built, in the order it reached them, with a list of their digests; and
 // the cold packs, every other piece in the order the emulator lists names (RAM pages by index, then
-// sectors), a fixed number to a pack. That order is derived here from the emulator's own list, so which
+// disk blocks), a fixed number to a pack. That order is derived here from the emulator's own list, so which
 // pack holds a piece, and where, needs no index of its own.
 //
 // The hot pack is fetched before the machine runs. The cold packs that hold RAM are then fetched in
 // order in the background and their pages pushed into the machine ahead of need. A piece the machine
 // asks for before its pack has arrived is fetched on the spot: a Range request for its bytes alone, or
-// its whole pack where the server ignores ranges. Disk sectors are fetched only when the guest reads
+// its whole pack where the server ignores ranges. Disk blocks are fetched only when the guest reads
 // them. Every pack is kept in the Cache API under its address; being named by its content, it never
 // changes, so a later visit, or another version of the machine sharing it, does not fetch it again.
 
-const SIZE = [4096, 512];
+const SIZE = 4096;
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const CACHE = "holospace-machine-pieces";
 
@@ -27,7 +28,6 @@ const CACHE = "holospace-machine-pieces";
  */
 export function machinePieces(named, from) {
   const have = new Map(); // label → bytes, for pieces asked before or while streaming
-  const kinds = new Map(); // label → 0 (page) or 1 (sector)
   const pages = new Map(); // label → [page index]
   const where = new Map(); // label → { pack, offset, size }
   const packs = new Map(); // pack label → bytes, a pack held whole
@@ -61,7 +61,6 @@ export function machinePieces(named, from) {
       const kind = names[o];
       const index = names[o + 1] | (names[o + 2] << 8) | (names[o + 3] << 16) | (names[o + 4] * 2 ** 24);
       const label = `blake3:${hex(names.subarray(o + 5, o + 37))}`;
-      kinds.set(label, kind);
       if (kind === 0) {
         if (!pages.has(label)) pages.set(label, []);
         pages.get(label).push(index);
@@ -80,9 +79,8 @@ export function machinePieces(named, from) {
     for (let o = 0; o < index.length; o += 32) hotList.push(`blake3:${hex(index.subarray(o, o + 32))}`);
     let at = 0;
     for (const label of hotList) {
-      const size = SIZE[kinds.get(label) ?? 0];
-      have.set(label, pack.subarray(at, at + size));
-      at += size;
+      have.set(label, pack.subarray(at, at + SIZE));
+      at += SIZE;
     }
     stats.hotBytes = pack.length;
     packs.delete(named.hot.pack);
@@ -91,12 +89,11 @@ export function machinePieces(named, from) {
     for (let p = 0; p * named.perPack < cold.length; p++) {
       let offset = 0;
       for (const label of cold.slice(p * named.perPack, (p + 1) * named.perPack)) {
-        const size = SIZE[kinds.get(label)];
-        where.set(label, { pack: named.cold[p], offset, size });
-        offset += size;
+        where.set(label, { pack: named.cold[p], offset, size: SIZE });
+        offset += SIZE;
       }
     }
-    return hotList.filter((l) => kinds.get(l) === 0);
+    return hotList.filter((l) => pages.has(l));
   }
 
   /** A piece the machine asks for now. */
@@ -116,7 +113,7 @@ export function machinePieces(named, from) {
     if (x.status === 206) {
       const bytes = new Uint8Array(x.response);
       stats.demandedBytes += bytes.length;
-      if (kinds.get(label) === 1) have.set(label, bytes);
+      if (!pages.has(label)) have.set(label, bytes);
       return bytes;
     }
     if (x.status === 200) {
@@ -133,12 +130,12 @@ export function machinePieces(named, from) {
    * `between()` is awaited after each pack, so the machine keeps running meanwhile.
    */
   async function stream(provide, between = async () => {}) {
-    const ramPacks = [...new Set([...where.entries()].filter(([l]) => kinds.get(l) === 0).map(([, w]) => w.pack))];
+    const ramPacks = [...new Set([...where.entries()].filter(([l]) => pages.has(l)).map(([, w]) => w.pack))];
     for (const label of ramPacks) {
       const bytes = await fetchPack(label);
       stats.streamedBytes += bytes.length;
       for (const [l, w] of where) {
-        if (w.pack !== label || kinds.get(l) !== 0) continue;
+        if (w.pack !== label || !pages.has(l)) continue;
         for (const index of pages.get(l) ?? []) provide(index, bytes.subarray(w.offset, w.offset + w.size));
       }
       packs.delete(label);
