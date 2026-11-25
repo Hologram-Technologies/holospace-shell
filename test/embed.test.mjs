@@ -36,4 +36,7 @@ test("embedded, the app fills the page and the host's window shows through in ev
   assert.match(page, /html\.embedded, html\.embedded body \{ background: transparent; \}/);
   // A scheme that differs from the host frame's makes the browser paint an opaque ground: normal, in every theme.
   assert.match(page, /html\.framed\.embedded, html\.framed\.embedded\.dark \{ color-scheme: normal; \}/);
+  // One frame down, the app's frame takes the theme's scheme, as the app's page declares it, so immersive shows through.
+  assert.match(page, /html\.embedded\.dark #view \{ color-scheme: dark; \}/);
+  assert.match(page, /html\.embedded:not\(\.dark\) #view \{ color-scheme: light; \}/);
 });
