@@ -59,10 +59,19 @@ export async function buildX64(base, { pinning = false } = {}) {
 
   const emulator = await import(pathToFileURL(at("./cache/x64-emulator.mjs")).href);
   await emulator.default({ module_or_path: files["emulator.wasm"] });
-  const iso = new Uint8Array(files["alpine.iso"]);
-  const kernel = vmlinuxOf(isoFile(iso, "boot/vmlinuz-virt"));
-  const initrd = isoFile(iso, "boot/initramfs-virt");
-  const machine = emulator.X64Workspace.bootWithInitrd(kernel, initrd, iso, x64.cmdline);
+  // REUSE_SNAPSHOT: the snapshot this build pinned, resumed instead of booted again, when only what is
+  // made from it (the named form) has changed. It is taken only if it is the pinned one.
+  const kept = process.env.REUSE_SNAPSHOT && !pinning ? await readFile(at("./dist/x64-snapshot.gz")).then((b) => new Uint8Array(gunzipSync(b))).catch(() => null) : null;
+  const reuse = kept && sha256(kept) === x64.snapshot?.sha256 ? kept : null;
+  let machine;
+  if (reuse) {
+    machine = emulator.X64Workspace.resume(reuse);
+  } else {
+    const iso = new Uint8Array(files["alpine.iso"]);
+    const kernel = vmlinuxOf(isoFile(iso, "boot/vmlinuz-virt"));
+    const initrd = isoFile(iso, "boot/initramfs-virt");
+    machine = emulator.X64Workspace.bootWithInitrd(kernel, initrd, iso, x64.cmdline);
+  }
 
   const dec = new TextDecoder();
   const enc = new TextEncoder();
@@ -83,6 +92,11 @@ export async function buildX64(base, { pinning = false } = {}) {
       if (chunks % 500 === 0) console.log(`x86-64: ${chunks * CHUNK / 1e9} billion instructions, ${Math.round((performance.now() - started) / 1000)} s`);
     }
   };
+  if (reuse) {
+    const previous = JSON.parse(await readFile(at("./dist/machine.json"), "utf8").catch(() => "{}"));
+    out = "\n" + (previous.x64?.prompt ?? "");
+    chunks = Math.round((x64.snapshot.instructions ?? 0) / CHUNK);
+  } else {
   until("Alpine's login prompt", 0, (o) => /login: $/.test(o));
   let mark = out.length;
   machine.feed_input(enc.encode("root\n"));
@@ -107,7 +121,8 @@ export async function buildX64(base, { pinning = false } = {}) {
   }
   // A little longer, so the snapshot is of a shell waiting at its prompt, not one still drawing it.
   for (let i = 0; i < 4; i++) { machine.run(CHUNK); chunks++; out += dec.decode(machine.terminal_delta()); }
-  const snapshot = machine.suspend();
+  }
+  const snapshot = reuse ?? machine.suspend();
   const found = { sha256: sha256(snapshot), bytes: snapshot.length, instructions: chunks * CHUNK };
   console.log(`x86-64: booted to a prompt in ${Math.round((performance.now() - started) / 1000)} s; snapshot ${found.bytes} bytes, sha256 ${found.sha256}`);
 
@@ -122,7 +137,8 @@ export async function buildX64(base, { pinning = false } = {}) {
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
   console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
   const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
-  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt });
+  const named = namedForm(emulator, machine, dec, enc);
+  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named });
   console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
     arch: x64.arch,
@@ -180,10 +196,68 @@ function vmlinuxOf(bz) {
 // names it pins the emulator and the snapshot byte for byte, and a page takes each part only if it is
 // its label. Keys are sorted and the JSON has no spacing, so the same machine is always the same label.
 const label = (bytes) => `blake3:${blake3Hex(new Uint8Array(bytes))}`;
-async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt }) {
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+const PACK_PIECES = 1024;
+
+/**
+ * The machine by name, for a page that fetches only what the machine reaches (holospace/machine/2):
+ * the manifest (state, and the BLAKE3 name of every non-zero RAM page and occupied disk sector), the hot
+ * pack (the pieces a first session reaches, recorded here by resuming the machine by name and running
+ * one, with the list of their digests in the order they were reached), and the cold packs (every other
+ * piece, in the order the emulator lists names, PACK_PIECES to a pack). The page derives which pack holds
+ * a piece from that same order, so no index is published.
+ */
+function namedForm(emulator, machine, dec, enc) {
+  const [manifest, labels, pieces] = machine.suspendNamed();
+  const byLabel = new Map(labels.map((l, i) => [l, pieces[i]]));
+  const order = [];
+  const seen = new Set();
+  const take = (l) => { if (!seen.has(l)) { seen.add(l); order.push(l); } return byLabel.get(l); };
+  const probe = emulator.X64Workspace.resumeLazy(manifest, (l) => take(l), (_i, l) => take(l));
+  const names = probe.names();
+  const run = (n) => {
+    for (let i = 0; i < n; i++) {
+      probe.run(CHUNK);
+      if (dec.decode(probe.terminal_delta()).includes("\u001b[6n")) probe.feed_input(enc.encode("\u001b[1;1R"));
+    }
+  };
+  run(25);
+  for (const line of ["ls", "cat /etc/alpine-release; uname -m", "apk --version"]) {
+    probe.feed_input(enc.encode(line + "\n"));
+    run(150);
+  }
+  if (probe.missingPage() !== undefined) throw new Error(`the machine resumed by name missed page ${probe.missingPage()}`);
+  probe.free();
+  const all = [];
+  const listed = new Set();
+  for (let o = 0; o < names.length; o += 37) {
+    const l = `blake3:${hex(names.subarray(o + 5, o + 37))}`;
+    if (!listed.has(l)) { listed.add(l); all.push(l); }
+  }
+  const hot = order.filter((l) => listed.has(l));
+  const hotSet = new Set(hot);
+  const cold = all.filter((l) => !hotSet.has(l));
+  const pack = (list) => Buffer.concat(list.map((l) => Buffer.from(byLabel.get(l))));
+  const coldPacks = [];
+  for (let i = 0; i < cold.length; i += PACK_PIECES) coldPacks.push(pack(cold.slice(i, i + PACK_PIECES)));
+  console.log(`x86-64 by name: ${all.length} distinct pieces; hot ${hot.length} (${Math.round(pack(hot).length / 1e5) / 10} MB), cold ${coldPacks.length} packs; manifest ${manifest.length} bytes`);
+  return {
+    manifest: Buffer.from(manifest),
+    hotIndex: Buffer.concat(hot.map((l) => Buffer.from(l.slice(7), "hex"))),
+    hotPack: pack(hot),
+    coldPacks,
+  };
+}
+
+async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named }) {
   await mkdir(at("./dist/kappa"), { recursive: true });
   const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
-  const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/1", snapshot: { bytes, packed: await put(packed), sha256: whole } };
+  const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/2", snapshot: { bytes, packed: await put(packed), sha256: whole } };
+  if (named) {
+    const cold = [];
+    for (const p of named.coldPacks) cold.push(await put(p));
+    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, cold, piece: { page: 4096, sector: 512 }, perPack: PACK_PIECES };
+  }
   const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));
   return put(Buffer.from(canonical(record), "utf8"));
 }

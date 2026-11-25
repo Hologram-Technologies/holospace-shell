@@ -1669,7 +1669,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(state.verdict, "verified");
       assert.equal(state.machine?.name, built, "the app names the machine this shell built");
       assert.equal(state.machine.arch, "x86_64");
-      console.log(`# ${name}: holo-linux verified and its Alpine running ${Date.now() - opened} ms after the page was opened (machine: fetch ${state.machine.fetchMs}, check ${state.machine.checkMs}, emulator ${state.machine.loadMs}, resume ${state.machine.resumeMs})`);
+      // By name: only the manifest and the hot pack before it runs; the rest arrives as it is reached.
+      assert.equal(state.machine.byName, true, "the machine was resumed by name");
+      console.log(`# ${name}: holo-linux verified and its Alpine running ${Date.now() - opened} ms after the page was opened (machine: fetch ${state.machine.fetchMs}, emulator ${state.machine.loadMs}, hot pack and resume ${state.machine.resumeMs}; hot pack ${(state.machine.hotBytes / 1e6).toFixed(1)} MB)`);
 
       // The View's requests reach the machine: a command line in, what it printed out.
       const asked = Date.now();
@@ -1678,6 +1680,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       console.log(`# ${name}: the app's first command answered by Alpine in ${Date.now() - asked} ms`);
       const kept = await page.evaluate(async () => { await window.holospace.ask("echo kept-$((6*7)) > /root/kept.txt"); return window.holospace.ask("cat /root/kept.txt"); });
       assert.equal(kept, "kept-42", "the machine keeps what an earlier command did");
+      const lazy = await page.evaluate(() => window.holospace.machineStatus());
+      console.log(`# ${name}: after the session: ${lazy.demanded} pieces fetched on demand (${(lazy.demandedBytes / 1e6).toFixed(1)} MB), ${(lazy.streamedBytes / 1e6).toFixed(1)} MB streamed, ${lazy.absent} RAM pages still absent`);
 
       // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
       const view = page.frameLocator("#view");

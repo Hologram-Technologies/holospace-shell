@@ -144,9 +144,10 @@ async function begin() {
     const started = performance.now();
     const parts = await fetchMachine(machineName, { from: new URL("./machine/dist/kappa/", location.href).href });
     machine = await startMachine(parts);
-    state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, totalMs: Math.round(performance.now() - started) };
+    state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
     say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
     addEventListener("pagehide", () => machine.stop());
+    window.holospace.machineStatus = () => machine.lazyStatus();
   }
   const answer = machine !== null ? (request) => machine.run(request) : async (request) => (await runner.step(request)).at(-1) ?? "";
   // The running app: its own View, sealed off from this page and from the network.

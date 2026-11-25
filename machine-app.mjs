@@ -32,7 +32,7 @@ export async function machineOf(opened) {
  * are its label. `from` is the folder that serves each part under the 64 hex of its label.
  * Gives { record, module, wasm, snapshot, fetchMs, checkMs }.
  */
-export async function fetchMachine(name, { from, fetchBytes = defaultFetch } = {}) {
+export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byName = true } = {}) {
   if (!LABEL.test(name ?? "")) refuse("machine.name", `${JSON.stringify(name)} is not the BLAKE3 label of a machine`);
   const started = performance.now();
   const byLabel = async (label, what) => {
@@ -42,8 +42,14 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch } = {
     return bytes;
   };
   const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await byLabel(name, "record")));
-  if (record?.schema !== "holospace/machine/1") refuse("machine.record", "the machine's record is not a holospace/machine/1 record");
+  if (record?.schema !== "holospace/machine/1" && record?.schema !== "holospace/machine/2") refuse("machine.record", "the machine's record is not a holospace/machine record");
   if (record.arch !== "x86_64") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
+  // By name (holospace/machine/2): only the emulator and the manifest now; the machine fetches the rest
+  // as it reaches it (machine-pieces.mjs).
+  if (byName && record.named) {
+    const [module, wasm, manifest] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.named.manifest, "manifest")]);
+    return { record, module, wasm, manifest, from, fetchMs: Math.round(performance.now() - started), checkMs: 0 };
+  }
   const [module, wasm, packed] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.snapshot?.packed, "snapshot")]);
   const fetched = performance.now();
   const snapshot = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
@@ -104,8 +110,14 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
     process.postMessage({ id, kind, ...payload }, transfer);
   });
   const wasm = machine.wasm.slice().buffer;
-  const snapshot = machine.snapshot.slice().buffer;
-  const started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);
+  let started;
+  if (machine.manifest) {
+    const manifest = machine.manifest.slice().buffer;
+    started = await call("startLazy", { module: moduleUrl, wasm, manifest, named: machine.record.named, from: machine.from }, [wasm, manifest]);
+  } else {
+    const snapshot = machine.snapshot.slice().buffer;
+    started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);
+  }
   const prompt = machine.record.prompt;
   let queue = Promise.resolve();
 
@@ -129,6 +141,9 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   return {
     loadMs: started.loadMs,
     resumeMs: started.resumeMs,
+    hotBytes: started.hotBytes ?? null,
+    /** For a machine resumed by name: what has arrived so far, and how. */
+    lazyStatus: () => call("lazyStatus"),
     run: (command) => (queue = queue.then(() => answer(command), () => answer(command))),
     output: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
     /**

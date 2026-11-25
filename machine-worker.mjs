@@ -5,6 +5,7 @@
 // Whether a suspend or resume is allowed is decided before a message reaches this worker, by the
 // lifecycle kernel. A snapshot it takes is handed to the shell to keep; nothing is kept here.
 import { checkPath } from "./workspace.mjs";
+import { machinePieces } from "./machine-pieces.mjs";
 
 const enc = new TextEncoder();
 const CURSOR_QUERY = "\u001b[6n";
@@ -22,6 +23,8 @@ let timer = null;
 // is watched for that prompt.
 const BUSYBOX_PROMPT = /holospace:\/workspace# $/;
 let toBash = null;
+// A machine resumed by name: what its pieces cost (machine-pieces.mjs).
+let lazyStats = null;
 
 // Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
 // starved. The yield is a message to this worker itself, which no browser delays the way it delays a
@@ -70,7 +73,7 @@ function pump() {
     self.postMessage({ kind: "output", text });
     busyUntil = performance.now() + QUIET_MS;
   }
-  if (halted) return self.postMessage({ kind: "halted" });
+  if (halted) return self.postMessage({ kind: "halted", missing: machine.missingPage?.() });
   if (performance.now() < busyUntil) soon();
   else timer = setTimeout(pump, IDLE_GAP_MS);
 }
@@ -97,6 +100,40 @@ async function load(module, wasm) {
 const LAYER = "application/vnd.oci.image.layer.v1.tar+gzip";
 
 const handlers = {
+  /**
+   * Resume an x86-64 machine by name (holospace/machine/2, machine-pieces.mjs): the manifest only, then
+   * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
+   * before then is fetched on the spot. Every piece is checked against its name by the emulator.
+   */
+  async startLazy({ module, wasm, manifest, named, from }) {
+    if (machine) refuse("machine.running", "the machine is already running");
+    const started = performance.now();
+    const pieces = machinePieces(named, from);
+    await load(module, wasm);
+    if (typeof emulator.X64Workspace?.resumeLazy !== "function") refuse("machine.emulator", "this emulator cannot resume a machine by name");
+    arch = "x86_64";
+    const loaded = performance.now();
+    machine = emulator.X64Workspace.resumeLazy(new Uint8Array(manifest), (label) => pieces.piece(label), (_index, label) => pieces.piece(label));
+    pieces.learn(machine.names());
+    const hotPages = await pieces.hot();
+    for (const label of hotPages) for (const index of pieces.pagesOf(label)) machine.providePage(index, pieces.haveOf(label));
+    const ready = performance.now();
+    machine.terminal_delta();
+    toBash = null;
+    decoder = new TextDecoder();
+    busyUntil = performance.now() + QUIET_MS;
+    soon();
+    // The rest of RAM, in the background, a pack at a time, the machine running between.
+    lazyStats = pieces.stats;
+    pieces.stream((index, bytes) => machine && machine.providePage(index, bytes), () => new Promise((done) => setTimeout(done, 0)))
+      .then(() => { lazyStats.streamedAt = Math.round(performance.now() - started); })
+      .catch((error) => { lazyStats.streamError = String(error?.message ?? error); });
+    return { loadMs: Math.round(loaded - started), resumeMs: Math.round(ready - loaded), hotBytes: pieces.stats.hotBytes, hotPages: hotPages.length };
+  },
+  /** How a machine resumed by name is getting on: what arrived, how, and what is still absent. */
+  lazyStatus() {
+    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null };
+  },
   /** Load the emulator from bytes the shell checked, if it is not loaded yet, and resume a snapshot the shell checked. */
   async start({ module, wasm, snapshot, arch: wanted = "riscv64" }) {
     if (machine) refuse("machine.running", "the machine is already running");
