@@ -23,6 +23,23 @@
   --input: #deddd4;
   --ring: #a8a399;
   --accent-pressed: #d2d1c8;
+  /* The rest of the kit's surfaces, which the frame's bar, its panels and the address bar's suggestions are drawn
+   * with: without them a panel has no background and the app shows through it. */
+  --popover: #ffffff;
+  --popover-foreground: #302b28;
+  --primary: #302b28;
+  --primary-foreground: #f3f3ee;
+  --primary-hover: #474340;
+  --secondary: #eae9e1;
+  --secondary-foreground: #302b28;
+  --accent: #e0dfd6;
+  --accent-foreground: #302b28;
+  --sidebar: #eae9e1;
+  --border-strong: #deddd4;
+  --shadow-overlay: 0 16px 40px -12px #0a0a0a2e;
+  --border-width: 1px;
+  --ring-width: 2px;
+  --ring-offset: 2px;
   --radius: 0.625rem;
   --font-sans: Geist, Inter, system-ui, sans-serif;
   --font-display: Archivo, Geist, system-ui, sans-serif;
@@ -50,6 +67,18 @@
     --input: #ffffff26;
     --ring: #757371;
     --accent-pressed: #383735;
+    --popover: #1e1c1b;
+    --popover-foreground: #f6f5f4;
+    --primary: #e7e5e3;
+    --primary-foreground: #1e1c1b;
+    --primary-hover: #ceccca;
+    --secondary: #282624;
+    --secondary-foreground: #f6f5f4;
+    --accent: #282624;
+    --accent-foreground: #f6f5f4;
+    --sidebar: #1e1c1b;
+    --border-strong: #383635;
+    --shadow-overlay: 0 16px 40px -12px #0a0a0a8c;
   }
 }
 /* Under the frame, the frame owns the theme, not the system: it marks <html> dark for dark and for immersive, and
@@ -71,6 +100,18 @@ html.framed:not(.dark) {
   --input: #deddd4;
   --ring: #a8a399;
   --accent-pressed: #d2d1c8;
+  --popover: #ffffff;
+  --popover-foreground: #302b28;
+  --primary: #302b28;
+  --primary-foreground: #f3f3ee;
+  --primary-hover: #474340;
+  --secondary: #eae9e1;
+  --secondary-foreground: #302b28;
+  --accent: #e0dfd6;
+  --accent-foreground: #302b28;
+  --sidebar: #eae9e1;
+  --border-strong: #deddd4;
+  --shadow-overlay: 0 16px 40px -12px #0a0a0a2e;
 }
 html.framed.dark {
   color-scheme: dark;
@@ -88,6 +129,18 @@ html.framed.dark {
   --input: #ffffff26;
   --ring: #757371;
   --accent-pressed: #383735;
+  --popover: #1e1c1b;
+  --popover-foreground: #f6f5f4;
+  --primary: #e7e5e3;
+  --primary-foreground: #1e1c1b;
+  --primary-hover: #ceccca;
+  --secondary: #282624;
+  --secondary-foreground: #f6f5f4;
+  --accent: #282624;
+  --accent-foreground: #f6f5f4;
+  --sidebar: #1e1c1b;
+  --border-strong: #383635;
+  --shadow-overlay: 0 16px 40px -12px #0a0a0a8c;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--foreground); font: 16px/1.5 var(--font-sans); }

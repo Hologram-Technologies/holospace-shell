@@ -7,7 +7,8 @@ import { readFile } from "node:fs/promises";
 const text = (path) => readFile(new URL(path, new URL("../", import.meta.url)), "utf8");
 const tokens = (block) => new Map([...block.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
 // Tokens that are colours in the kit. Fonts are the kit's names with system fallbacks added; the terminal's two are the kit's dark ground and text.
-const COLOURS = ["--background", "--foreground", "--card", "--muted", "--muted-foreground", "--brand", "--destructive", "--destructive-subtle", "--destructive-border", "--success", "--border", "--input", "--ring", "--accent-pressed"];
+const COLOURS = ["--background", "--foreground", "--card", "--muted", "--muted-foreground", "--brand", "--destructive", "--destructive-subtle", "--destructive-border", "--success", "--border", "--input", "--ring", "--accent-pressed",
+  "--popover", "--popover-foreground", "--primary", "--primary-foreground", "--primary-hover", "--secondary", "--secondary-foreground", "--accent", "--accent-foreground", "--sidebar", "--border-strong", "--shadow-overlay"];
 
 test("shell.css sets the brand kit's colours, in light and in dark", async () => {
   const kit = await text("brand/hologram-warm.css");
@@ -40,6 +41,24 @@ test("under the frame the same tokens follow the frame's mark, not the system", 
     assert.equal(tokens(light).get(name), paper.get(name), `${name} in light, framed`);
     assert.equal(tokens(night).get(name), dark.get(name), `${name} in dark, framed`);
   }
+});
+
+// The frame draws its bar, panels and the address bar's suggestions with the kit's tokens and expects the page to set
+// them: a token it uses with no fallback that nothing sets leaves that surface without a background, and the app
+// shows through it. A token the frame's script sets is always used with a fallback, so it is not asked for here.
+test("every token the frame uses without a fallback is set, by the frame or by shell.css, in light and in dark", async () => {
+  const frame = (await text("frame/source/frame/frame.css")) + (await text("frame/source/frame/panels.css"));
+  const needed = new Set([...frame.matchAll(/var\((--[a-z0-9-]+)\s*\)/g)].map(([, name]) => name));
+  const ownTokens = new Set([...frame.matchAll(/(--[a-z0-9-]+)\s*:/g)].map(([, name]) => name));
+  const css = await text("shell.css");
+  const at = css.indexOf("@media (prefers-color-scheme: dark)");
+  const light = tokens(css.slice(css.indexOf(":root {"), at));
+  const block = (selector) => { const start = css.indexOf(`${selector} {`); return tokens(css.slice(start, css.indexOf("}", start))); };
+  const modes = { dark: tokens(css.slice(at, css.indexOf("html.framed"))), "framed light": block("html.framed:not(.dark)"), "framed dark": block("html.framed.dark") };
+  const unset = [...needed].filter((name) => !ownTokens.has(name) && !light.has(name)).sort();
+  assert.deepEqual(unset, [], "tokens the frame uses that the page never sets");
+  // A colour the light root sets is set again in every mode, so no mode falls back to the light value.
+  for (const name of COLOURS) for (const [mode, set] of Object.entries(modes)) assert.ok(set.has(name), `${name} in ${mode}`);
 });
 
 test("no colour is written outside the tokens, and nothing is fetched for the look", async () => {

@@ -27,8 +27,17 @@ export const INTENT = "application.invoke";
 const SHIM = `(() => {
   const waiting = new Map();
   let next = 0;
+  // Who may answer: the window that holds this frame, or one that holds that window. A message's source is the
+  // window whose code sent it, and the code that answers may be a page above the parent: a holospace answers the
+  // View its IDE previews, and the IDE's window is this frame's parent. A sibling or a frame of this one never is.
+  const above = (source) => {
+    for (let at = parent; ; at = at.parent) {
+      if (source === at) return true;
+      if (at === at.parent) return false;
+    }
+  };
   addEventListener("message", (event) => {
-    if (event.source !== parent || typeof event.data !== "object" || event.data === null) return;
+    if (!above(event.source) || typeof event.data !== "object" || event.data === null) return;
     const done = waiting.get(event.data.holospaceIntent);
     if (!done) return;
     waiting.delete(event.data.holospaceIntent);
@@ -52,7 +61,7 @@ const SHIM = `(() => {
   // once it asks here and again on every change, and a page that takes it marks its own root with those words. The
   // shell is told which one the page shows, so a photo is let through only behind a page that drew itself for it.
   addEventListener("message", (event) => {
-    if (event.source !== parent || typeof event.data !== "object" || event.data === null || typeof event.data.holospaceTheme !== "string") return;
+    if (!above(event.source) || typeof event.data !== "object" || event.data === null || typeof event.data.holospaceTheme !== "string") return;
     setTimeout(() => {
       const marks = document.documentElement.classList;
       parent.postMessage({ holospaceThemed: marks.contains("immersive") ? "immersive" : marks.contains("dark") ? "dark" : marks.contains("light") ? "light" : "" }, "*");
@@ -168,8 +177,18 @@ export function serveHeight(frame, { least = 240, most = 4000 } = {}) {
     if (!Number.isFinite(height)) return;
     frame.style.height = `${Math.min(most, Math.max(least, Math.ceil(height)))}px`;
   };
-  addEventListener("message", onMessage);
-  return () => removeEventListener("message", onMessage);
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * The window a View's messages arrive at: the one whose document holds its frame. A View posts to its parent, which
+ * is that window, wherever this module was loaded: a page that hands these functions to another (the IDE, given them
+ * by its holospace) has a frame in that other window, and a listener here would never hear it.
+ */
+function windowOf(frame) {
+  return frame?.ownerDocument?.defaultView ?? globalThis;
 }
 
 /** The themes a frame has, as it marks the page's root: immersive is dark with a photo behind it. */
@@ -197,8 +216,9 @@ export function serveTheme(frame, { root = document.documentElement } = {}) {
   // A new page in the frame has said nothing yet about what it shows.
   const onLoad = () => { delete frame.dataset.themed; tell(); };
   frame.addEventListener("load", onLoad);
-  addEventListener("message", onMessage);
-  return () => { watch.disconnect(); frame.removeEventListener("load", onLoad); removeEventListener("message", onMessage); };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => { watch.disconnect(); frame.removeEventListener("load", onLoad); scope.removeEventListener("message", onMessage); };
 }
 
 export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
@@ -217,6 +237,7 @@ export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
       reply({ ok: false, error: error?.code ?? error?.message ?? "refused" });
     }
   };
-  addEventListener("message", onMessage);
-  return () => removeEventListener("message", onMessage);
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
 }
