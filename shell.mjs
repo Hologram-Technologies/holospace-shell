@@ -224,6 +224,8 @@ let machine = null;
 let machineNext = 0;
 const machineWaiting = new Map();
 const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+  // A suspended machine has no worker (see the suspend below): nothing runs to answer.
+  if (machine === null) return reject(Object.assign(new Error("the machine is not running"), { code: "machine.not-running" }));
   const id = ++machineNext;
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
@@ -326,6 +328,11 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
         if (!screen) print("holospace:/workspace# ");
         note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
       }
+      // A suspended machine holds no memory. Its state is in the store, and the emulator's WebAssembly memory
+      // (over a gigabyte at its peak, and never given back while its worker lives) goes with the worker. A
+      // resume starts a new one. Kept alive, it stayed until collected, and in WebKit on a CI runner the next
+      // page's resume or suspend found no memory left and the emulator stopped (`unreachable`).
+      if (life.answer === "paused") stopMachineWorker();
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
       if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = false; }
