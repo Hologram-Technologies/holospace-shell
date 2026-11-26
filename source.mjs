@@ -44,13 +44,17 @@ export function githubOf(repository) {
   return found ? { owner: found[1], repo: found[2] } : null;
 }
 
-/** The repository a registry's index names for the holo with this SHA-256 (or this address), or null. */
-export async function registeredRepository(base, { sha256, url }, get) {
+/** The entry a registry's index has for the holo with this SHA-256 (or at this address), or null. */
+export async function registeredApp(base, { sha256 = null, url }, get = globalThis.fetch.bind(globalThis)) {
   const pointer = await (await get(`${base}index/current.json`, { cache: "no-cache" })).json();
   if (!/^[0-9a-f]{64}$/.test(pointer?.sha256 ?? "")) return null;
   const index = await (await get(`${base}index/${pointer.sha256}.json`)).json();
-  const app = (index?.apps ?? []).find((entry) => (sha256 && entry?.holo?.sha256 === sha256) || entry?.holo?.url === url);
-  return githubOf(app?.repository);
+  return (index?.apps ?? []).find((entry) => (sha256 && entry?.holo?.sha256 === sha256) || entry?.holo?.url === url) ?? null;
+}
+
+/** The repository a registry's index names for the holo, or null. */
+export async function registeredRepository(base, holo, get) {
+  return githubOf((await registeredApp(base, holo, get))?.repository);
 }
 
 /** The folder of the tree the app is built from: the one with prism.toml, else app/, else the first with lexlean.toml. */

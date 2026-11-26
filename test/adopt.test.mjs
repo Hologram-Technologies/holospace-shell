@@ -36,3 +36,18 @@ test("a page without a card, or a publisher without card.mjs, is not adopted", a
   assert.equal(await adoptedView("https://publisher.example/app/app.holo"), null);
   assert.equal(await adoptedView("http://publisher.example/app/app.holo"), null);
 });
+
+test("a holo a registry mirrors is adopted from the publisher's page the registry's index names", async () => {
+  const base = "https://reg.example/prism-registry/";
+  const url = `${base}holo/${"e".repeat(64)}.holo`;
+  globalThis.fetch = async (u) => {
+    const s = String(u);
+    if (s === `${base}index/current.json`) return Response.json({ sha256: "f".repeat(64) });
+    if (s === `${base}index/${"f".repeat(64)}.json`) return Response.json({ apps: [{ live: "https://publisher.example/app/", holo: { url } }] });
+    if (s === "https://publisher.example/app/index.html") return new Response(PAGE);
+    if (s === "https://publisher.example/app/card.mjs") return new Response(CARD);
+    return new Response("", { status: 404 });
+  };
+  const adopted = await adoptedView(url);
+  assert.equal(adopted.adopted.from, "https://publisher.example/app/");
+});
