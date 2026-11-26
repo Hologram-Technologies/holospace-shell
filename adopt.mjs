@@ -9,6 +9,7 @@
 // Trust does not move: the answers are the verified model's, whatever draws them. The page is the publisher's and
 // is untrusted, as every View is. What was adopted is said and fingerprinted (state.adopted), so a person can see it.
 
+import { registeredApp, registryOf } from "./source.mjs";
 const MAXIMUM = 2 * 1024 * 1024;
 
 // Started in the frame before the card: the card's `app` speaks to the holospace, and the page takes the theme.
@@ -68,7 +69,11 @@ async function sha256(value) {
  */
 export async function adoptedView(published) {
   try {
-    const base = new URL(".", published);
+    // A holo a registry mirrors is not beside its publisher's page: the registry's index says where that is.
+    const registry = registryOf(published);
+    const live = registry ? (await registeredApp(registry, { url: published }).catch(() => null))?.live : null;
+    if (registry && typeof live !== "string") return null;
+    const base = new URL(".", registry ? new URL("index.html", live) : published);
     if (base.protocol !== "https:" && !/^(localhost|127\.0\.0\.1)$/.test(base.hostname)) return null;
     const [page, card] = await Promise.all([text(new URL("index.html", base)), text(new URL("card.mjs", base))]);
     if (page === null || card === null) return null;

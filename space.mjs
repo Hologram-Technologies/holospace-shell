@@ -14,6 +14,7 @@
 // is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
+import { sourceOf } from "./source.mjs";
 import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
@@ -303,6 +304,20 @@ async function begin() {
     try {
       say("ide-state", "Opening the IDE…");
       $("ide-state").dataset.state = "wait";
+      // The app's source, for an app whose holo carries none: read once from the repository it is published
+      // from, into its workspace, where the IDE opens it. Files the person already has there are kept.
+      if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
+        say("ide-state", "Reading the app's source…");
+        try {
+          const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+          const found = await sourceOf(published, { sha256 });
+          await space.workspace.writeFiles([...found.files]);
+          await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry: found.entry, files: [...found.files.keys()].sort() })));
+          state.source = { repository: found.repository, commit: found.commit, files: found.files.size, entry: found.entry };
+        } catch (error) {
+          state.source = { error: String(error?.message ?? error) };
+        }
+      }
       const ide = await openIde({ label: chosen.label, source: chosen.source, byLabel: chosen.byLabel });
       serveAdmissions(ide);
       // What this browser holds is checked again before any of it is opened.
