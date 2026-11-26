@@ -47,5 +47,8 @@ await output({ changed: true, blake3: label.slice(7), sha256: address.slice(7), 
 if (checkOnly) process.exit(0);
 
 await writeFile(at(`./${pinned.holo}`), bytes);
-await writeFile(at("./kernels/kernel.json"), JSON.stringify({ holo: pinned.holo, blake3: label, sha256: address, source: pinned.source, repository: pinned.repository, commit }, null, 2) + "\n");
+// `vectors` is how many of its own acceptance vectors the kernel passed here, at release. A page that opens the
+// pinned bytes takes that count instead of replaying them on every visit (holospace.mjs), and
+// test/kernels.test.mjs holds the count to a full replay under every build of this repository.
+await writeFile(at("./kernels/kernel.json"), JSON.stringify({ holo: pinned.holo, blake3: label, sha256: address, vectors: kernels.vectors, source: pinned.source, repository: pinned.repository, commit }, null, 2) + "\n");
 console.log(`pinned ${label}${commit ? ` (kernel commit ${commit})` : ""}. Run the tests before taking it.`);

@@ -2,6 +2,7 @@
   "holo": "kernels/holospace-kernel.holo",
   "blake3": "blake3:9b45aefc31d8241540265a413971f57d6ed77d9c70cedd938459be0434d9457e",
   "sha256": "sha256:ebf96cb83a8431fc756c01865074bad53fec284eebdd0867588116f1fb89bc78",
+  "vectors": 102,
   "source": "https://hologram-technologies.github.io/holospace/app.holo",
   "repository": "https://github.com/Hologram-Technologies/holospace",
   "commit": "4f87125"

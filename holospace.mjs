@@ -21,7 +21,7 @@
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
-import { loadKernels, openKernels, sha256 } from "./kernel.mjs";
+import { loadKernels, openKernels, pinnedCount, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
 import { ARCHITECTURES, createHost, identityOf, lifeOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
@@ -230,7 +230,11 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   const kernelReceipts = receipts !== null && receipt?.kernel === true ? receipts : null;
   const heldForKernel = kernelReceipts === null ? null : await kernelReceipts.read(kernels.address).catch(() => ({ receipt: null, status: "absent" }));
   const forKernel = heldForKernel?.receipt ?? null;
-  if (forKernel && Object.entries(KERNEL_FACTS).every(([name, word]) => forKernel.facts[name] === word) && forKernel.replay.total > 0 && forKernel.replay.passed === forKernel.replay.total) {
+  // The vectors were replayed at release (kernel.mjs, pinnedCount).
+  if (pinnedCount(pinned.vectors) !== null) {
+    kernels = loaded.withVectors(pinned.vectors);
+    kernelReceipt = "release";
+  } else if (forKernel && Object.entries(KERNEL_FACTS).every(([name, word]) => forKernel.facts[name] === word) && forKernel.replay.total > 0 && forKernel.replay.passed === forKernel.replay.total) {
     kernels = loaded.withVectors(forKernel.replay.total);
     kernelReceipt = "used";
   } else {
