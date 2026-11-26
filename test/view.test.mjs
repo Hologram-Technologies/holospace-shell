@@ -253,3 +253,47 @@ test("a View's links are asked of the shell: https from its own frame, and nothi
   scope.dispatchEvent(message({ holospaceOpens: "https://example.org/after" }));
   assert.equal(opened.length, 1, "a stopped channel hears nothing");
 });
+
+test("a View's Prism ID requests go to the host with the app's name set by the shell, from its frame alone", async () => {
+  const { servePrism } = await import("../view.mjs");
+  const scope = new EventTarget();
+  const replies = [];
+  const view = { postMessage: (message) => replies.push(message) };
+  const frame = { ownerDocument: { defaultView: scope }, contentWindow: view };
+  const message = (data, source = view) => Object.assign(new Event("message"), { data, source });
+  const asked = [];
+  const app = "https://00112233445566778899aabbccddeeff00112233.holospace.invalid";
+  const stop = servePrism(frame, app, async (op, fields) => { asked.push({ op, ...fields }); if (op === "verify") throw Object.assign(new Error("signature"), { code: "signature" }); return op === "session" ? { account: { id: "sha256:" + "a".repeat(64) } } : { signature: "sig" }; });
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  scope.dispatchEvent(message({ holospacePrism: 1, op: "session", app: "https://uor-foundation.github.io" }));
+  scope.dispatchEvent(message({ holospacePrism: 2, op: "sign", data: new Uint8Array([1, 2, 3]) }));
+  scope.dispatchEvent(message({ holospacePrism: 3, op: "sign", data: "not bytes" }));
+  scope.dispatchEvent(message({ holospacePrism: 4, op: "workspaceKey" }));
+  scope.dispatchEvent(message({ holospacePrism: 5, op: "verify", session: { app } }));
+  scope.dispatchEvent(message({ holospacePrism: 6, op: "session" }, {}));
+  scope.dispatchEvent(message({ holospacePrism: 7, ok: true, value: "an answer is not a request" }));
+  await settle();
+  const by = Object.fromEntries(replies.map((r) => [r.holospacePrism, r]));
+  assert.deepEqual(by[1], { holospacePrism: 1, ok: true, value: { account: { id: "sha256:" + "a".repeat(64) } } });
+  assert.equal(asked[0].app, app, "the shell names the app; a name the View sends is ignored");
+  assert.deepEqual(by[2], { holospacePrism: 2, ok: true, value: { signature: "sig" } });
+  assert.deepEqual([by[3].error, by[4].error, by[5].error], ["prism.data", "prism.request", "signature"]);
+  assert.equal(asked.every((a) => a.app === app), true);
+  assert.equal(by[6], undefined, "another window is not answered");
+  assert.equal(by[7], undefined, "an answer is never taken for a request");
+  stop();
+});
+
+test("a hosted app's name: reserved, the same for the same app, another for another", async () => {
+  const { hostedName } = await import("../view.mjs");
+  const a = await hostedName("https://hologram-technologies.github.io/holo-messenger/");
+  assert.match(a, /^https:\/\/[0-9a-f]{40}\.holospace\.invalid$/);
+  assert.equal(a, await hostedName("https://hologram-technologies.github.io/holo-messenger/"));
+  assert.notEqual(a, await hostedName("https://uor-foundation.github.io/prism-app-store/"));
+});
+
+test("a View has holospace.prism only where the holospace offers a Prism ID", () => {
+  const view = { entry: "index.html", files: { "index.html": "<!doctype html><head></head><body>hi</body>" } };
+  assert.match(viewDocument(view, { prism: true }), /const prism = true \? Object\.freeze/);
+  assert.match(viewDocument(view), /const prism = false \? Object\.freeze/);
+});

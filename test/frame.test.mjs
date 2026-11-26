@@ -1,5 +1,6 @@
-// The frame every holospace shows is the template's, byte for byte, except the one file this repository changes
-// (frame.mjs, two attributes for a page that hosts apps). frame/source.json names each file by its template blob.
+// The frame every Prism app opens in lives here, in frame/source/: UOR-Foundation/template carried it until template/2
+// left it out (its last frame is template cb45b67), and this runtime is what every app opens in. frame.lock is its record:
+// every file by its SHA-256, with no other source. Apps (Prism Foundry) take it from here by commit with frame-sync --pin.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -7,18 +8,28 @@ import { readFile } from "node:fs/promises";
 import { opensAt } from "../frame/mount.mjs";
 
 const at = (path) => new URL(`../frame/${path}`, import.meta.url);
-const source = JSON.parse(await readFile(at("source.json"), "utf8"));
-const blob = (bytes) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-test("every frame source is the template's file at the commit named, or a change this repository records", async () => {
-  assert.equal(source.repository, "UOR-Foundation/template");
-  assert.match(source.commit, /^[0-9a-f]{40}$/);
-  for (const [path, id] of Object.entries(source.files)) {
-    const bytes = await readFile(at(`source/${path}`));
-    if (path in source.changed) assert.equal(createHash("sha256").update(bytes).digest("hex"), source.changed[path], `${path} is not the change recorded`);
-    else assert.equal(blob(bytes), id, `${path} is not the template's`);
-  }
-  assert.deepEqual(Object.keys(source.changed), ["frame/frame.css", "frame/frame.mjs"], "frame.css and frame.mjs are the only files changed");
+test("the frame lives here: every file frame.lock lists matches it, and the lock names no other source", async () => {
+  const lock = JSON.parse(await readFile(at("source/frame.lock"), "utf8"));
+  assert.equal(lock.spec, "prism/frame-lock/1");
+  assert.equal(lock.source, undefined, "this is the frame's home");
+  assert.ok(lock.files.length >= 50);
+  for (const file of lock.files) assert.equal(sha256(await readFile(at(`source/${file.path}`))), file.sha256, `${file.path} is not what frame.lock says`);
+  const sync = await readFile(at("source/bootstrap/frame-sync.mjs"), "utf8");
+  assert.match(sync, /const HOME = "Hologram-Technologies\/holospace-shell";/, "frame-sync names this repository as home");
+  assert.match(sync, /\/\{commit\}\/frame\/source/, "and pins read frame/source at a commit");
+});
+
+test("a hosted app's session: the frame signs one for a holospace name only, and never as the page", async () => {
+  const panels = await readFile(at("source/frame/panels.mjs"), "utf8");
+  const frame = await readFile(at("source/frame/frame.mjs"), "utf8");
+  const hosted = new RegExp(/const HOSTED = \/(.+)\/;/.exec(panels)?.[1] ?? "$^");
+  assert.ok(hosted.test("https://3f9a0c1d2e.holospace.invalid"), "a holospace name gets a session");
+  for (const real of ["https://uor-foundation.github.io", "https://x.holospace.invalid.example.com", "http://x.holospace.invalid", "https://a.b.holospace.invalid"]) assert.ok(!hosted.test(real), `${real} gets none`);
+  assert.match(panels, /audience: app \}\);\n\s*const delegation = \{ app, envelope/, "the session's audience is the app, not location.origin");
+  assert.match(frame, /sessionFor\(app\) \{\n\s*return this\.viaAccount\(\(accounts\) => accounts\.hosted\(app\)\);/);
+  assert.match(frame, /signFor\(app, data\) \{\n\s*return this\.viaAccount\(\(accounts\) => accounts\.hosted\(app, data\)\);/);
 });
 
 test("the change to frame.mjs adds the host's two attributes and keeps the frame's own behaviour without them", async () => {

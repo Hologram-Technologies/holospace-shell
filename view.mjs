@@ -61,7 +61,24 @@ const SHIM = `(() => {
   const own = (name, value) => { try { Object.defineProperty(globalThis, name, { value, configurable: true }); } catch {} };
   own("localStorage", memory(new Map(Object.entries(LOCAL)), (op, fields) => ask("local", op, fields)));
   own("sessionStorage", memory(new Map(), null));
-  globalThis.holospace = Object.freeze({ store: Object.freeze({
+  // The visitor's Prism ID, when this holospace has one to offer (PRISM, set by viewDocument): the app's own session
+  // under it, data signed with that session's key, a session checked, the app's own workspace key, and the Prism ID panel. The key never
+  // reaches the app; the app is named by the holospace, not by itself.
+  const prismWaiting = new Map();
+  let prismAsked = 0;
+  const prismAsk = (op, fields) => new Promise((ok, no) => {
+    const id = ++prismAsked;
+    prismWaiting.set(id, (reply) => (reply.ok ? ok(reply.value) : no(Object.assign(new Error(reply.error), { code: reply.error }))));
+    parent.postMessage({ holospacePrism: id, op, ...fields }, "*");
+  });
+  const prism = PRISM ? Object.freeze({
+    session: () => prismAsk("session", {}),
+    sign: (data) => prismAsk("sign", { data }),
+    verify: (session, options) => prismAsk("verify", { session, options }),
+    workspace: () => prismAsk("workspace", {}),
+    panel: () => prismAsk("panel", {}),
+  }) : undefined;
+  globalThis.holospace = Object.freeze({ prism, store: Object.freeze({
     get: (key) => ask("store", "get", { key: String(key) }),
     set: (key, value) => ask("store", "set", { key: String(key), value }),
     delete: (key) => ask("store", "delete", { key: String(key) }),
@@ -80,6 +97,11 @@ const SHIM = `(() => {
   };
   addEventListener("message", (event) => {
     if (!above(event.source) || typeof event.data !== "object" || event.data === null) return;
+    if ("ok" in event.data && prismWaiting.has(event.data.holospacePrism)) {
+      const done = prismWaiting.get(event.data.holospacePrism);
+      prismWaiting.delete(event.data.holospacePrism);
+      return done(event.data);
+    }
     if ("ok" in event.data && stored.has(event.data.holospaceStore)) {
       const done = stored.get(event.data.holospaceStore);
       stored.delete(event.data.holospaceStore);
@@ -173,7 +195,7 @@ const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)
  * refuse it. `local` is what the app's localStorage held, `{ key: text }`, as its
  * holospace kept it. Throws when the entry is missing.
  */
-export function viewDocument({ entry, files }, { local = {} } = {}) {
+export function viewDocument({ entry, files }, { local = {}, prism = false } = {}) {
   const get = (name) => (files instanceof Map ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined);
   const imageOf = (reference) => { const name = localName(reference); const file = name === null ? undefined : get(name); return typeof file?.image === "string" ? file.image : null; };
   // In a stylesheet, url(…) of an image the View carries becomes that image; the policy refuses the rest.
@@ -215,7 +237,7 @@ export function viewDocument({ entry, files }, { local = {} } = {}) {
   // A View's own policy can only narrow ours: ours comes first and both apply.
   const kept = Object.fromEntries(Object.entries(local ?? {}).filter(([, value]) => typeof value === "string"));
   // Written as a script literal: every "<" escaped, so no kept text can end the script or open a comment in it.
-  const shim = SHIM.replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const shim = SHIM.replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
   const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${shim}</script>`;
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (tag) => tag + head) : head + html;
 }
@@ -318,6 +340,43 @@ export function serveStore(frame, store) {
       if ((area !== "local" && area !== "store") || !Object.hasOwn(OPS, op)) throw Object.assign(new Error("store.request"), { code: "store.request" });
       if ((op === "get" || op === "set" || op === "delete") && (typeof event.data.key !== "string" || event.data.key.length > 1024)) throw Object.assign(new Error("store.key"), { code: "store.key" });
       reply({ ok: true, value: (await OPS[op](area, event.data)) ?? null });
+    } catch (error) {
+      try { reply({ ok: false, error: error?.code ?? error?.name ?? "refused" }); } catch { /* the frame has gone */ }
+    }
+  };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * The name a Prism ID knows a hosted app by: https://<40 hex of the SHA-256 of who the app is>.holospace.invalid. Who
+ * it is comes from where it is published (space.mjs, ownerOf), so the same app has the same name under every host,
+ * and the name is never a real site's (.invalid is reserved): the frame signs sessions for no other name.
+ */
+export async function hostedName(identity) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`holospace/app/1 ${identity}`)));
+  return `https://${[...digest.slice(0, 20)].map((b) => b.toString(16).padStart(2, "0")).join("")}.holospace.invalid`;
+}
+
+/**
+ * The shell's side of a View's Prism ID: { holospacePrism, op, data, session, options } from that frame's window,
+ * passed to `ask(op, fields)` with the app's name (`app`, from hostedName) set here, never by the View. Ops: session
+ * (the app's account and delegation), sign (bytes signed with the app's session key), verify (a session checked),
+ * workspace (the app's own 32-byte workspace key, derived for it), panel (the Prism ID panel). Returns the remover.
+ */
+export function servePrism(frame, app, ask) {
+  const OPS = new Set(["session", "sign", "verify", "workspace", "panel"]);
+  const onMessage = async (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null || "ok" in event.data) return;
+    const id = event.data.holospacePrism;
+    if (!Number.isSafeInteger(id)) return;
+    const reply = (message) => frame.contentWindow?.postMessage({ holospacePrism: id, ...message }, "*");
+    try {
+      const { op, data, session, options } = event.data;
+      if (!OPS.has(op)) throw Object.assign(new Error("prism.request"), { code: "prism.request" });
+      if (op === "sign" && !(data instanceof Uint8Array)) throw Object.assign(new Error("prism.data"), { code: "prism.data" });
+      reply({ ok: true, value: (await ask(op, { app, data, session, options })) ?? null });
     } catch (error) {
       try { reply({ ok: false, error: error?.code ?? error?.name ?? "refused" }); } catch { /* the frame has gone */ }
     }

@@ -46,3 +46,11 @@ test("embedded, the host's IDE control opens the IDE, asked from the framing win
   assert.match(space, /if \(embedded\) addEventListener\("message", \(event\) => \{ if \(event\.source === window\.parent && event\.data\?\.holospaceHostIde === "toggle"\) toggleIde\(\); \}\);/);
   assert.match(space, /frame\.addEventListener\("prism-ide", toggleIde\);/, "the same toggle as the frame's own control");
 });
+
+test("embedded, the app's Prism ID requests go to the host with the app's name, and answers come from the host alone", async () => {
+  const space = await source("space.mjs");
+  assert.match(space, /if \(prism\) servePrism\(view, await hostedName\(owner\), embedded \? askHost : askOwnFrame\)/);
+  assert.match(space, /const prism = embedded \|\| \(await framed, !!state\.frame\?\.shown\);/, "not embedded, the page's own frame offers it once shown");
+  assert.match(space, /viewDocument\(.*\{ local, prism \}\)/);
+  assert.match(space, /event\.source !== window\.parent[^\n]*!\("ok" in event\.data\)/, "a reply is taken from the framing window only");
+});
