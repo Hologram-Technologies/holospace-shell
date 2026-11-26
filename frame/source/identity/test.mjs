@@ -259,6 +259,41 @@ describe("the flow in Chromium", () => {
     assert.equal(hosted.workRefused, "app", "a real origin gets none");
   });
 
+  test("the visitor's details: a hosted app asks, gets only what is shared, and is not asked again", async () => {
+    const asked = await first.evaluate(async () => {
+      const frame = document.querySelector("prism-frame");
+      const root = frame.shadowRoot;
+      await frame.setDetails({ name: "Ada Lovelace", birthDate: "1815-12-10", nickname: "not a detail" });
+      const kept = await frame.details();
+      const app = "https://5a5a5a.holospace.invalid";
+      const asking = frame.detailsFor(app, "Holo Messenger", ["name", "birthDate"], "People in your chats see your name.");
+      for (let i = 0; i < 50 && !root.getElementById("account-panel").matches(":popover-open"); i++) await new Promise((done) => setTimeout(done, 100));
+      const why = root.getElementById("account-request-why").textContent;
+      const title = root.getElementById("account-title").textContent;
+      root.querySelector('#account-request-fields input[data-key="birthDate"]').checked = false;
+      root.getElementById("account-request-share").click();
+      const got = await asking;
+      const closed = !root.getElementById("account-panel").matches(":popover-open");
+      const again = await frame.detailsFor(app, "Holo Messenger", ["name", "birthDate"]);
+      const quiet = !root.getElementById("account-panel").matches(":popover-open");
+      const real = await frame.detailsFor(location.origin, "This page", ["name"]).then(() => "given", (error) => error.code);
+      const other = frame.detailsFor("https://6b6b6b.holospace.invalid", "Another app", ["name"]);
+      for (let i = 0; i < 50 && !root.getElementById("account-panel").matches(":popover-open"); i++) await new Promise((done) => setTimeout(done, 100));
+      root.getElementById("account-request-no").click();
+      const refused = await other;
+      return { kept, why, title, got, closed, again, quiet, real, refused };
+    });
+    assert.deepEqual(asked.kept, { name: "Ada Lovelace", birthDate: "1815-12-10" }, "the details are kept, and nothing that is not a detail");
+    assert.equal(asked.title, "Holo Messenger");
+    assert.match(asked.why, /^Holo Messenger asks for name, date of birth. People in your chats see your name.$/);
+    assert.deepEqual(asked.got, { name: "Ada Lovelace" }, "the app gets only what was ticked");
+    assert.equal(asked.closed, true, "the panel closes once answered");
+    assert.deepEqual(asked.again, { name: "Ada Lovelace" }, "asked again, the app gets what it may see at once");
+    assert.equal(asked.quiet, true, "and nothing is asked twice");
+    assert.equal(asked.real, "app", "a real origin may not ask");
+    assert.deepEqual(asked.refused, {}, "an app the visitor refuses gets nothing");
+  });
+
   test("an app's pages hear each other on the id's channel, sealed (FR-05)", async () => {
     const other = await context.newPage();
     await other.goto(running.apps[0]);
@@ -311,6 +346,14 @@ describe("the flow in Chromium", () => {
     assert.notEqual((await account(second)).key, (await account(first)).key);
     // The work the second app kept under the id it had now opens under the joined id.
     assert.deepEqual(await workspaceKey(second), secondKey);
+  });
+
+  test("the visitor's details reach the id's other devices, and so does a change", async () => {
+    await second.waitForFunction(async () => (await document.querySelector("prism-frame").details()).name === "Ada Lovelace", null, { timeout: 15000, polling: 500 });
+    await first.evaluate(() => document.querySelector("prism-frame").setDetails({ address: "12 St James's Square, London" }));
+    await second.waitForFunction(async () => (await document.querySelector("prism-frame").details()).address === "12 St James's Square, London", null, { timeout: 15000, polling: 500 });
+    const there = await second.evaluate(() => document.querySelector("prism-frame").details());
+    assert.deepEqual(there, { name: "Ada Lovelace", birthDate: "1815-12-10", address: "12 St James's Square, London" });
   });
 
   test("a removed app hears it on its next load and stops signing for the id", async () => {

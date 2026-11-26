@@ -905,6 +905,17 @@ class PrismFrame extends Element {
   workspaceFor(app) {
     return this.viaAccount((accounts) => accounts.hostedWorkspace(app));
   }
+  // The visitor's details on their Prism ID (name, birthDate, address, email, phone), each optional and private: this page's own
+  // view of them, and a hosted app's request, which the visitor answers in the Prism ID panel. An app gets only what is shared.
+  details() {
+    return this.viaAccount((accounts) => accounts.details());
+  }
+  setDetails(fields) {
+    return this.viaAccount((accounts) => accounts.setDetails(fields));
+  }
+  detailsFor(app, title, keys, why) {
+    return this.viaAccount((accounts) => accounts.hostedDetails(app, title, keys, why));
+  }
 
   // The Prism id icon, after full screen: a line drawing until the id is
   // ready, filled once it is. The id is made, and this app's session signed,
