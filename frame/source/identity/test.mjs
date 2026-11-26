@@ -284,8 +284,8 @@ describe("the flow in Chromium", () => {
       return { kept, why, title, got, closed, again, quiet, real, refused };
     });
     assert.deepEqual(asked.kept, { name: "Ada Lovelace", birthDate: "1815-12-10" }, "the details are kept, and nothing that is not a detail");
-    assert.equal(asked.title, "Holo Messenger");
-    assert.match(asked.why, /^Holo Messenger asks for name, date of birth. People in your chats see your name.$/);
+    assert.equal(asked.title, "Share with Holo Messenger?");
+    assert.match(asked.why, /^Holo Messenger asks for your name, date of birth. People in your chats see your name.$/);
     assert.deepEqual(asked.got, { name: "Ada Lovelace" }, "the app gets only what was ticked");
     assert.equal(asked.closed, true, "the panel closes once answered");
     assert.deepEqual(asked.again, { name: "Ada Lovelace" }, "asked again, the app gets what it may see at once");

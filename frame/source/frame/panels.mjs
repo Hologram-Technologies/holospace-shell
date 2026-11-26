@@ -729,7 +729,7 @@ export function accounts(frame, core) {
   function paint() {
     core.paint();
     for (const name of ["held", "offer", "join", "recover", "devices", "guard", "guardian", "help", "details", "shared", "request"]) $(`view-${name}`).hidden = name !== view;
-    const [title, sub] = view === "request" ? [asking?.title ?? "", TITLES.request[1]] : TITLES[view];
+    const [title, sub] = view === "request" ? [asking ? `Share with ${asking.title}?` : "", TITLES.request[1]] : TITLES[view];
     $("title").textContent = title;
     $("sub").textContent = sub;
     $("sub").hidden = !sub;
@@ -739,7 +739,7 @@ export function accounts(frame, core) {
     // A kit of one paper share can gain a guardian; one that has one cannot change it without them.
     $("guard").hidden = !held || guarded;
     $("help").hidden = !held || !guarding.length;
-    $("back").hidden = view === "held";
+    $("back").hidden = view === "held" || view === "request";   // a request is answered, Share or Don't share, never left
     $("id").textContent = held ? short(held.prism) : "Making your Prism ID";
     $("id").title = held?.prism ?? "";
     $("held").textContent = working ? "Your ID and your work, sealed on your devices" : "Held only on your devices";
@@ -1294,7 +1294,7 @@ export function accounts(frame, core) {
     if (asking) asking.done(null);
     const answer = await new Promise((done) => {
       asking = { app, title, keys, done };
-      $("request-why").textContent = `${title} asks for ${keys.map((key) => DETAIL[key].toLowerCase()).join(", ")}.${why ? " " + String(why).slice(0, 200) : ""}`;
+      $("request-why").textContent = `${title} asks for your ${keys.map((key) => DETAIL[key].toLowerCase()).join(", ")}.${why ? " " + String(why).slice(0, 200) : ""}`;
       $("request-fields").replaceChildren(...keys.map((key) => {
         const [, label, type, auto] = DETAILS.find(([k]) => k === key);
         const line = Object.assign(document.createElement("label"), { className: "account-share" });
