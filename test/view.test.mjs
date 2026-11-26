@@ -16,10 +16,15 @@ for (const holo of ["../fixtures/Calculator.holo", `../${pinned.holo}`]) {
     const html = viewDocument(view);
     assert.ok(html.includes(`content="${VIEW_POLICY}"`));
     assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"), "the policy comes before any script");
-    assert.ok(html.indexOf("const network = globalThis.fetch") < html.indexOf(view.files["app.js"].slice(0, 40)), "the shim runs before the View's script");
+    // The View's own files, whatever it names them: the Calculator's text view carries app.js and app.css, and a
+    // template 2 view carries app.js beside the design system's prism.js and prism.css.
+    const script = view.files["app.js"];
+    const style = Object.entries(view.files).find(([name]) => name.endsWith(".css"))?.[1];
+    assert.ok(script && style, `the View carries a script and a stylesheet: ${Object.keys(view.files).join(", ")}`);
+    assert.ok(html.indexOf("const network = globalThis.fetch") < html.indexOf(script.slice(0, 40)), "the shim runs before the View's script");
     assert.doesNotMatch(html, /<script\b[^>]*\bsrc=/i);
     assert.doesNotMatch(html, /<link\b/i);
-    assert.ok(html.includes(view.files["app.css"].slice(0, 60)), "the stylesheet is inlined");
+    assert.ok(html.includes(style.slice(0, 60)), "the stylesheet is inlined");
   });
 }
 

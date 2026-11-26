@@ -276,7 +276,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace.mounted === true);
       assert.equal(await page.getAttribute("#view", "sandbox"), "allow-scripts allow-forms");
       const view = page.frameLocator("#view");
-      await view.locator("#submit:not([disabled])").waitFor();
+      // The kernel's page is prism-code's template 2 page: a composer (#request, #send) and a thread of answers.
+      await view.locator("#send:not([disabled])").waitFor();
       // Typed key by key. The field is focused directly: in Firefox, Playwright's click and fill() do not reach
       // a field of a sandboxed frame that sits below the visible page, though a visitor's own typing does.
       const ask = async (request, answer) => {
@@ -284,8 +285,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await view.locator("#request").focus();
         await page.keyboard.press("ControlOrMeta+a");
         await page.keyboard.type(request);
-        await view.locator("#submit").click();
-        await view.locator("#result", { hasText: answer }).waitFor();
+        await view.locator("#send").click();
+        await view.locator("#thread li:not([data-pending])", { hasText: new RegExp(`^${answer}$`) }).waitFor();
       };
       await ask("gate network yes no yes yes yes node no", "relayed");
       await ask("lifecycle suspended 2 1 resume", "refused");
