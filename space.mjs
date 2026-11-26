@@ -22,6 +22,7 @@
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
 import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName } from "./holospace.mjs";
+import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
@@ -297,6 +298,9 @@ async function begin() {
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
+    // The players and the catalogue reads a View cannot make from a frame with no origin: held and made here (player.mjs).
+    servePlayer(view);
+    serveCatalogue(view);
     // The visitor's Prism ID for the app: the host's when embedded, else this page's own frame's, once it has shown.
     const prism = embedded || (await framed, !!state.frame?.shown);
     // The app's name a request for details shows is the holospace's to say (a host may say its own), never the app's.
