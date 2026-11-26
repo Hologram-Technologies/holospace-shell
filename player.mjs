@@ -36,11 +36,13 @@ export function soundcloudAddress(ref) {
 }
 
 /** The address of a provider's player for a checked identifier, built here and nowhere else. Throws a coded refusal. */
-export function playerAddress(provider, ref, { origin = "" } = {}) {
+export function playerAddress(provider, ref, { origin = "", plain = false } = {}) {
   if (provider === "youtube") {
     if (!youtubeId(ref)) throw refuse("player.reference");
     const query = new URLSearchParams({ enablejsapi: "1", playsinline: "1", rel: "0", modestbranding: "1", autoplay: "1" });
     if (origin) query.set("origin", origin);
+    // A View that draws its own transport may ask for the player without YouTube's control bar: YouTube's own parameter.
+    if (plain) { query.set("controls", "0"); query.set("iv_load_policy", "3"); }
     return `${PLAYER_ORIGINS[0]}/embed/${ref}?${query}`;
   }
   if (provider === "soundcloud") {
@@ -105,7 +107,7 @@ const PROTOCOL = { youtube: YOUTUBE, soundcloud: SOUNDCLOUD };
 
 /**
  * The page's side of a View's player: { holospacePlayer: id, op, ... } from that frame's window, answered
- * { holospacePlayer: id, ok, value | error }. Ops: offer (the providers held here), load { provider, ref, place },
+ * { holospacePlayer: id, ok, value | error }. Ops: offer (the providers held here), load { provider, ref, place, plain },
  * place { place }, play, pause, seek { seconds }, volume { level 0..100 }, close. One player at a time for a View.
  * State is told as { holospacePlayerState: { state, position, duration } }, state one of ready, loading, playing,
  * paused, ended, error, time, closed. The player is removed when the View's frame loads a new page, and by the
@@ -134,7 +136,7 @@ export function servePlayer(frame, { origin = globalThis.location?.origin ?? "" 
   const OPS = {
     offer: () => ({ providers: [...PLAYER_PROVIDERS], least: PLAYER_LEAST }),
     load(m) {
-      const address = playerAddress(m.provider, m.ref, { origin });
+      const address = playerAddress(m.provider, m.ref, { origin, plain: m.plain === true });
       const place = playerPlace(m.place, frameSize());
       close();
       const element = page.createElement("iframe");

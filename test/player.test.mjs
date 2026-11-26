@@ -22,6 +22,8 @@ test("a player's address is built here from a checked identifier, on the provide
   assert.equal(youtube.pathname, "/embed/dQw4w9WgXcQ");
   assert.equal(youtube.searchParams.get("enablejsapi"), "1");
   assert.equal(youtube.searchParams.get("origin"), "https://shell.example");
+  assert.equal(youtube.searchParams.get("controls"), null);
+  assert.equal(new URL(playerAddress("youtube", "dQw4w9WgXcQ", { plain: true })).searchParams.get("controls"), "0", "a View may ask for no control bar, and nothing else about the address");
   const soundcloud = new URL(playerAddress("soundcloud", "https://soundcloud.com/ben-bohmer/begin-again?x=1#y"));
   assert.equal(soundcloud.origin, PLAYER_ORIGINS[1]);
   assert.equal(soundcloud.searchParams.get("url"), "https://soundcloud.com/ben-bohmer/begin-again", "the query and fragment a View gave are dropped");
