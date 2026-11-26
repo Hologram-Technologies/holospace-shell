@@ -172,8 +172,22 @@ async function begin() {
   let machine = null;
   if (machineName !== null) {
     say("run-state", `It names a machine, ${machineName.slice(0, 19)}…: fetching its parts by label.`);
-    const from = new URL("./machine/dist/kappa/", location.href).href;
-    let parts = await fetchMachine(machineName, { from });
+    // Where the machine's objects are published, each named by its BLAKE3 hex: machine/sources.json's places
+    // (an IPFS gateway's folder, a kappa node), a #kappa=<url> of the link's own, and this site last. Each is
+    // tried in order; the first that serves the app's machine record as its label is used for every other part.
+    // No place is trusted: every part is checked against its label wherever it came from.
+    const listed = await fetch("./machine/sources.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const places = [...(asked.get("kappa") ? [asked.get("kappa")] : []), ...(Array.isArray(listed?.sources) ? listed.sources : []), "./machine/dist/kappa/"]
+      .map((place) => new URL(place.endsWith("/") ? place : `${place}/`, location.href).href);
+    let from = null;
+    let parts = null;
+    for (const place of places) {
+      parts = await fetchMachine(machineName, { from: place }).catch(() => null);
+      if (parts) { from = place; break; }
+    }
+    if (!parts) parts = await fetchMachine(machineName, { from: places.at(-1) });
+    from ??= places.at(-1);
+    state.source = from;
     let named = machineName;
     // An app that offers several machines (a catalog): the one the link names (#os=<id>), else the one the
     // visitor picks. Another choice later is another link, and the page opens that one.

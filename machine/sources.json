@@ -1,0 +1,4 @@
+{
+  "comment": "Where the machines' objects are published, each under the 64 hex of its BLAKE3 label, tried in order before this site's machine/dist/kappa/: an IPFS gateway's folder (https://<gateway>/ipfs/<root CID>/), a kappa node. None is trusted; the page checks every object against its label. Empty until a release is published.",
+  "sources": []
+}
