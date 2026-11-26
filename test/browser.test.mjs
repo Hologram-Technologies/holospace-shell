@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -49,6 +50,30 @@ const standIn = await (async () => {
   files.set("offline.json", listing);
   return { files, label: labelOf(listing), asked: [], labelOf };
 })();
+
+// Prism IDE itself, for the test of the whole edit loop. HOLOSPACE_IDE_SITE names a folder PrismPM's IDE tools wrote
+// (ide/tools/build-offline-site.mjs: its ide.json names its label), served here by path: an IDE before it is published.
+// Without it, it is the IDE this repository pins (ide.json), taken by its label from the store it is published in,
+// through this server, and kept on disk between runs: every file is still held to its label by the page.
+const realIde = await (async () => {
+  const site = process.env.HOLOSPACE_IDE_SITE;
+  if (site) return { label: JSON.parse(await readFile(join(site, "ide.json"), "utf8")).kappa, site, store: null };
+  const pinned = JSON.parse(await readFile(join(root, "ide.json"), "utf8"));
+  return { label: pinned.label, upstream: new URL(pinned.store, pinned.source).href, store: pinned.store, kept: join(tmpdir(), "holospace-real-ide") };
+})();
+async function realIdeFile(path) {
+  if (realIde.site) return readFile(resolve(realIde.site, path));
+  const hex = /^[0-9a-f]{64}$/.exec(path.slice(realIde.store.length))?.[0];
+  if (!path.startsWith(realIde.store) || !hex) throw new Error("not a file of the store");
+  const kept = join(realIde.kept, hex);
+  try { return await readFile(kept); } catch { /* not kept yet */ }
+  const response = await fetch(realIde.upstream + hex);
+  if (!response.ok) throw new Error(`${realIde.upstream}${hex} answered ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  await mkdir(realIde.kept, { recursive: true });
+  await writeFile(kept, bytes);
+  return bytes;
+}
 
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
 let down = false;
@@ -103,6 +128,11 @@ const server = createServer(async (request, response) => {
     if (pathname === "/index.html" && later) {
       response.setHeader("content-type", types[".html"]);
       return response.end(`${await readFile(join(root, "index.html"), "utf8")}<meta name="holospace-release" content="later">`);
+    }
+    if (pathname.startsWith("/real-ide/")) {
+      const path = pathname.slice("/real-ide/".length);
+      response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
+      return response.end(await realIdeFile(path));
     }
     if (pathname.startsWith("/stand-in-ide/")) {
       const path = pathname.slice("/stand-in-ide/".length);
@@ -1661,6 +1691,56 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // A store that keeps nothing across a page (WebKit under this tool, with no service worker) has no receipt to find.
       if (!second.durable || (name === "webkit" && second.receipt === "written")) console.log(`# ${name}: the receipt was not there on the next page: ${second.receipt}`);
       else assert.deepEqual([second.verdict, second.receipt, second.from, second.step], ["verified", "used", "receipt", [first.want]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
+  // The whole loop, with Prism IDE itself: an app built before Lean's toolchain moved (fixtures/old-toolchain, the
+  // template's own app as published, a v4 holo with its model beside it) is opened, LexLean says its toolchain is not
+  // the one it pins, the IDE moves it there, its theorem is proved in the tab, a rule is edited, the build is proved
+  // again by the holospace, which starts it as the app's container, and the running app answers by the edited rule.
+  test(`${name}: an app made before the toolchain moved is edited in Prism IDE, proved, built and run in its holospace`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await (await browser.newContext()).newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const holo = await readFile(join(root, "fixtures/old-toolchain/app.holo"));
+      const sha256 = createHash("sha256").update(holo).digest("hex");
+      const ide = `&ide=${realIde.label}&source=${url}real-ide/${realIde.store ? `&store=${realIde.store}` : ""}`;
+      await page.goto(`${url}space.html#app=sha256:${sha256}&holo=./fixtures/old-toolchain/app.holo${ide}`);
+      await page.waitForFunction(() => window.holospace?.ready === true || window.holospace?.error, null, { timeout: 120000 });
+      assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
+      const ask = () => page.evaluate(async () => (await window.holospace.ask("x")).map((b) => (typeof b === "string" ? b : new TextDecoder().decode(b))).join(""));
+      assert.equal(await ask(), "invalid request");
+
+      const opened = await page.evaluate(() => window.holospace.edit());
+      assert.equal(opened.label, realIde.label, JSON.stringify(opened));
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().includes("/edit/ide/")) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame");
+      await frame.waitForFunction(() => window.prismModel?.ready === true, null, { timeout: 240000 });
+
+      // LexLean refuses the old toolchain on lexlean.toml, which the Explorer then lists, and the move is offered.
+      const first = await frame.evaluate(() => ({ codes: window.prismModel.last.diagnostics.map((d) => d.code), to: window.prismModel.toolchain?.to ?? null, shown: window.prismModel.shown ?? [], offered: document.getElementById("moveToolchain")?.hidden === false }));
+      assert.deepEqual(first, { codes: ["LLC0101"], to: "leanprover/lean4:v4.32.2", shown: ["lexlean.toml"], offered: true });
+      assert.deepEqual(await frame.evaluate(() => window.prismModel.moveToolchain()), ["lean-toolchain", "lexlean.lock", "lexlean.toml"]);
+      await frame.waitForFunction(() => window.prismModel.last?.success === true && window.prismModel.proof?.total > 0 && window.prismModel.proof.proved === window.prismModel.proof.total, null, { timeout: 300000 });
+
+      // The edit: the answer to a request that is not 384 bytes, and the examples that say it.
+      await frame.evaluate(() => {
+        const m = window.prismModel;
+        m.setText(m.text().replaceAll('(prim utf8_encode "invalid request" : Bytes)', '(prim utf8_encode "bad request" : Bytes)').replaceAll("response := 0x696e76616c69642072657175657374}", "response := 0x6261642072657175657374}"));
+      });
+      const deadline = Date.now() + 300000;
+      while ((await ask()) !== "bad request") {
+        assert.ok(Date.now() < deadline, `the running app never answered by the edited rule: ${JSON.stringify(await page.evaluate(() => window.holospace.replaced))}`);
+        await page.waitForTimeout(500);
+      }
+      const replaced = await page.evaluate(() => window.holospace.replaced.map((r) => ({ replaced: r.replaced, started: r.started === true, proved: r.judged?.reproved?.passed === true })));
+      assert.ok(replaced.every((r) => r.replaced && r.proved), JSON.stringify(replaced));
+      assert.deepEqual(replaced.filter((r) => r.started).length, 1, "one container is started, and later builds replace inside it");
+      assert.equal(await page.evaluate(() => window.holospace.container?.started), "replace");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

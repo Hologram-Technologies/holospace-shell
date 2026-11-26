@@ -319,16 +319,40 @@ async function begin() {
    * that. Only a build that verifies and is proved here replaces the running app; it runs in a container
    * of its own, an app's session is carried over by giving it every earlier request, and the old build
    * is ended. The kernel is opened on the first build to judge (lean-kernel/, held to its pins).
+   * One replacement at a time, as the library's builds() takes them: an IDE's builds can arrive faster than one is
+   * judged, and the first to start a container must have started it before the next asks for one.
    */
-  async function replace(holoBytes) {
+  let replacing = Promise.resolve();
+  function replace(holoBytes) {
+    const turn = replacing.then(() => replaceNow(holoBytes));
+    replacing = turn.catch(() => {});
+    return turn;
+  }
+  async function replaceNow(holoBytes) {
     const copy = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
     const judgedApp = await h.open(copy);
     const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
     let result;
     if (judgedApp.verdict !== "verified") result = { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
     else if (judgedApp.proved !== true) result = { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
-    else if (!container) result = { replaced: false, reason: "replace.unbuilt", judged };
-    else {
+    else if (!container) {
+      // A holo older than v5 ran in this page, not as a container (above). A build that verifies and is proved here
+      // is a holo a container takes, so it starts as this app's first container and answers from now on, as a
+      // project's first build does (the library's builds()). The page's runner saved no steps, so an app that keeps
+      // a session starts afresh, and says so.
+      try {
+        container = await h.contain({ bytes: copy, opened: judgedApp, space: space.space });
+        runner = container;
+        state.container = { id: container.id, limits: container.limits, recovered: false, lost: null, started: "replace" };
+        const keep = () => { container.flush().catch(() => {}); };
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
+        addEventListener("pagehide", keep);
+        const reset = opened.stateful ? "it ran in this page before, so no earlier steps were saved to carry over" : null;
+        result = { replaced: true, started: true, label: container.label, carried: 0, judged, ...(reset ? { reason: "state.reset", why: reset } : {}) };
+        say("run-state", "It runs as a container: its own worker, held to the holospace's limits.");
+        say("container", `Replaced by the build ${container.label.slice(0, 19)}…, proved here; it now runs as a container${reset ? `, and ${reset}` : ""}.`);
+      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+    } else {
       try {
         const swapped = await container.replace(copy, judgedApp);
         result = { replaced: true, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
