@@ -23,8 +23,10 @@ export async function buildCatalog(base, built) {
   const machines = base.catalog.map(({ id, name, line, from, machine, source, license }) => {
     const label = machine ?? built[from]?.machine;
     if (!LABEL.test(label ?? "")) throw new Error(`${id}: no machine is built for ${from ?? "it"}`);
-    if (!/^https:\/\//.test(source ?? "") || typeof license !== "string" || !license) throw new Error(`${id}: no source URL or no license`);
-    return { id, license, line, machine: label, name, source };
+    // One URL or several (a Linux image: its kernel's and its BusyBox's), each https.
+    const sources = Array.isArray(source) ? source : [source];
+    if (sources.length === 0 || !sources.every((s) => /^https:\/\//.test(s ?? "")) || typeof license !== "string" || !license) throw new Error(`${id}: no source URL or no license`);
+    return { id, license, line, machine: label, name, source: sources };
   });
   const bytes = Buffer.from(canonical({ machines, schema: "holospace/machines/1" }), "utf8");
   return { bytes, label: `blake3:${blake3Hex(new Uint8Array(bytes))}`, machines };

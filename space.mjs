@@ -70,14 +70,19 @@ function pickMachine(catalog) {
       if (entry.license || entry.source) {
         const about = document.createElement("small");
         if (entry.license) about.append(entry.license);
-        if (entry.source) {
+        // Its source, one link or several, each named by its file (or its site, for a project page).
+        const sources = entry.source ?? [];
+        const one = sources.length === 1;
+        sources.forEach((url, i) => {
           const link = document.createElement("a");
-          link.href = entry.source;
-          link.textContent = "Source";
+          link.href = url;
+          const path = new URL(url).pathname.split("/").filter(Boolean);
+          link.textContent = one ? "Source" : /\.(zip|tar|gz|bz2|xz|tgz)$/.test(path.at(-1) ?? "") ? path.at(-1) : path.slice(0, 2).join("/") || new URL(url).host;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
-          about.append(entry.license ? " · " : "", link);
-        }
+          const before = i > 0 ? ", " : one ? (entry.license ? " · " : "") : entry.license ? " · Source: " : "Source: ";
+          about.append(before, link);
+        });
         item.append(about);
       }
       return item;
@@ -210,7 +215,7 @@ async function begin() {
       // The link says which, so it opens the same one again; the rest of the link is kept as it was written.
       if (asked.get("os") !== chosen.id) history.replaceState(null, "", `#${[...location.hash.slice(1).split("&").filter((p) => p && !p.startsWith("os=")), `os=${encodeURIComponent(chosen.id)}`].join("&")}`);
       addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("os") !== chosen.id) location.reload(); });
-      state.os = { id: chosen.id, name: chosen.name, offered: parts.catalog.map((m) => m.id) };
+      state.os = { id: chosen.id, name: chosen.name, machine: chosen.machine, offered: parts.catalog.map((m) => m.id) };
       named = chosen.machine;
       say("run-state", `It runs ${chosen.name}: fetching its parts by label.`);
       parts = await fetchMachine(named, { from });

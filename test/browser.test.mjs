@@ -1661,7 +1661,6 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const errors = [];
       page.on("pageerror", (error) => errors.push(String(error)));
       const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
-      const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
       const opened = Date.now();
       // holo-linux names a catalog of machines; #os=alpine opens its Alpine Linux without the picker.
       await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&os=alpine&ide=${standIn.label}&source=${url}stand-in-ide/`);
@@ -1670,7 +1669,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(state.error, null);
       assert.equal(state.verdict, "verified");
       assert.equal(state.os?.id, "alpine", "the link's #os picked the catalog's Alpine Linux");
-      assert.equal(state.machine?.name, built, "the catalog's Alpine is the machine this shell built");
+      // The machine that runs is the one the catalog names for it (released, so not necessarily this run's build).
+      assert.equal(state.machine?.name, state.os.machine, "the machine that runs is the one the catalog names");
       assert.equal(state.machine.arch, "x86_64");
       // By name: only the manifest and the hot pack before it runs; the rest arrives as it is reached.
       assert.equal(state.machine.byName, true, "the machine was resumed by name");

@@ -52,13 +52,16 @@ export function machinePieces(named, from, fetched = {}) {
       stats.cacheHits++;
       bytes = new Uint8Array(await hit.arrayBuffer());
     } else {
-      // A public IPFS gateway rate-limits (429): wait as long as it asks (Retry-After), else twice as long each
-      // time from 1 s, up to six tries; another refusal is final.
-      let response;
+      // A public IPFS gateway rate-limits (429), and its refusal may carry no CORS header, so fetch fails
+      // outright: either is waited out, as long as it asks (Retry-After), else twice as long each time from
+      // 1 s, up to six tries; another refusal is final.
+      let response = null;
       for (let attempt = 1; ; attempt++) {
-        response = await fetch(url(label));
-        if (response.ok || (response.status !== 429 && response.status < 500) || attempt === 6) break;
-        const after = Number(response.headers.get("retry-after"));
+        let failed = null;
+        response = await fetch(url(label)).catch((error) => { failed = error; return null; });
+        if (response?.ok || (response && response.status !== 429 && response.status < 500)) break;
+        if (attempt === 6) { if (failed) throw failed; break; }
+        const after = Number(response?.headers.get("retry-after"));
         await new Promise((done) => setTimeout(done, after > 0 ? Math.min(after * 1000, 60_000) : 1000 * 2 ** (attempt - 1)));
       }
       if (!response.ok) throw new Error(`${url(label)} answered ${response.status}`);
@@ -132,16 +135,21 @@ export function machinePieces(named, from, fetched = {}) {
     const members = inPack.get(w.pack) ?? [label];
     const first = w.offset / SIZE;
     const ahead = members.slice(first, first + (w.pack === named.warm?.pack ? AHEAD_WARM : AHEAD_COLD));
-    // Fetched at once (the machine waits for it), so a refusal from a busy gateway (429, 5xx) is tried again
-    // straight away, up to four times: this thread cannot wait out a Retry-After.
+    // Fetched at once: the machine waits for it. A busy gateway refuses with 429 (or 5xx), and its refusal may
+    // carry no CORS header, so the browser reports only status 0; any of those is tried again after a pause,
+    // 250 ms doubling, up to seven tries (about 16 s). The pause spins: this thread cannot sleep, and the
+    // machine it runs is stalled on this page anyway.
     let x;
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (let attempt = 1; attempt <= 7; attempt++) {
       x = new XMLHttpRequest();
       x.open("GET", url(w.pack), false);
       x.responseType = "arraybuffer";
       x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + ahead.length * SIZE - 1}`);
-      try { x.send(); } catch { continue; }
-      if (x.status !== 429 && x.status < 500) break;
+      try { x.send(); } catch { /* a network error: status 0, tried again */ }
+      if (x.status !== 0 && x.status !== 429 && x.status < 500) break;
+      stats.retries = (stats.retries ?? 0) + 1;
+      const until = performance.now() + 250 * 2 ** (attempt - 1);
+      while (performance.now() < until) { /* waiting out the gateway */ }
     }
     if (x.status === 206) {
       const bytes = new Uint8Array(x.response);
