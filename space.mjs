@@ -39,7 +39,14 @@ const framed = loadFrame().then(
   (error) => { state.frame = { shown: false, error: error?.code ?? "frame.failed", message: String(error?.message ?? error) }; },
 );
 
-if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
+// The offline copy (sw.js): waited for, but not for ever. A worker that never becomes ready (its
+// install failed, or the browser holds it back) must not keep the app from opening.
+if ("serviceWorker" in navigator) {
+  await Promise.race([
+    navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {}),
+    new Promise((done) => setTimeout(done, 5000)),
+  ]);
+}
 
 const asked = new URLSearchParams(location.hash.slice(1));
 const LABEL = /^blake3:[0-9a-f]{64}$/;
