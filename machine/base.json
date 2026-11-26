@@ -212,13 +212,17 @@
       "id": "alpine",
       "name": "Alpine Linux",
       "line": "A 64-bit Linux at its shell prompt: apk, Python, Node, git and build tools a command away.",
-      "from": "x64"
+      "from": "x64",
+      "source": "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable",
+      "license": "Various (Linux kernel: GPL-2.0-only)"
     },
     {
       "id": "alpine-desktop",
       "name": "Alpine Linux desktop",
       "line": "The same Alpine with the Xfce desktop: windows, a panel, a terminal, a file manager.",
-      "from": "x64desktop"
+      "from": "x64desktop",
+      "source": "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable",
+      "license": "Various (Linux kernel: GPL-2.0-only)"
     },
     {
       "id": "freedos",

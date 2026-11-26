@@ -56,7 +56,8 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
   if (record?.schema === "holospace/machines/1") {
     const machines = Array.isArray(record.machines) ? record.machines : [];
     if (machines.length === 0 || !machines.every((m) => typeof m?.id === "string" && typeof m?.name === "string" && LABEL.test(m?.machine ?? ""))) refuse("machine.record", "the app's catalog of machines is not well formed");
-    return { catalog: machines.map(({ id, name, line = "", machine }) => ({ id, name, line: String(line), machine })) };
+    // Where each system's source is and its license, when the catalog says (an https URL only).
+    return { catalog: machines.map(({ id, name, line = "", machine, source, license }) => ({ id, name, line: String(line), machine, ...(/^https:\/\//.test(source ?? "") ? { source } : {}), ...(typeof license === "string" && license ? { license } : {}) })) };
   }
   if (record?.schema !== "holospace/machine/1" && record?.schema !== "holospace/machine/2") refuse("machine.record", "the machine's record is not a holospace/machine record");
   // One emulator runs both: an x86-64 machine, and a PC that starts in real mode (i686: DOS, early Linux).

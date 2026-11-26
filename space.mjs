@@ -66,6 +66,20 @@ function pickMachine(catalog) {
       button.append(name, line);
       button.addEventListener("click", () => { $("machines").hidden = true; resolve(entry); });
       item.append(button);
+      // Its license and where its source is, beside it (a link may not sit inside the button).
+      if (entry.license || entry.source) {
+        const about = document.createElement("small");
+        if (entry.license) about.append(entry.license);
+        if (entry.source) {
+          const link = document.createElement("a");
+          link.href = entry.source;
+          link.textContent = "Source";
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          about.append(entry.license ? " · " : "", link);
+        }
+        item.append(about);
+      }
       return item;
     }));
     $("machines").hidden = false;

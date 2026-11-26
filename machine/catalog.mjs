@@ -18,10 +18,13 @@ const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).jo
 
 /** The catalog record's bytes and label, from base.json's `catalog` and the machines built so far. */
 export async function buildCatalog(base, built) {
-  const machines = base.catalog.map(({ id, name, line, from, machine }) => {
+  // Each entry says where its system's source is (`source`, an https URL) and under what license (`license`):
+  // what it runs is others' software, and a GPL system's binary comes with its source.
+  const machines = base.catalog.map(({ id, name, line, from, machine, source, license }) => {
     const label = machine ?? built[from]?.machine;
     if (!LABEL.test(label ?? "")) throw new Error(`${id}: no machine is built for ${from ?? "it"}`);
-    return { id, line, machine: label, name };
+    if (!/^https:\/\//.test(source ?? "") || typeof license !== "string" || !license) throw new Error(`${id}: no source URL or no license`);
+    return { id, license, line, machine: label, name, source };
   });
   const bytes = Buffer.from(canonical({ machines, schema: "holospace/machines/1" }), "utf8");
   return { bytes, label: `blake3:${blake3Hex(new Uint8Array(bytes))}`, machines };
