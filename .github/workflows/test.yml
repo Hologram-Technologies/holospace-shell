@@ -20,6 +20,13 @@ jobs:
         run: npm test
       - name: Build the Linux machine's snapshot, which must be the pinned one
         run: npm run machine
+      # The frame every Prism app opens in lives here (frame/source/, since template/2 left it): its files match frame.lock,
+      # its Prism ID matches stitch's lock, and its own tests run the whole Prism ID flow in Chromium, per-app sessions too.
+      - name: The frame and its Prism ID
+        run: |
+          npm install --no-save --no-package-lock --prefix frame/source playwright@1.62.1
+          frame/source/node_modules/.bin/playwright install --with-deps chromium
+          npm run test:frame
       - name: Install browsers
         run: |
           npm install -g playwright@1.56.1
