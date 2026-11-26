@@ -186,7 +186,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
   console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
   const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
-  const named = namedForm(emulator, machine, dec, enc);
+  const named = await namedForm(emulator, machine, dec, enc, mirror);
   const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named, mirror: mirror?.label ?? null });
   console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
@@ -261,6 +261,8 @@ function vmlinuxOf(bz) {
 const label = (bytes) => `blake3:${blake3Hex(new Uint8Array(bytes))}`;
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 const PACK_PIECES = 1024;
+// How many times a page of guest code runs, in the training session, before it is compiled for publishing.
+const TRAIN_HEAT = Number(process.env.TRAIN_HEAT ?? 64);
 
 /**
  * The machine by name, for a page that fetches only what the machine reaches (holospace/machine/2):
@@ -271,7 +273,7 @@ const PACK_PIECES = 1024;
  * piece, in the order the emulator lists names, PACK_PIECES to a pack). The page derives which pack holds
  * a piece from that same order, so no index is published.
  */
-function namedForm(emulator, machine, dec, enc) {
+async function namedForm(emulator, machine, dec, enc, mirror) {
   const [manifest, labels, pieces] = machine.suspendNamed();
   const byLabel = new Map(labels.map((l, i) => [l, pieces[i]]));
   const order = [];
@@ -279,20 +281,50 @@ function namedForm(emulator, machine, dec, enc) {
   const take = (l) => { if (!seen.has(l)) { seen.add(l); order.push(l); } return byLabel.get(l); };
   const probe = emulator.X64Workspace.resumeLazy(manifest, (l) => take(l), (_i, l) => take(l));
   const names = probe.names();
-  const run = (n) => {
+  // Compiled code, made as this session runs: what it compiles is published
+  // (compiledModule, below), and a page that resumes the machine starts with it.
+  if (typeof probe.enableCompiledBlocks === "function") probe.enableCompiledBlocks(TRAIN_HEAT);
+  // Its network, as the build's own (the mirror; Alpine's servers otherwise).
+  const net = typeof probe.egress_outbound === "function" ? machineNet({
+    send: (frame) => probe.egress_inbound(frame),
+    mirror: mirror?.label ?? null,
+    object: (label) => readFile(at(`./dist/kappa/${label.slice(7)}`)).then((b) => new Uint8Array(b)),
+    fetchOut: async (url) => { const r = await fetch(url, { signal: AbortSignal.timeout(120_000) }); return { status: r.status, body: new Uint8Array(await r.arrayBuffer()) }; },
+  }) : null;
+  let out = "";
+  const run = async (n, until = () => false) => {
     for (let i = 0; i < n; i++) {
       probe.run(CHUNK);
-      if (dec.decode(probe.terminal_delta()).includes("\u001b[6n")) probe.feed_input(enc.encode("\u001b[1;1R"));
+      if (net) {
+        for (let f = probe.egress_outbound(); f !== undefined; f = probe.egress_outbound()) net.frame(f);
+        await new Promise((done) => setImmediate(done));
+        while (net.pending > 0) await new Promise((done) => setTimeout(done, 2));
+      }
+      const text = dec.decode(probe.terminal_delta());
+      out += text;
+      if (text.includes("\u001b[6n")) probe.feed_input(enc.encode("\u001b[1;1R"));
+      if (until(out)) return;
     }
   };
-  run(25);
+  await run(25);
   const idle = order.length;
   for (const line of ["ls", "cat /etc/alpine-release; uname -m", "apk --version"]) {
     probe.feed_input(enc.encode(line + "\n"));
-    run(150);
+    await run(150);
+  }
+  // The warm pack ends here: what follows trains compiled code, not first commands.
+  const trained = order.length;
+  if (mirror) {
+    const from = out.length;
+    probe.feed_input(enc.encode("apk add htop >/dev/null 2>&1; echo trained-$?\n"));
+    await run(3000, (o) => /trained-\d+/.test(o.slice(from)));
+    if (!/trained-0/.test(out.slice(from))) throw new Error("the training session's apk add failed:\n" + out.slice(from - 200));
   }
   if (probe.missingPage() !== undefined) throw new Error(`the machine resumed by name missed page ${probe.missingPage()}`);
+  const made = probe.compiledModule?.();
   probe.free();
+  const compiled = made ? { wasm: Buffer.from(made[0]), index: Buffer.from(made[1]) } : null;
+  if (compiled) console.log(`x86-64 compiled code: ${(compiled.wasm.length / 1e6).toFixed(1)} MB (${(gzipSync(compiled.wasm, { level: 9 }).length / 1e6).toFixed(2)} MB gzipped), index ${(compiled.index.length / 1e6).toFixed(2)} MB`);
   const all = [];
   const listed = new Set();
   for (let o = 0; o < names.length; o += 37) {
@@ -300,7 +332,7 @@ function namedForm(emulator, machine, dec, enc) {
     if (!listed.has(l)) { listed.add(l); all.push(l); }
   }
   const hot = order.slice(0, idle).filter((l) => listed.has(l));
-  const warm = order.slice(idle).filter((l) => listed.has(l));
+  const warm = order.slice(idle, trained).filter((l) => listed.has(l));
   const hotSet = new Set([...hot, ...warm]);
   const cold = all.filter((l) => !hotSet.has(l));
   const pack = (list) => Buffer.concat(list.map((l) => Buffer.from(byLabel.get(l))));
@@ -314,6 +346,7 @@ function namedForm(emulator, machine, dec, enc) {
     warmIndex: Buffer.concat(warm.map((l) => Buffer.from(l.slice(7), "hex"))),
     warmPack: pack(warm),
     coldPacks,
+    compiled,
   };
 }
 
@@ -326,6 +359,15 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
+    // Compiled code: the module gzipped (`module`, what is fetched), the label of the module itself
+    // (`wasm`, what it must be once unpacked), and its index.
+    if (named.compiled) {
+      record.compiled = {
+        module: await put(gzipSync(named.compiled.wasm, { level: 9 })),
+        wasm: label(named.compiled.wasm),
+        index: await put(named.compiled.index),
+      };
+    }
     record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, warm: { index: await put(named.warmIndex), pack: await put(named.warmPack) }, cold, piece: 4096, perPack: PACK_PIECES };
   }
   const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));

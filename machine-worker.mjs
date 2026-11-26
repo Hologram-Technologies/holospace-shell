@@ -46,6 +46,35 @@ function connectNet(mirror, from) {
   });
   net = machineNet({ send: (frame) => { machine?.egress_inbound(frame); busyUntil = performance.now() + QUIET_MS; soon(); }, mirror, object, fetchOut });
 }
+/**
+ * The machine's published compiled code (holospace/machine/2 `compiled`, machine/build-x64.mjs): the
+ * module gzipped and its index, each fetched by its BLAKE3 label and taken only if it is that label, the
+ * module once more after it is unpacked. Compiled off this thread, then installed: each function runs
+ * only once the guest code it was made from is found in memory. `heat`: how hot code must be to be
+ * compiled here as well (by default LOCAL_HEAT).
+ */
+const LOCAL_HEAT = 256;
+async function installCompiled(compiled, from, heat) {
+  const started = performance.now();
+  const fetchLabel = async (label) => {
+    const response = await fetch(new URL(label.slice(7), from).href);
+    if (!response.ok) throw new Error(`${label} answered ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (labelOf(bytes) !== label) throw new Error(`${label} is not what its name names`);
+    return bytes;
+  };
+  const [packed, index] = await Promise.all([fetchLabel(compiled.module), fetchLabel(compiled.index)]);
+  const wasm = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  if (labelOf(wasm) !== compiled.wasm) throw new Error("the compiled code unpacked is not what its record names");
+  const module = await WebAssembly.compile(wasm);
+  if (!machine) return;
+  // What it does not hold (the build trained on one run; a visitor's differs in where it starts
+  // pieces) is compiled here, once hot: published and local together ran apk add in half the time.
+  if (!heat) machine.enableCompiledBlocks(LOCAL_HEAT);
+  if (!machine.installCompiled(module, index)) throw new Error("the compiled code could not be installed");
+  lazyStats.compiledAt = Math.round(performance.now() - started);
+  lazyStats.compiledBytes = packed.length;
+}
 function pumpNet() {
   if (!net) return;
   for (let frame = machine.egress_outbound(); frame !== undefined; frame = machine.egress_outbound()) net.frame(frame);
@@ -138,7 +167,7 @@ const handlers = {
    * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
    * before then is fetched on the spot. Every piece is checked against its name by the emulator.
    */
-  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null, blocks = null }) {
+  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null, blocks = null, compiled = null }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
     const pieces = machinePieces(named, from, packs);
@@ -151,6 +180,11 @@ const handlers = {
     connectNet(mirror, from);
     // Compiled code by page (#167), when asked: a page of guest code run `blocks` times becomes WebAssembly.
     if (blocks) machine.enableCompiledBlocks?.(blocks);
+    // The machine's own compiled code, published with it: installed once it is here, the machine running meanwhile.
+    if (compiled && typeof machine.installCompiled === "function") {
+      lazyStats = lazyStats ?? {};
+      installCompiled(compiled, from, blocks).catch((error) => { (lazyStats ?? {}).compiledError = String(error?.message ?? error); });
+    }
     const hotPages = await pieces.hot();
     for (const label of hotPages) for (const index of pieces.pagesOf(label)) machine.providePage(index, pieces.haveOf(label));
     const ready = performance.now();
@@ -168,7 +202,8 @@ const handlers = {
   },
   /** How a machine resumed by name is getting on: what arrived, how, and what is still absent. */
   lazyStatus() {
-    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null, net: net?.stats ?? null };
+    const blocks = machine?.blockStats ? JSON.parse(machine.blockStats()) : null;
+    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null, net: net?.stats ?? null, blocks };
   },
   /** The page's answer to a fetch out: { status, body } or null. */
   fetchedOut({ fid, answer }) {

@@ -85,11 +85,11 @@
     "files": {
       "emulator.mjs": {
         "path": "pkg/holospaces_web.js",
-        "sha256": "296390d7f6a4fcfd1ee949f32f60f245c09b36670ad196406d6ae69f94d0e5a3"
+        "sha256": "a1bd0f74489fd7fec3ff7e694a9d2baedd1075ee0dc065c0d832ea6863f79bcd"
       },
       "emulator.wasm": {
         "path": "pkg/holospaces_web_bg.wasm",
-        "sha256": "5bb52afb4a25b81166593e7ebe6e03668f95fcd6401bd15fdacdf932aacd0939"
+        "sha256": "0ef7c4083b26efb896fde4643010f169e6b184eee92b57fab778e58e612275ff"
       },
       "alpine.iso": {
         "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
