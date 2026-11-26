@@ -62,7 +62,7 @@ const SHIM = `(() => {
   own("localStorage", memory(new Map(Object.entries(LOCAL)), (op, fields) => ask("local", op, fields)));
   own("sessionStorage", memory(new Map(), null));
   // The visitor's Prism ID, when this holospace has one to offer (PRISM, set by viewDocument): the app's own session
-  // under it, data signed with that session's key, a session checked, and the host's Prism ID panel. The key never
+  // under it, data signed with that session's key, a session checked, the app's own workspace key, and the Prism ID panel. The key never
   // reaches the app; the app is named by the holospace, not by itself.
   const prismWaiting = new Map();
   let prismAsked = 0;
@@ -75,6 +75,7 @@ const SHIM = `(() => {
     session: () => prismAsk("session", {}),
     sign: (data) => prismAsk("sign", { data }),
     verify: (session, options) => prismAsk("verify", { session, options }),
+    workspace: () => prismAsk("workspace", {}),
     panel: () => prismAsk("panel", {}),
   }) : undefined;
   globalThis.holospace = Object.freeze({ prism, store: Object.freeze({
@@ -362,10 +363,10 @@ export async function hostedName(identity) {
  * The shell's side of a View's Prism ID: { holospacePrism, op, data, session, options } from that frame's window,
  * passed to `ask(op, fields)` with the app's name (`app`, from hostedName) set here, never by the View. Ops: session
  * (the app's account and delegation), sign (bytes signed with the app's session key), verify (a session checked),
- * panel (the host's Prism ID panel). Returns the remover.
+ * workspace (the app's own 32-byte workspace key, derived for it), panel (the Prism ID panel). Returns the remover.
  */
 export function servePrism(frame, app, ask) {
-  const OPS = new Set(["session", "sign", "verify", "panel"]);
+  const OPS = new Set(["session", "sign", "verify", "workspace", "panel"]);
   const onMessage = async (event) => {
     if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null || "ok" in event.data) return;
     const id = event.data.holospacePrism;

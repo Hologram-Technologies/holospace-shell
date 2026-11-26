@@ -235,11 +235,15 @@ describe("the flow in Chromium", () => {
       const key = await crypto.subtle.importKey("raw", b(delegation.envelope.body.payload.sessionKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
       const again = await frame.sessionFor(app);
       const own = (await frame.sign(data)).delegation;
+      const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const work = hex(await frame.workspaceFor(app)), workAgain = hex(await frame.workspaceFor(app));
+      const workOther = hex(await frame.workspaceFor("https://77aa.holospace.invalid")), workOwn = hex(await frame.workspaceKey());
+      const workRefused = await frame.workspaceFor(location.origin).then(() => "given", (error) => error.code);
       const refused = [];
       for (const bad of [location.origin, "https://app.example", "http://x.holospace.invalid", "https://x.holospace.invalid.example.com", "https://a.b.holospace.invalid"]) {
         refused.push(await frame.signFor(bad, data).then(() => "signed", (error) => error.code));
       }
-      return { app, account, delegation, refused, valid: await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, b(signature), data), same: JSON.stringify(again.delegation) === JSON.stringify(delegation), ownKey: own.envelope.body.payload.sessionKey, id: frame.account.id };
+      return { app, account, delegation, refused, work, workAgain, workOther, workOwn, workRefused, valid: await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, b(signature), data), same: JSON.stringify(again.delegation) === JSON.stringify(delegation), ownKey: own.envelope.body.payload.sessionKey, id: frame.account.id };
     });
     assert.equal(hosted.valid, true, "the hosted session's key signed the data");
     assert.equal(hosted.account.id, hosted.id, "under the visitor's one id");
@@ -248,6 +252,11 @@ describe("the flow in Chromium", () => {
     assert.equal(hosted.same, true, "kept, not made again for each signature");
     assert.equal((await verifySession(hosted.delegation, { fresh: 0 })).account, hosted.id);
     assert.deepEqual(hosted.refused, ["app", "app", "app", "app", "app"], "a real origin, this page's own included, gets no session");
+    assert.equal(hosted.work.length, 64, "a hosted app's workspace key is 32 bytes");
+    assert.equal(hosted.work, hosted.workAgain, "and the same each time");
+    assert.notEqual(hosted.work, hosted.workOwn, "never this page's own");
+    assert.notEqual(hosted.work, hosted.workOther, "nor another app's");
+    assert.equal(hosted.workRefused, "app", "a real origin gets none");
   });
 
   test("an app's pages hear each other on the id's channel, sealed (FR-05)", async () => {

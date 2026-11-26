@@ -901,6 +901,10 @@ class PrismFrame extends Element {
   signFor(app, data) {
     return this.viaAccount((accounts) => accounts.hosted(app, data));
   }
+  // The hosted app's workspace key: 32 bytes derived from this page's, for that app alone.
+  workspaceFor(app) {
+    return this.viaAccount((accounts) => accounts.hostedWorkspace(app));
+  }
 
   // The Prism id icon, after full screen: a line drawing until the id is
   // ready, filled once it is. The id is made, and this app's session signed,

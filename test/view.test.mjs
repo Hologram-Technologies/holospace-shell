@@ -268,7 +268,7 @@ test("a View's Prism ID requests go to the host with the app's name set by the s
   scope.dispatchEvent(message({ holospacePrism: 1, op: "session", app: "https://uor-foundation.github.io" }));
   scope.dispatchEvent(message({ holospacePrism: 2, op: "sign", data: new Uint8Array([1, 2, 3]) }));
   scope.dispatchEvent(message({ holospacePrism: 3, op: "sign", data: "not bytes" }));
-  scope.dispatchEvent(message({ holospacePrism: 4, op: "workspace" }));
+  scope.dispatchEvent(message({ holospacePrism: 4, op: "workspaceKey" }));
   scope.dispatchEvent(message({ holospacePrism: 5, op: "verify", session: { app } }));
   scope.dispatchEvent(message({ holospacePrism: 6, op: "session" }, {}));
   scope.dispatchEvent(message({ holospacePrism: 7, ok: true, value: "an answer is not a request" }));

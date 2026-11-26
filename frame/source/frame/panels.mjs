@@ -1187,8 +1187,17 @@ export function accounts(frame, core) {
     const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, saved.privateKey, data);
     return { account, signature: b64u(signature), delegation: saved.delegation };
   };
+  // A hosted app's workspace key: 32 bytes of its own, derived one way from this page's workspace key
+  // (HKDF-SHA-256, named by the app), so the app seals what it keeps to the visitor's Prism ID without ever
+  // holding this page's key, and every device of the id derives the same. It is never replaced from here.
+  const hostedWorkspace = async (app) => {
+    if (typeof app !== "string" || !HOSTED.test(app)) deny("app", "Only a hosted app's name gets a workspace key");
+    const base = await crypto.subtle.importKey("raw", await workspace(), "HKDF", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode("prism/hosted-workspace/1"), info: new TextEncoder().encode(app) }, base, 256);
+    return new Uint8Array(bits);
+  };
   reach();
-  return { reach, workspace, channel, hosted };
+  return { reach, workspace, channel, hosted, hostedWorkspace };
 }
 
 // The theme panel's contents, which the frame puts in its empty panel.

@@ -50,6 +50,14 @@ if (embedded) addEventListener("message", (event) => {
   hostWaiting.delete(event.data.holospacePrism);
   done(event.data);
 });
+// Not embedded, this page's own frame holds the visitor's Prism ID and answers for the app, by the same name.
+async function askOwnFrame(op, { app, data, session, options }) {
+  if (op === "session") return frame.sessionFor(app);
+  if (op === "sign") return frame.signFor(app, data);
+  if (op === "workspace") return frame.workspaceFor(app);
+  if (op === "verify") return (await frame.panels()).verifySession(session, options);
+  return frame.shadowRoot?.getElementById("account-panel")?.showPopover();
+}
 function askHost(op, fields) {
   return new Promise((ok, no) => {
     const id = ++hostAsked;
@@ -242,7 +250,9 @@ async function begin() {
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
-    if (embedded) servePrism(view, await hostedName(owner), askHost);
+    // The visitor's Prism ID for the app: the host's when embedded, else this page's own frame's, once it has shown.
+    const prism = embedded || (await framed, !!state.frame?.shown);
+    if (prism) servePrism(view, await hostedName(owner), embedded ? askHost : askOwnFrame);
     // The View says it has loaded by its first height (sent on its page's load, styles and images in), from that
     // frame only: the app is then shown, and the host is told.
     const drawn = (event) => {
@@ -252,7 +262,7 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism: embedded });
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism });
     $("mount").hidden = false;
   } else {
     state.shown = true;
