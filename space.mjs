@@ -281,6 +281,8 @@ async function begin() {
   } else runner = h.run(opened);
   // The running app: its own View (or its publisher's, adopted), sealed off from this page, with the network a web page has and its own store.
   const adopted = await adopting;
+  // Draws the View again for a build that replaced the app: its own View, or its publisher's card, kept.
+  let redraw = async () => {};
   if (adopted) {
     state.adopted = adopted.adopted;
     say("run-state", `${$("run-state").textContent} Its interface is its publisher's own, from ${adopted.adopted.from}, sealed off like any View; every answer is the verified app's.`);
@@ -309,6 +311,7 @@ async function begin() {
     };
     addEventListener("message", drawn);
     view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism });
+    redraw = async (app) => { if (adopted || app.view) view.srcdoc = viewDocument(adopted ?? viewFiles(app.view), { local: await kept.entries("local").catch(() => local), prism }); };
     $("mount").hidden = false;
   } else {
     state.shown = true;
@@ -351,6 +354,7 @@ async function begin() {
         const keep = () => { container.flush().catch(() => {}); };
         document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
         addEventListener("pagehide", keep);
+        await redraw(judgedApp);
         const reset = opened.stateful ? "it ran in this page before, so no earlier steps were saved to carry over" : null;
         result = { replaced: true, started: true, label: container.label, carried: 0, judged, ...(reset ? { reason: "state.reset", why: reset } : {}) };
         say("run-state", "It runs as a container: its own worker, held to the holospace's limits.");
@@ -359,6 +363,7 @@ async function begin() {
     } else {
       try {
         const swapped = await container.replace(copy, judgedApp);
+        await redraw(judgedApp);
         result = { replaced: true, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
         say("container", swapped.reset ? `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here. ${swapped.reset}.` : `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here${swapped.carried ? `, its session carried over ${swapped.carried} steps` : ""}.`);
       } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
@@ -400,7 +405,17 @@ async function begin() {
   report();
   const edit = $("edit");
   edit.hidden = chosen === null;
-  window.holospace.edit = async () => {
+  // Loaded once: asked for again while it loads (warmed, then shown), the same load is awaited. `show: false` boots it
+  // out of sight (ide-warm), so the press that shows it is instant.
+  let loading = null;
+  window.holospace.edit = async ({ show = true } = {}) => {
+    loading ??= load().finally(() => { if (!state.ide?.label) loading = null; });
+    await loading;
+    if (state.ide?.label) document.documentElement.classList.add(show ? "ide-open" : "ide-warm");
+    report();
+    return state.ide;
+  };
+  const load = async () => {
     edit.disabled = true;
     try {
       say("ide-state", "Opening the IDE…");
@@ -428,10 +443,17 @@ async function begin() {
       const part = ide.parts.workbench ? await ide.admitPart("workbench") : { files: 1, bytes: (await ide.admit(ide.entry.slice(ide.base.length))).bytes, fetched: null };
       window.holospaceHost = host;
       const frame = $("ide");
+      // Who the visitor is, for every app run here, is their Prism ID (servePrism), so the workbench's own Accounts
+      // control has nothing to offer: it is not shown. The IDE is served from this origin, so its page is reachable.
+      frame.addEventListener("load", () => {
+        try {
+          const style = frame.contentDocument.createElement("style");
+          style.textContent = ".activitybar .action-item:has(> .codicon-accounts-view-bar-icon) { display: none !important; }";
+          frame.contentDocument.head.append(style);
+        } catch { /* another origin's page: left as it is */ }
+      });
       frame.src = ide.entry;
       $("ide-mount").hidden = false;
-      // The IDE takes the window under the bar, as vscode.dev does; the bar's IDE control goes back to the app.
-      document.documentElement.classList.add("ide-open");
       state.ide = { label: ide.label, entry: ide.entry, checked: checked.checked, files: part.files, bytes: part.bytes, fetched: part.fetched };
       say("ide-state", `The IDE ${ide.label.slice(0, 19)}… is open on this app: ${part.files} files, ${part.bytes} bytes, each the file its listing names.`);
       $("ide-state").dataset.state = "good";
@@ -457,7 +479,13 @@ async function begin() {
     frame.addEventListener("prism-ide", toggleIde);
     // Embedded, the frame's bar is not drawn and the host's bar has the IDE control: it asks { holospaceHostIde:
     // "toggle" }, heard from the framing window only, and is told the IDE's state by the next report.
-    if (embedded) addEventListener("message", (event) => { if (event.source === window.parent && event.data?.holospaceHostIde === "toggle") toggleIde(); });
+    if (embedded) addEventListener("message", (event) => {
+      if (event.source !== window.parent) return;
+      if (event.data?.holospaceHostIde === "toggle") toggleIde();
+      // The host's IDE control reached for (or an IDE used earlier on this visit): it boots now, out of sight.
+      if (event.data?.holospaceHostIde === "warm") window.holospace.edit({ show: false });
+    });
+    split();
   }
   report();
 }
@@ -557,3 +585,36 @@ try { await begin(); } catch (error) {
 }
 await framed;
 state.ready = true;
+
+// The divider between the IDE and the app's preview: dragged, or moved 32 px at a time by the arrow keys; between
+// 280 px and 70 percent of the window for the preview, and kept in this browser.
+function split() {
+  const bar = document.getElementById("split");
+  // A page a cache served from an earlier release has no divider: the IDE then takes the window, as before.
+  if (!bar) return;
+  const root = document.documentElement;
+  const KEPT = "holospace-preview-width";
+  const set = (px) => {
+    const width = Math.round(Math.min(Math.max(px, 280), innerWidth * 0.7));
+    root.style.setProperty("--preview", `${width}px`);
+    bar.setAttribute("aria-valuenow", String(width));
+    try { localStorage.setItem(KEPT, String(width)); } catch { /* not kept */ }
+  };
+  try { const kept = Number(localStorage.getItem(KEPT)); if (kept > 0) root.style.setProperty("--preview", `${kept}px`); } catch { /* the default */ }
+  bar.addEventListener("pointerdown", (event) => {
+    bar.setPointerCapture(event.pointerId);
+    bar.classList.add("moving");
+    root.classList.add("splitting");
+    const move = (e) => set(innerWidth - e.clientX);
+    const stop = () => { bar.classList.remove("moving"); root.classList.remove("splitting"); bar.removeEventListener("pointermove", move); };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", stop, { once: true });
+    bar.addEventListener("pointercancel", stop, { once: true });
+  });
+  bar.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: 32, ArrowRight: -32 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    set((Number.parseFloat(getComputedStyle(root).getPropertyValue("--preview")) || innerWidth * 0.42) + step);
+  });
+}

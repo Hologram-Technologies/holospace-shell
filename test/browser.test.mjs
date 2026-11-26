@@ -935,9 +935,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(await page.evaluate(() => location.href), before);
       assert.equal(first.error, undefined, JSON.stringify(first));
       assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
-      // The IDE takes the window under the bar, as vscode.dev does; the bar's control goes back to the app and opens it again.
-      const filled = await page.evaluate(() => { const b = document.getElementById("ide").getBoundingClientRect(); return { open: document.documentElement.classList.contains("ide-open"), bottom: Math.round(b.bottom), width: Math.round(b.width), view: [innerWidth, innerHeight] }; });
-      assert.deepEqual([filled.open, filled.bottom, filled.width], [true, filled.view[1], filled.view[0]], JSON.stringify(filled));
+      // The IDE takes the window under the bar, as vscode.dev does, with the running app beside it as its live preview
+      // (the window is wider than 900 px): the IDE from the left edge to the divider, the app from there to the right
+      // edge; the bar's control goes back to the app and opens it again.
+      const filled = await page.evaluate(() => { const b = document.getElementById("ide").getBoundingClientRect(); const m = document.getElementById("mount").getBoundingClientRect(); return { open: document.documentElement.classList.contains("ide-open"), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), app: [Math.round(m.left), Math.round(m.right)], view: [innerWidth, innerHeight] }; });
+      assert.deepEqual([filled.open, filled.bottom, filled.left], [true, filled.view[1], 0], JSON.stringify(filled));
+      // The app keeps the frame window's own right gutter (--prism-window-right), at most 16 px.
+      assert.ok(filled.view[0] - filled.app[1] >= 0 && filled.view[0] - filled.app[1] <= 16, JSON.stringify(filled));
+      assert.ok(Math.abs(filled.right - filled.app[0]) <= 1 && filled.app[0] > filled.view[0] / 2, `the app is the preview at the right: ${JSON.stringify(filled)}`);
       const toggled = await page.evaluate(() => { const control = document.querySelector("prism-frame").shadowRoot.getElementById("ide"); control.click(); const back = document.documentElement.classList.contains("ide-open"); control.click(); return [back, document.documentElement.classList.contains("ide-open")]; });
       assert.deepEqual(toggled, [false, true]);
       assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);

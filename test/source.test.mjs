@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { entryOf, folderOf, githubOf, registryOf, repositoryOf, rootsOf, sourceOf } from "../source.mjs";
+import { entryOf, folderOf, githubOf, lexiconsOf, registryOf, repositoryOf, rootsOf, sourceOf } from "../source.mjs";
 
 test("a holo on GitHub Pages names its repository; any other address names none", () => {
   assert.deepEqual(repositoryOf("https://humuhumu33.github.io/prism-legal-chess/app.holo"), { owner: "humuhumu33", repo: "prism-legal-chess" });
@@ -82,4 +82,27 @@ test("source_roots bound the model; nested projects and other folders are left o
   };
   const found = await sourceOf("https://o.github.io/r/app.holo", { fetch });
   assert.deepEqual([...found.files.keys()].sort(), ["README.md", "lexlean.toml", "src/A.lex.tex", "tests/lexlean/B.lex.tex"]);
+});
+
+test("a model's own lexicons and its lock are read with it", async () => {
+  const manifest = `source_roots = ["src"]
+[[lexicon_source]]
+package = "lexlean.std.nat"
+kind = "builtin"
+[[lexicon_source]]
+package = "prism.arch"
+kind = "path"
+path = "language/prism.arch"
+[limits]
+max = 1`;
+  assert.deepEqual(lexiconsOf(manifest), ["language/prism.arch"]);
+  const tree = ["app/lexlean.toml", "app/lexlean.lock", "app/src/A.lex.tex", "app/language/prism.arch/entries/x.toml", "app/site/y.json"];
+  const fetch = async (u) => {
+    if (u.includes("/deployments")) return Response.json([]);
+    if (u.includes("/git/trees/")) return Response.json({ tree: tree.map((path) => ({ type: "blob", path })) });
+    if (u.endsWith("/lexlean.toml")) return new Response(manifest);
+    return new Response("x");
+  };
+  const found = await sourceOf("https://o.github.io/r/app.holo", { fetch });
+  assert.deepEqual([...found.files.keys()].sort(), ["language/prism.arch/entries/x.toml", "lexlean.lock", "lexlean.toml", "src/A.lex.tex"]);
 });
