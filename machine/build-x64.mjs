@@ -48,7 +48,8 @@ export async function buildX64(base, { pinning = false, variant = "x64" } = {}) 
   // mirror), the X server's configuration, and its own pinned snapshot.
   const own = base[variant];
   const desktop = variant !== "x64" ? own : null;
-  const x64 = desktop ? { ...base.x64, ...own, mirror: { ...base.x64.mirror, packages: [...base.x64.mirror.packages, ...own.packages] } } : own;
+  // Its mirror is x64's with its packages added, so it is pinned by a list of its own (`mirrorList`).
+  const x64 = desktop ? { ...base.x64, ...own, mirror: { ...base.x64.mirror, list: own.mirrorList, packages: [...base.x64.mirror.packages, ...own.packages] } } : own;
   await mkdir(at("./cache"), { recursive: true });
   await mkdir(at("./dist"), { recursive: true });
   const files = {};

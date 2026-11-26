@@ -5,11 +5,13 @@
 //
 // base.json's x64.mirror: { base, repos, arch, packages, index: { <repo>: sha256 } }. The indexes are pinned
 // by SHA-256, so the build is the same build as long as Alpine's index is the one pinned; --pin takes the
-// current one.
+// current one. With `list` (the BLAKE3 label of the pinned mirror's list) and `from` (a place serving objects by
+// their BLAKE3 hex, such as the IPFS release), a build takes the pinned mirror from there, not from Alpine.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { closure } from "./apk-closure.mjs";
+import { blake3Hex } from "../vendor/prism-code/src/blake3.mjs";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -24,6 +26,48 @@ function tarFile(gz, wanted) {
     o += 512 + Math.ceil(size / 512) * 512;
   }
   throw new Error(`no ${wanted} in the index`);
+}
+
+/** The pinned mirror from its list, each object fetched by its BLAKE3 hex from `mirror.from` (or the cache). */
+async function pinnedMirror(mirror, { put, cache }) {
+  const byLabel = async (label) => {
+    const cached = `${cache}/${label.slice(7)}`;
+    let bytes = await readFile(cached).catch(() => null);
+    if (!bytes || `blake3:${blake3Hex(new Uint8Array(bytes))}` !== label) {
+      const url = `${mirror.from.replace(/\/?$/, "/")}${label.slice(7)}`;
+      // A gateway may be slow with an object it has not served in a while: three tries.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
+          if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+          bytes = Buffer.from(await response.arrayBuffer());
+          break;
+        } catch (error) {
+          if (attempt === 3) throw error;
+        }
+      }
+      if (`blake3:${blake3Hex(new Uint8Array(bytes))}` !== label) throw new Error(`${url} is not ${label}`);
+      await writeFile(cached, bytes);
+    }
+    return bytes;
+  };
+  const listBytes = await byLabel(mirror.list);
+  const { files } = JSON.parse(listBytes.toString("utf8"));
+  const prefix = new URL(mirror.base).pathname.replace(/^\/+|\/+$/g, "");
+  const index = {};
+  let bytes = 0;
+  let packages = 0;
+  for (const [path, label] of Object.entries(files)) {
+    const content = await byLabel(label);
+    if ((await put(content)) !== label) throw new Error(`${path} was not published as ${label}`);
+    const repo = mirror.repos.find((r) => path === `${prefix}/${r}/${mirror.arch}/APKINDEX.tar.gz`);
+    if (repo) {
+      index[repo] = sha256(content);
+      if (mirror.index?.[repo] && index[repo] !== mirror.index[repo]) throw new Error(`the pinned mirror's ${repo} index is ${index[repo]}, not the pinned ${mirror.index[repo]}`);
+    } else { bytes += content.length; packages++; }
+  }
+  if ((await put(listBytes)) !== mirror.list) throw new Error("the mirror's list was not published as its label");
+  return { label: mirror.list, files, packages, bytes, index };
 }
 
 async function cachedFetch(url, cached, want = null) {
@@ -43,6 +87,9 @@ async function cachedFetch(url, cached, want = null) {
  */
 export async function buildMirror(mirror, { put, cache, pinning = false }) {
   await mkdir(cache, { recursive: true });
+  // A pinned mirror is rebuilt from its list, every file held to its label: Alpine replaces its indexes and drops
+  // superseded packages, so its own servers cannot give the pinned mirror back. --pin takes Alpine's current one.
+  if (!pinning && mirror.list && mirror.from) return pinnedMirror(mirror, { put, cache });
   const prefix = new URL(mirror.base).pathname.replace(/^\/+|\/+$/g, "");
   const files = {};
   const indexes = [];

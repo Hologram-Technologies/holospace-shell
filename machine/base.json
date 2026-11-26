@@ -138,7 +138,9 @@
       },
       "configured": [
         "main"
-      ]
+      ],
+      "list": "blake3:6b809b39bb16ad73d9c71ad14728be50549feec8973ed6553a3006763badda85",
+      "from": "https://ipfs.filebase.io/ipfs/bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne/"
     }
   },
   "x64desktop": {
@@ -202,7 +204,8 @@
       "sha256": "52917ce77333fd9e0f7af0b55a11b9e15543e9861ae8ccce4a4c31831207c7ab",
       "bytes": 707594542,
       "instructions": 91488000000
-    }
+    },
+    "mirrorList": "blake3:759e2d6284e8444a31f907ddb1073a2918fc269d96eef27b5266a76dcd7531eb"
   },
   "catalog": [
     {
