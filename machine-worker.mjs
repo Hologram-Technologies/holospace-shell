@@ -315,6 +315,9 @@ const handlers = {
    * pixels } with pixels RGBA, handed over. Null without a display, or with nothing new.
    */
   frame() {
+    // A legacy PC draws its text, CGA, EGA and VGA modes into a frame of its own on request; a machine
+    // whose guest draws its frame itself has nothing to do here.
+    machine?.refreshDisplay?.();
     const mode = machine?.displayMode?.();
     if (!mode) return null;
     const [width, height, bpp, line, first] = mode;
