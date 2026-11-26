@@ -282,7 +282,7 @@ async function begin() {
     limits: container ? container.limits : null,
     store: Object.freeze({ get writable() { return h.store.writable; }, onWritable: (listener) => h.store.onWritable(listener), persisted: () => h.store.persisted(), persist: () => h.store.persist() }),
     // The machine the app names, when it names one: its console, for the IDE's terminal panel. Null otherwise.
-    machine: machine === null ? null : Object.freeze({ name: machineName, arch: state.machine.arch, terminal: (listener) => machine.terminal(listener) }),
+    machine: machine === null ? null : Object.freeze({ name: state.machine.name, arch: state.machine.arch, terminal: (listener) => machine.terminal(listener) }),
   });
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.

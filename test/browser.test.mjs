@@ -1113,7 +1113,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const result = await framed();
       assert.equal(result.error, undefined, JSON.stringify(result));
       // It is handed this app's things by name, and nothing else of the library.
-      assert.deepEqual(result.keys, ["app", "files", "limits", "replace", "run", "space", "store", "view"]);
+      // machine: null here (this app names none); an app that names one hands the IDE its console.
+      assert.deepEqual(result.keys, ["app", "files", "limits", "machine", "replace", "run", "space", "store", "view"]);
       assert.equal(result.more, "undefined,undefined,undefined");
       assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length, from: `${url}fixtures/evaluator-loan.holo` });
       assert.deepEqual(result.space, { id: opened.app.id, address });
@@ -1662,12 +1663,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
       const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
       const opened = Date.now();
-      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&ide=${standIn.label}&source=${url}stand-in-ide/`);
+      // holo-linux names a catalog of machines; #os=alpine opens its Alpine Linux without the picker.
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&os=alpine&ide=${standIn.label}&source=${url}stand-in-ide/`);
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 120_000 });
-      const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine }));
+      const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine, os: window.holospace.os }));
       assert.equal(state.error, null);
       assert.equal(state.verdict, "verified");
-      assert.equal(state.machine?.name, built, "the app names the machine this shell built");
+      assert.equal(state.os?.id, "alpine", "the link's #os picked the catalog's Alpine Linux");
+      assert.equal(state.machine?.name, built, "the catalog's Alpine is the machine this shell built");
       assert.equal(state.machine.arch, "x86_64");
       // By name: only the manifest and the hot pack before it runs; the rest arrives as it is reached.
       assert.equal(state.machine.byName, true, "the machine was resumed by name");
