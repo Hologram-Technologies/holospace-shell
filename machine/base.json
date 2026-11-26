@@ -214,6 +214,270 @@
       "name": "Alpine Linux desktop",
       "line": "The same Alpine with the Xfce desktop: windows, a panel, a terminal, a file manager.",
       "from": "x64desktop"
+    },
+    {
+      "id": "freedos",
+      "name": "FreeDOS",
+      "line": "FreeDOS 1.x, the free DOS",
+      "from": "pc-freedos"
+    },
+    {
+      "id": "elks",
+      "name": "ELKS",
+      "line": "Linux for 8086 PCs",
+      "from": "pc-elks"
+    },
+    {
+      "id": "mikeos",
+      "name": "MikeOS",
+      "line": "A hobby OS in assembly",
+      "from": "pc-mikeos"
+    },
+    {
+      "id": "linux26",
+      "name": "Linux 2.6",
+      "line": "32-bit Linux 2.6 at a shell",
+      "from": "pc-linux26"
+    },
+    {
+      "id": "linux3",
+      "name": "Linux 3",
+      "line": "32-bit Linux 3 at a shell",
+      "from": "pc-linux3"
+    },
+    {
+      "id": "invaders",
+      "name": "Invaders",
+      "line": "A boot-sector game, played with Shift, Ctrl and Alt",
+      "from": "pc-invaders"
+    },
+    {
+      "id": "floppybird",
+      "name": "Floppy Bird",
+      "line": "A boot-floppy game",
+      "from": "pc-floppybird"
+    },
+    {
+      "id": "pillman",
+      "name": "Pillman",
+      "line": "A boot-sector game",
+      "from": "pc-pillman"
     }
-  ]
+  ],
+  "pc": {
+    "comment": "Legacy PCs on Hologram x86 core (its real and 32-bit protected modes, with the host answering the BIOS). The emulator is pinned like x64s; the fonts are read from the VGA BIOS of the Hologram app shelf; each disk image comes from the shelf as its SHA-256 pieces and is used only with the SHA-256 here. Each machine boots by its steps to its first usable screen; its snapshot is the same bytes on every build, and the build refuses any other. Its check is typed at it resumed by name, and it is published only if it answers.",
+    "shelf": "https://raw.githubusercontent.com/Hologram-Technologies/hologram-apps/921dbc0",
+    "epoch": 1795651200,
+    "files": {
+      "emulator.mjs": {
+        "path": "pkg/holospaces_web.js",
+        "sha256": "60ccdc9f5807fe9e631b3ebd95615ede2c4690f22609bc676834ef61ef2b8a95"
+      },
+      "emulator.wasm": {
+        "path": "pkg/holospaces_web_bg.wasm",
+        "sha256": "76373a88964f4f4ac7ec1b3b9406fa578b4060a35666bb2d994ee060796a94f2"
+      },
+      "vgabios.bin": {
+        "url": "https://raw.githubusercontent.com/Hologram-Technologies/hologram-apps/921dbc0/apps/freedos/vendor/v86/bochs-vgabios.bin",
+        "sha256": "8a1caca6760b2997f399403844e2a22b651ec48715f88f709d094f7ae46dd004"
+      }
+    },
+    "machines": [
+      {
+        "id": "freedos",
+        "app": "freedos",
+        "file": "freedos722.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 737280,
+        "sha256": "6c7b3c62823d538e20797fecae6dc55d2572455791a573a7de2cdba0b583f6be",
+        "name": "FreeDOS",
+        "line": "FreeDOS 1.x, the free DOS",
+        "boot": [
+          {
+            "until": "A:\\>",
+            "within": 20000
+          }
+        ],
+        "check": {
+          "keys": "ver\r",
+          "expect": "FreeCom version"
+        },
+        "snapshot": {
+          "sha256": "30113fa2b2f183f24ce743f0246cd273fea13eb1a72416d172706f131402ac4b",
+          "bytes": 397276
+        }
+      },
+      {
+        "id": "elks",
+        "app": "elks",
+        "file": "elks-hd32-fat.img",
+        "drive": "hard",
+        "ram": 32,
+        "bytes": 32514048,
+        "sha256": "9793dc3b1c8c5edfa9672dcfa3c899d1842e817f4c99f9f2be0855decb700c08",
+        "name": "ELKS",
+        "line": "Linux for 8086 PCs",
+        "boot": [
+          {
+            "until": "login:",
+            "within": 20000
+          }
+        ],
+        "check": {
+          "keys": "root\r"
+        },
+        "snapshot": {
+          "sha256": "066be2e04866f9ca3a30bf41a8af2e0e449e69d4bd59a24ce08402045f9b4477",
+          "bytes": 471148
+        }
+      },
+      {
+        "id": "mikeos",
+        "app": "mikeos",
+        "file": "mikeos.iso",
+        "drive": "cdrom",
+        "ram": 32,
+        "bytes": 3311616,
+        "sha256": "85b780a949100d4665cf22d25f272672087b8208e1a7db005244c9169760df94",
+        "name": "MikeOS",
+        "line": "A hobby OS in assembly",
+        "boot": [
+          {
+            "until": "MikeOS",
+            "within": 15000
+          }
+        ],
+        "check": {
+          "keys": "{enter}"
+        },
+        "snapshot": {
+          "sha256": "d075079ef2c273d63f1552b3d3395487486ef2657a02618d2a449598429d2ee7",
+          "bytes": 167461
+        }
+      },
+      {
+        "id": "linux26",
+        "app": "linux26",
+        "file": "linux.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 6547456,
+        "sha256": "ff21a908573cdf2cf0cd00fe30eab8646b2f64874afbb34ff6de5a915eaebcdf",
+        "name": "Linux 2.6",
+        "line": "32-bit Linux 2.6 at a shell",
+        "boot": [
+          {
+            "until": "/root%",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "echo $((6*7))\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "0130c5d06b0abe6d19ea3cb56904db8f5ed5919e6674df2203a89b641ee3cfa1",
+          "bytes": 26650574
+        }
+      },
+      {
+        "id": "linux3",
+        "app": "linux3",
+        "file": "linux3.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 8638464,
+        "sha256": "2094c93d095a5c356b17420a9372610ff74d50c46dbdde8265699d8f3940cc20",
+        "name": "Linux 3",
+        "line": "32-bit Linux 3 at a shell",
+        "boot": [
+          {
+            "until": "~%",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "echo $((6*7))\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "f8c76b6178a853011af13a5cde641ba830fdd9fc563582367708da72ee477291",
+          "bytes": 19074759
+        }
+      },
+      {
+        "id": "invaders",
+        "app": "invaders",
+        "file": "invaders.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "417d2efe987427af42dcc5b225293dcdb8229337dcc677d0a094c9f5f8f5f03d",
+        "name": "Invaders",
+        "line": "A boot-sector game, played with Shift, Ctrl and Alt",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{ctrl}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "4a3df90f56b0d797abe36cdc2c540913af4bdb88729bc2ef7fdae04c6e4da4d2",
+          "bytes": 318978
+        }
+      },
+      {
+        "id": "floppybird",
+        "app": "floppybird",
+        "file": "floppybird.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "5db1b469e25e9eda7b8c0f666d6b655bab083c85618a9453ee72f1201cca840f",
+        "name": "Floppy Bird",
+        "line": "A boot-floppy game",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{space}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "76ce1e8d30de6b30c7e94e4239b6e48cd80f5505b23abce2fdddec3df0cf3003",
+          "bytes": 470700
+        }
+      },
+      {
+        "id": "pillman",
+        "app": "pillman",
+        "file": "pillman.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "3f944db287ecd8beca93c65cd4986ba0a3c155025c9e15cc05372038c3a8e98c",
+        "name": "Pillman",
+        "line": "A boot-sector game",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{right}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "fc6d9309caa1578ed396252d1d668168dd07fa0dae2ebc1f0033d52d628ba712",
+          "bytes": 364045
+        }
+      }
+    ]
+  }
 }
