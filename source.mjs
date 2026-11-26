@@ -11,8 +11,8 @@
 
 const API = "https://api.github.com";
 const RAW = "https://raw.githubusercontent.com";
-// What the IDE edits: the model, its manifests and its notes. Nothing built, nothing vendored.
-const KEPT = /(\.lex\.tex|\.toml|\.md|\.json)$/;
+// What the IDE edits: the model, its manifests, its lock (LexLean checks nothing without it) and its notes. Nothing built, nothing vendored.
+const KEPT = /(\.lex\.tex|\.toml|\.md|\.json|(^|\/)lexlean\.lock)$/;
 const SKIPPED = /(^|\/)(node_modules|target|\.prism|\.git|vendor|site|dist)(\/|$)/;
 // The model's own limit (lexlean.toml's max_total_source_bytes) where it names one, never above 64 MiB.
 const MAXIMUM = { files: 2000, bytes: 32 * 1024 * 1024, ceiling: 64 * 1024 * 1024 };
@@ -70,6 +70,15 @@ export function rootsOf(manifest) {
   return [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1].replace(/^\.?\/+|\/+$/g, "")).filter((r) => r && !r.split("/").includes(".."));
 }
 
+/** The folders of lexicons the model reads from its own tree ([[lexicon_source]] of kind "path"): checked with it. */
+export function lexiconsOf(manifest) {
+  return String(manifest ?? "").split(/^\s*\[\[lexicon_source\]\]/m).slice(1)
+    .map((block) => block.split(/^\s*\[/m)[0])
+    .filter((block) => /^\s*kind\s*=\s*"path"/m.test(block))
+    .map((block) => /^\s*path\s*=\s*"([^"]+)"/m.exec(block)?.[1]?.replace(/^\.?\/+|\/+$/g, ""))
+    .filter((path) => path && !path.split("/").includes(".."));
+}
+
 /** The file the IDE opens first: lexlean.toml's first entrypoint, else the model named application, else the first. */
 export function entryOf(files) {
   const text = (path) => new TextDecoder().decode(files.get(path) ?? new Uint8Array());
@@ -106,7 +115,7 @@ export async function sourceOf(holoUrl, { sha256 = null, fetch: get = globalThis
   const raw = (path) => `${RAW}/${owner}/${repo}/${at}/${path.split("/").map(encodeURIComponent).join("/")}`;
   // The model is what lexlean.toml's source_roots name, beside the folder's own top-level files.
   const manifest = await get(raw(`${folder}lexlean.toml`)).then((r) => (r.ok ? r.text() : "")).catch(() => "");
-  const roots = rootsOf(manifest).map((root) => `${folder}${root}/`);
+  const roots = [...rootsOf(manifest), ...lexiconsOf(manifest)].map((root) => `${folder}${root}/`);
   const declared = Number(/^\s*max_total_source_bytes\s*=\s*(\d+)/m.exec(manifest)?.[1] ?? 0);
   const limit = declared > 0 ? Math.min(declared, MAXIMUM.ceiling) : MAXIMUM.bytes;
   const inScope = (p) => (roots.length === 0 ? p.startsWith(folder) : !p.slice(folder.length).includes("/") || roots.some((root) => p.startsWith(root)));

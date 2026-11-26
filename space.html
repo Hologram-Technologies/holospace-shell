@@ -27,6 +27,8 @@
   html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
   html.ide-open body { overflow: hidden; }
   html:not(.ide-open) #ide-mount { display: none; }
+  /* Warmed (asked for before it is shown): the IDE boots out of sight, at full size, so the press that shows it is instant. */
+  html.ide-warm:not(.ide-open) #ide-mount:not([hidden]) { display: block; position: fixed; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
   /* Framed, the bar's shield says the verdict and its panel the details, so the page above the app says nothing more:
      no verdict line, no account of the holospace, no account of the IDE's files. What went wrong is still said. */
   html.framed #verdict[data-state="good"], html.framed #about, html.framed #ide-state[data-state="good"] { display: none; }
@@ -58,6 +60,18 @@
   html.embedded:not(.dark) #view { color-scheme: light; }
   html.embedded main { padding-top: 1rem; }
   html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Last, so it holds over the framed and embedded rules above. Open in a window wide enough, as vscode.dev with its preview beside the editor: the IDE at the left and the running
+     app at the right, live, each IDE build shown there as it is proved; the divider between them moves, and is kept. */
+  #split { display: none; }
+  @media (min-width: 900px) {
+    html.framed.ide-open #ide-mount:not([hidden]) { right: var(--preview, 42%); }
+    html.framed.ide-open #mount:not([hidden]) { left: calc(100% - var(--preview, 42%)); border-radius: 0; z-index: 4; }
+    html.framed.ide-open #split { display: block; position: fixed; top: var(--prism-window-top, 3.5rem); bottom: 0; right: calc(var(--preview, 42%) - 3px); width: 6px; z-index: 6; cursor: col-resize; touch-action: none; }
+    html.framed.embedded.ide-open #split { top: 0; }
+    html.framed.ide-open #split::after { content: ""; position: absolute; inset: 0 2px; background: color-mix(in srgb, var(--foreground) 12%, transparent); transition: background-color 0.15s; }
+    html.framed.ide-open #split:is(:hover, :focus-visible, .moving)::after { background: color-mix(in srgb, var(--foreground) 35%, transparent); }
+    html.splitting iframe { pointer-events: none; }
+  }
 </style>
 </head>
 <body>
@@ -81,6 +95,7 @@
     <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
   <output id="ide-state" aria-live="polite"></output>
+  <div id="split" role="separator" aria-orientation="vertical" aria-label="Between the IDE and the app's preview" tabindex="0"></div>
   <section id="ide-mount" hidden aria-label="The IDE, on this app">
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
   </section>

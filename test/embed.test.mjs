@@ -41,9 +41,11 @@ test("embedded, the app fills the page and the host's window shows through in ev
   assert.match(page, /html\.embedded:not\(\.dark\) #view \{ color-scheme: light; \}/);
 });
 
-test("embedded, the host's IDE control opens the IDE, asked from the framing window only", async () => {
+test("embedded, the host's IDE control opens or warms the IDE, asked from the framing window only", async () => {
   const space = await source("space.mjs");
-  assert.match(space, /if \(embedded\) addEventListener\("message", \(event\) => \{ if \(event\.source === window\.parent && event\.data\?\.holospaceHostIde === "toggle"\) toggleIde\(\); \}\);/);
+  assert.match(space, /if \(embedded\) addEventListener\("message", \(event\) => \{\s*if \(event\.source !== window\.parent\) return;\s*if \(event\.data\?\.holospaceHostIde === "toggle"\) toggleIde\(\);/);
+  // Reached for before it is pressed, the IDE boots out of sight, from the framing window's word too.
+  assert.match(space, /if \(event\.data\?\.holospaceHostIde === "warm"\) window\.holospace\.edit\(\{ show: false \}\);/);
   assert.match(space, /frame\.addEventListener\("prism-ide", toggleIde\);/, "the same toggle as the frame's own control");
 });
 
