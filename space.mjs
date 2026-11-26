@@ -15,7 +15,7 @@
 // inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
-import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme } from "./holospace.mjs";
+import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName } from "./holospace.mjs";
 import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
@@ -39,6 +39,25 @@ frame.setAttribute("home", new URL("./", location.href).href);
 // The holospace paints no ground, so the host's window shows through in every theme; the host frames it with
 // `color-scheme: normal` on the iframe, the scheme this page declares, or the browser paints an opaque ground.
 const embedded = new URLSearchParams(location.hash.slice(1)).get("embed") === "1" && window.parent !== window;
+// The host's Prism ID, for the running app (servePrism): an embedded holospace asks the page that holds it,
+// { holospacePrism, op, app, data, session, options }, and takes the answer from that window only.
+const hostWaiting = new Map();
+let hostAsked = 0;
+if (embedded) addEventListener("message", (event) => {
+  if (event.source !== window.parent || typeof event.data !== "object" || event.data === null || !("ok" in event.data)) return;
+  const done = hostWaiting.get(event.data.holospacePrism);
+  if (!done) return;
+  hostWaiting.delete(event.data.holospacePrism);
+  done(event.data);
+});
+function askHost(op, fields) {
+  return new Promise((ok, no) => {
+    const id = ++hostAsked;
+    hostWaiting.set(id, (reply) => (reply.ok ? ok(reply.value) : no(Object.assign(new Error(reply.error), { code: reply.error }))));
+    window.parent.postMessage({ holospacePrism: id, op, ...fields }, "*");
+  });
+}
+
 const framed = embedded ? embed() : loadFrame().then(
   () => { document.body.prepend(frame); document.documentElement.classList.add("framed"); state.frame = { shown: true }; },
   (error) => { state.frame = { shown: false, error: error?.code ?? "frame.failed", message: String(error?.message ?? error) }; },
@@ -215,13 +234,15 @@ async function begin() {
   }
   if (opened.view || adopted) {
     const view = $("view");
-    const kept = appStore(await ownerOf(address, published, seenThere));
+    const owner = await ownerOf(address, published, seenThere);
+    const kept = appStore(owner);
     const local = await kept.entries("local").catch(() => ({}));
     serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
     serveStore(view, kept);
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
+    if (embedded) servePrism(view, await hostedName(owner), askHost);
     // The View says it has loaded by its first height (sent on its page's load, styles and images in), from that
     // frame only: the app is then shown, and the host is told.
     const drawn = (event) => {
@@ -231,7 +252,7 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local });
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism: embedded });
     $("mount").hidden = false;
   } else {
     state.shown = true;
