@@ -111,11 +111,11 @@
     },
     {
       "path": "frame/frame.css",
-      "sha256": "6d3d2188274d430eecda3cbae4c12da72ba0cb882c90f552cd2f92b7d9907e83"
+      "sha256": "bfd7ad276ceda944cfdf7e6070d61761ccc5cc23a3e48f50b3effd46f28f8055"
     },
     {
       "path": "frame/frame.mjs",
-      "sha256": "397f1d1641a53b980e5130f2b877c1c2bf91bc9a5e773bab82cf1c19538cb790"
+      "sha256": "673d6706d3cd6b8a9233c02be9a569f3ce31bd096358bad0dce4cfa8cee3224b"
     },
     {
       "path": "frame/panels.css",
