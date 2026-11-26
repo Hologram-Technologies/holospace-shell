@@ -156,9 +156,9 @@ async function begin() {
     const router = asked.get("router");
     // #blocks=<heat>: compiled code by page, for a page of guest code run that many times.
     const blocks = Number(asked.get("blocks")) || null;
-    // #compiled=1: with the machine's published compiled code (machine/build-x64.mjs). Off by default until it
-    // is a gain in the browser as it is in Node (apk add: 6.4 s against 12.1 s there; even here so far).
-    machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks, compiled: asked.get("compiled") === "1" });
+    // The machine's published compiled code (machine/build-x64.mjs), installed once it arrives; #compiled=0
+    // runs without it (apk add htop in Chromium: 8.6 to 9.4 s with it, 12.4 to 13.2 s without).
+    machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks, compiled: asked.get("compiled") !== "0" });
     state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
     say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
     addEventListener("pagehide", () => machine.stop());

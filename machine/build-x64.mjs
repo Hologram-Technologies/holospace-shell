@@ -372,13 +372,14 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
-    // Compiled code: the module gzipped (`module`, what is fetched), the label of the module itself
-    // (`wasm`, what it must be once unpacked), and its index.
+    // Compiled code: the module and its index, each gzipped (`module`, `index`: what is fetched), and
+    // the labels of each unpacked (`wasm`, `indexRaw`: what they must be then).
     if (named.compiled) {
       record.compiled = {
         module: await put(gzipSync(named.compiled.wasm, { level: 9 })),
         wasm: label(named.compiled.wasm),
-        index: await put(named.compiled.index),
+        index: await put(gzipSync(named.compiled.index, { level: 9 })),
+        indexRaw: label(named.compiled.index),
       };
     }
     record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, warm: { index: await put(named.warmIndex), pack: await put(named.warmPack) }, cold, piece: 4096, perPack: PACK_PIECES };

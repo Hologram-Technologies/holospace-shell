@@ -63,9 +63,10 @@ async function installCompiled(compiled, from, heat) {
     if (labelOf(bytes) !== label) throw new Error(`${label} is not what its name names`);
     return bytes;
   };
-  const [packed, index] = await Promise.all([fetchLabel(compiled.module), fetchLabel(compiled.index)]);
-  const wasm = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  if (labelOf(wasm) !== compiled.wasm) throw new Error("the compiled code unpacked is not what its record names");
+  const unpack = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  const [packed, packedIndex] = await Promise.all([fetchLabel(compiled.module), fetchLabel(compiled.index)]);
+  const [wasm, index] = await Promise.all([unpack(packed), unpack(packedIndex)]);
+  if (labelOf(wasm) !== compiled.wasm || labelOf(index) !== compiled.indexRaw) throw new Error("the compiled code unpacked is not what its record names");
   const module = await WebAssembly.compile(wasm);
   if (!machine) return;
   // What it does not hold (the build trained on one run; a visitor's differs in where it starts
@@ -73,7 +74,7 @@ async function installCompiled(compiled, from, heat) {
   if (!heat) machine.enableCompiledBlocks(LOCAL_HEAT);
   if (!machine.installCompiled(module, index)) throw new Error("the compiled code could not be installed");
   lazyStats.compiledAt = Math.round(performance.now() - started);
-  lazyStats.compiledBytes = packed.length;
+  lazyStats.compiledBytes = packed.length + packedIndex.length;
 }
 function pumpNet() {
   if (!net) return;
