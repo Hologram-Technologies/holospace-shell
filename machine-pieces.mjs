@@ -52,7 +52,15 @@ export function machinePieces(named, from, fetched = {}) {
       stats.cacheHits++;
       bytes = new Uint8Array(await hit.arrayBuffer());
     } else {
-      const response = await fetch(url(label));
+      // A public IPFS gateway rate-limits (429): wait as long as it asks (Retry-After), else twice as long each
+      // time from 1 s, up to six tries; another refusal is final.
+      let response;
+      for (let attempt = 1; ; attempt++) {
+        response = await fetch(url(label));
+        if (response.ok || (response.status !== 429 && response.status < 500) || attempt === 6) break;
+        const after = Number(response.headers.get("retry-after"));
+        await new Promise((done) => setTimeout(done, after > 0 ? Math.min(after * 1000, 60_000) : 1000 * 2 ** (attempt - 1)));
+      }
       if (!response.ok) throw new Error(`${url(label)} answered ${response.status}`);
       bytes = new Uint8Array(await response.arrayBuffer());
       if (cache) await cache.put(url(label), new Response(bytes)).catch(() => {});
@@ -124,11 +132,17 @@ export function machinePieces(named, from, fetched = {}) {
     const members = inPack.get(w.pack) ?? [label];
     const first = w.offset / SIZE;
     const ahead = members.slice(first, first + (w.pack === named.warm?.pack ? AHEAD_WARM : AHEAD_COLD));
-    const x = new XMLHttpRequest();
-    x.open("GET", url(w.pack), false);
-    x.responseType = "arraybuffer";
-    x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + ahead.length * SIZE - 1}`);
-    x.send();
+    // Fetched at once (the machine waits for it), so a refusal from a busy gateway (429, 5xx) is tried again
+    // straight away, up to four times: this thread cannot wait out a Retry-After.
+    let x;
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      x = new XMLHttpRequest();
+      x.open("GET", url(w.pack), false);
+      x.responseType = "arraybuffer";
+      x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + ahead.length * SIZE - 1}`);
+      try { x.send(); } catch { continue; }
+      if (x.status !== 429 && x.status < 500) break;
+    }
     if (x.status === 206) {
       const bytes = new Uint8Array(x.response);
       stats.demandedBytes += bytes.length;

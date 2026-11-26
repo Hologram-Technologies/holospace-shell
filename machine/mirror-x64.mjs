@@ -35,16 +35,21 @@ async function pinnedMirror(mirror, { put, cache }) {
     let bytes = await readFile(cached).catch(() => null);
     if (!bytes || `blake3:${blake3Hex(new Uint8Array(bytes))}` !== label) {
       const url = `${mirror.from.replace(/\/?$/, "/")}${label.slice(7)}`;
-      // A gateway may be slow with an object it has not served in a while: three tries.
+      // A public gateway rate-limits (429) and may be slow with an object it has not served in a while: up to
+      // eight tries, waiting as long as it asks (Retry-After), else twice as long each time, from 2 s.
       for (let attempt = 1; ; attempt++) {
+        let wait = 2000 * 2 ** (attempt - 1);
         try {
           const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
-          if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-          bytes = Buffer.from(await response.arrayBuffer());
-          break;
+          if (response.ok) { bytes = Buffer.from(await response.arrayBuffer()); break; }
+          const after = Number(response.headers.get("retry-after"));
+          if (after > 0) wait = Math.min(after * 1000, 120_000);
+          if (response.status !== 429 && response.status < 500) throw Object.assign(new Error(`${url} answered ${response.status}`), { final: true });
+          if (attempt === 8) throw new Error(`${url} answered ${response.status}`);
         } catch (error) {
-          if (attempt === 3) throw error;
+          if (error.final || attempt === 8) throw error;
         }
+        await new Promise((done) => setTimeout(done, wait));
       }
       if (`blake3:${blake3Hex(new Uint8Array(bytes))}` !== label) throw new Error(`${url} is not ${label}`);
       await writeFile(cached, bytes);
