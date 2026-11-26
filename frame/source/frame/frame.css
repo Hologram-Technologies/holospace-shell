@@ -373,6 +373,8 @@ svg.gh, svg.fill { fill: currentColor; stroke: none; }
 .trust-badge svg { width: 1.25rem; height: 1.25rem; }
 .trust-sub { color: var(--muted-foreground); }
 
+/* What the app runs in, at the foot of the panel: small and quiet, under the checks. */
+.trust-runtime { margin: var(--space-2) 0 0; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
 /* The checks: a mark in its state's colour, the check's name, what it found. */
 .checks { margin: 0; padding: var(--space-2) 0; list-style: none; }
 

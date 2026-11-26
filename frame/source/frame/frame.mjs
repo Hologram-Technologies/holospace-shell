@@ -30,6 +30,9 @@
 // proof-url optional: the proof's attestation
 // examples  optional: "passed/total" once the page has replayed the holo's
 //           examples, "running" while it does, "error" when it could not
+// runtime   optional: what the app runs in, in the page's words (a holospace
+//           says its release, its kernel and its IDE); shown at the foot of
+//           the shield's panel, and absent, nothing is shown
 // ide="here" the IDE opens in this page: the control shows and fires a
 //           "prism-ide" event on the element instead of following a link
 // open      optional: where another app opens, for a page that hosts apps:
@@ -238,6 +241,7 @@ const markup = (e) => `
         </div>
       </li>
     </ol>
+    <p id="trust-runtime" class="trust-runtime" hidden></p>
     <a id="trust-details" class="trust-details" href="${e.identity}">Full details<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6" /></svg></a>
   </div>
   <div id="share-panel" class="share-panel" popover aria-labelledby="share-title">
@@ -484,7 +488,7 @@ function placeUnder(frame, button, panel, name, rem, gap, side) {
 
 const Element = globalThis.HTMLElement ?? class {};
 class PrismFrame extends Element {
-  static observedAttributes = ["name", "address", "live", "repo", "home", "purpose", "card", "identity", "ide", "open", "verdict", "verdict-label", "fingerprint", "proof", "proof-url", "examples", "stars"];
+  static observedAttributes = ["name", "address", "live", "repo", "home", "purpose", "card", "identity", "ide", "open", "verdict", "verdict-label", "fingerprint", "proof", "proof-url", "examples", "runtime", "stars"];
 
   constructor() {
     super();
@@ -631,6 +635,9 @@ class PrismFrame extends Element {
     this.$("authentic-print").hidden = !fingerprint;
     this.$("trust-print").textContent = fingerprint ? `blake3:${fingerprint.slice(0, 8)}…${fingerprint.slice(-4)}` : "";
     this.$("trust-print").title = fingerprint;
+    const runtime = this.getAttribute("runtime") ?? "";
+    this.$("trust-runtime").hidden = !runtime;
+    this.$("trust-runtime").textContent = runtime;
     const url = this.getAttribute("proof-url") ?? "";
     const link = this.$("trust-proof");
     link.hidden = !/^https:\/\//.test(url);
