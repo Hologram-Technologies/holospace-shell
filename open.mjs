@@ -3,6 +3,7 @@
 // the kernel answers "verified" (guarantees 14 to 16). Fetching by hash asks
 // the admission kernel what to do with each response (guarantees 10 to 13).
 import { loadArchive } from "./vendor/prism-code/src/index.mjs";
+import { replayInWorker } from "./hologram.mjs";
 import { blake3Hex } from "./hash.mjs";
 import { sha256 } from "./kernel.mjs";
 
@@ -35,8 +36,13 @@ export function kindOf(bytes) {
  * to check them against, and no trusted root is shipped. So this body reports
  * only "absent" (none carried) or "unjudged" (some carried, or not readable),
  * never "valid", and the kernel blocks an app whose signature is unjudged.
+ *
+ * `replayer(bytes)` runs the vectors and gives { total, passed, failed } (`failed` a count or a list). In a
+ * browser it is a worker that is ended afterwards (hologram.mjs, replayInWorker), so the instances every vector
+ * makes are given back at once and never pile up on this thread; elsewhere they run here, on the app just read.
  */
-export async function inspect(bytes, { receipt = null } = {}) {
+export const defaultReplayer = () => (typeof Worker === "function" ? replayInWorker : null);
+export async function inspect(bytes, { receipt = null, replayer = defaultReplayer() } = {}) {
   let app = null;
   try {
     app = await loadArchive(bytes, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
@@ -73,10 +79,11 @@ export async function inspect(bytes, { receipt = null } = {}) {
     replay = { total: receipt.replay.total, passed: receipt.replay.passed };
   } else if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
     try {
-      const result = await app.acceptance();
+      const result = replayer ? await replayer(bytes) : await app.acceptance();
+      const failed = Array.isArray(result.failed) ? result.failed.length : result.failed;
       replay = { total: result.total, passed: result.passed };
       // No vectors is no evidence: an app that shows nothing is not shown as verified.
-      facts.vectors = result.total > 0 && result.failed.length === 0 ? "passed" : result.total > 0 ? "failed" : "skipped";
+      facts.vectors = result.total > 0 && failed === 0 ? "passed" : result.total > 0 ? "failed" : "skipped";
     } catch {
       facts.vectors = "failed";
     }
@@ -89,8 +96,8 @@ export async function inspect(bytes, { receipt = null } = {}) {
  * Open a holo from bytes. Returns the facts, the kernel's verdict and, only
  * when the verdict is "verified", a handle that answers requests.
  */
-export async function openApp(bytes, kernels, { inspector = inspect, receipt = null } = {}) {
-  const { facts, app, replay, attestations = 0, error, receipt: used = null } = await inspector(bytes, { receipt });
+export async function openApp(bytes, kernels, { inspector = inspect, receipt = null, replayer = defaultReplayer() } = {}) {
+  const { facts, app, replay, attestations = 0, error, receipt: used = null } = await inspector(bytes, { receipt, replayer });
   const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
   // A stateful app keeps state across steps. It is handed out as `open`, which begins a session, and
