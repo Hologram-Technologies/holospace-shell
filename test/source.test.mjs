@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { entryOf, folderOf, repositoryOf, sourceOf } from "../source.mjs";
+import { entryOf, folderOf, githubOf, registryOf, repositoryOf, rootsOf, sourceOf } from "../source.mjs";
 
 test("a holo on GitHub Pages names its repository; any other address names none", () => {
   assert.deepEqual(repositoryOf("https://humuhumu33.github.io/prism-legal-chess/app.holo"), { owner: "humuhumu33", repo: "prism-legal-chess" });
@@ -48,4 +48,38 @@ test("a repository with no model, or none at all, is refused", async () => {
   const gone = async () => new Response("", { status: 404 });
   await assert.rejects(sourceOf("https://o.github.io/r/app.holo", { fetch: gone }), /answered 404/);
   await assert.rejects(sourceOf("https://example.com/app.holo"), /not published from a GitHub repository/);
+});
+
+test("a registry's mirror is looked up by SHA-256 in that registry's index", async () => {
+  const base = "https://reg.github.io/prism-registry/";
+  const url = `${base}holo/${"b".repeat(64)}.holo`;
+  assert.equal(registryOf(url), base);
+  assert.equal(registryOf("https://o.github.io/r/app.holo"), null);
+  assert.deepEqual(githubOf("https://github.com/Alice/my.app"), { owner: "Alice", repo: "my.app" });
+  const fetch = async (u) => {
+    if (u === `${base}index/current.json`) return Response.json({ sha256: "c".repeat(64) });
+    if (u === `${base}index/${"c".repeat(64)}.json`) return Response.json({ apps: [{ repository: "https://github.com/alice/chess", holo: { sha256: "d".repeat(64), url } }] });
+    if (u.includes("/deployments")) return Response.json([]);
+    if (u.includes("/repos/alice/chess/git/trees/HEAD")) return Response.json({ tree: [{ type: "blob", path: "lexlean.toml" }, { type: "blob", path: "src/A.lex.tex" }] });
+    if (u.endsWith("/lexlean.toml")) return new Response("name = \"a\"");
+    if (u.endsWith("/src/A.lex.tex")) return new Response("x");
+    return new Response("", { status: 404 });
+  };
+  const found = await sourceOf(url, { sha256: "d".repeat(64), fetch });
+  assert.equal(found.repository, "https://github.com/alice/chess");
+  assert.deepEqual([...found.files.keys()].sort(), ["lexlean.toml", "src/A.lex.tex"]);
+});
+
+test("source_roots bound the model; nested projects and other folders are left out", async () => {
+  assert.deepEqual(rootsOf('source_roots = ["src", "tests/lexlean"]'), ["src", "tests/lexlean"]);
+  assert.deepEqual(rootsOf('name = "x"'), []);
+  const tree = ["lexlean.toml", "README.md", "src/A.lex.tex", "tests/lexlean/B.lex.tex", "tests/fixtures/x/lexlean.toml", "tests/fixtures/x/C.lex.tex", "docs/old/lexlean.toml", "docs/old/D.lex.tex", "docs/E.lex.tex"];
+  const fetch = async (u) => {
+    if (u.includes("/deployments")) return Response.json([]);
+    if (u.includes("/git/trees/")) return Response.json({ tree: tree.map((path) => ({ type: "blob", path })) });
+    if (u.endsWith("/lexlean.toml")) return new Response('source_roots = ["src", "tests/lexlean"]');
+    return new Response("x");
+  };
+  const found = await sourceOf("https://o.github.io/r/app.holo", { fetch });
+  assert.deepEqual([...found.files.keys()].sort(), ["README.md", "lexlean.toml", "src/A.lex.tex", "tests/lexlean/B.lex.tex"]);
 });

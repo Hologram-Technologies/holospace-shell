@@ -309,7 +309,8 @@ async function begin() {
       if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
         say("ide-state", "Reading the app's source…");
         try {
-          const found = await sourceOf(published);
+          const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+          const found = await sourceOf(published, { sha256 });
           await space.workspace.writeFiles([...found.files]);
           await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry: found.entry, files: [...found.files.keys()].sort() })));
           state.source = { repository: found.repository, commit: found.commit, files: found.files.size, entry: found.entry };

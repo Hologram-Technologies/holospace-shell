@@ -2,8 +2,9 @@
 //
 // A holo built before sources travelled inside it carries none, and most publishers put no model/ beside
 // it. A holo published on GitHub Pages names its repository by its address: https://OWNER.github.io/NAME/
-// is github.com/OWNER/NAME (https://OWNER.github.io/ is OWNER/OWNER.github.io). The source is taken at
-// the commit Pages last deployed, the build that published the holo, else at the default branch.
+// is github.com/OWNER/NAME (https://OWNER.github.io/ is OWNER/OWNER.github.io). A holo a registry mirrors
+// (<registry>/holo/<hex>.holo) is looked up in that registry's index, by its SHA-256, for the repository the
+// index names. The source is taken at the commit Pages last deployed, else at the default branch.
 //
 // What is read is shown as source, not trusted as the app: the IDE proves the model again before it
 // builds anything from it, and the app that runs is still the holo the holospace verified.
@@ -13,7 +14,8 @@ const RAW = "https://raw.githubusercontent.com";
 // What the IDE edits: the model, its manifests and its notes. Nothing built, nothing vendored.
 const KEPT = /(\.lex\.tex|\.toml|\.md|\.json)$/;
 const SKIPPED = /(^|\/)(node_modules|target|\.prism|\.git|vendor|site|dist)(\/|$)/;
-const MAXIMUM = { files: 1000, bytes: 32 * 1024 * 1024 };
+// The model's own limit (lexlean.toml's max_total_source_bytes) where it names one, never above 64 MiB.
+const MAXIMUM = { files: 2000, bytes: 32 * 1024 * 1024, ceiling: 64 * 1024 * 1024 };
 
 /** The GitHub repository a holo's address names, or null for an address that is not on GitHub Pages. */
 export function repositoryOf(holoUrl) {
@@ -28,11 +30,40 @@ export function repositoryOf(holoUrl) {
   return /^[\w.-]+$/.test(repo) ? { owner, repo } : null;
 }
 
+/** A holo a registry serves: the registry's base, from <base>/holo/<64 hex>.holo, or null. */
+export function registryOf(holoUrl) {
+  let url;
+  try { url = new URL(holoUrl); } catch { return null; }
+  const at = /^(.*\/)holo\/[0-9a-f]{64}\.holo$/.exec(url.pathname);
+  return url.protocol === "https:" && at ? `${url.origin}${at[1]}` : null;
+}
+
+/** github.com/OWNER/REPO as { owner, repo }, or null. */
+export function githubOf(repository) {
+  const found = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(repository ?? ""));
+  return found ? { owner: found[1], repo: found[2] } : null;
+}
+
+/** The repository a registry's index names for the holo with this SHA-256 (or this address), or null. */
+export async function registeredRepository(base, { sha256, url }, get) {
+  const pointer = await (await get(`${base}index/current.json`, { cache: "no-cache" })).json();
+  if (!/^[0-9a-f]{64}$/.test(pointer?.sha256 ?? "")) return null;
+  const index = await (await get(`${base}index/${pointer.sha256}.json`)).json();
+  const app = (index?.apps ?? []).find((entry) => (sha256 && entry?.holo?.sha256 === sha256) || entry?.holo?.url === url);
+  return githubOf(app?.repository);
+}
+
 /** The folder of the tree the app is built from: the one with prism.toml, else app/, else the first with lexlean.toml. */
 export function folderOf(paths) {
   const folders = paths.filter((p) => p.endsWith("lexlean.toml") && !SKIPPED.test(p)).map((p) => p.slice(0, -"lexlean.toml".length));
   if (folders.length === 0) return null;
   return folders.find((f) => paths.includes(`${f}prism.toml`)) ?? folders.find((f) => f === "app/") ?? folders.sort((a, b) => a.length - b.length)[0];
+}
+
+/** lexlean.toml's source_roots, as folder paths with no slashes at either end; [] where it names none. */
+export function rootsOf(manifest) {
+  const list = /^\s*source_roots\s*=\s*\[([^\]]*)\]/m.exec(String(manifest ?? ""))?.[1] ?? "";
+  return [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1].replace(/^\.?\/+|\/+$/g, "")).filter((r) => r && !r.split("/").includes(".."));
 }
 
 /** The file the IDE opens first: lexlean.toml's first entrypoint, else the model named application, else the first. */
@@ -48,9 +79,10 @@ export function entryOf(files) {
  * Read an app's source from its repository: { files: Map(path → bytes), entry, repository, commit }, paths
  * relative to the app's folder. Refuses (throws) where there is no repository to read or no model in it.
  */
-export async function sourceOf(holoUrl, { fetch: get = globalThis.fetch.bind(globalThis) } = {}) {
-  const repository = repositoryOf(holoUrl);
-  if (!repository) throw new Error("its holo is not published from a GitHub repository");
+export async function sourceOf(holoUrl, { sha256 = null, fetch: get = globalThis.fetch.bind(globalThis) } = {}) {
+  const registry = registryOf(holoUrl);
+  const repository = registry ? await registeredRepository(registry, { sha256, url: holoUrl }, get).catch(() => null) : repositoryOf(holoUrl);
+  if (!repository) throw new Error(registry ? "the registry names no GitHub repository for it" : "its holo is not published from a GitHub repository");
   const { owner, repo } = repository;
   const json = async (url) => {
     const response = await get(url, { headers: { accept: "application/vnd.github+json" } });
@@ -64,18 +96,27 @@ export async function sourceOf(holoUrl, { fetch: get = globalThis.fetch.bind(glo
   const paths = (tree.tree ?? []).filter((entry) => entry.type === "blob").map((entry) => entry.path);
   const folder = folderOf(paths);
   if (folder === null) throw new Error(`github.com/${owner}/${repo} has no Prism model (no lexlean.toml)`);
-  const wanted = paths.filter((p) => p.startsWith(folder) && KEPT.test(p) && !SKIPPED.test(p.slice(folder.length))).slice(0, MAXIMUM.files);
+  // A folder below the app's with a manifest of its own is another project (a fixture, a spec): not the app's.
+  const nested = paths.filter((p) => /(^|\/)(lexlean|prism)\.toml$/.test(p)).map((p) => p.replace(/[^/]*$/, "")).filter((f) => f.startsWith(folder) && f !== folder);
   const at = commit;
+  const raw = (path) => `${RAW}/${owner}/${repo}/${at}/${path.split("/").map(encodeURIComponent).join("/")}`;
+  // The model is what lexlean.toml's source_roots name, beside the folder's own top-level files.
+  const manifest = await get(raw(`${folder}lexlean.toml`)).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+  const roots = rootsOf(manifest).map((root) => `${folder}${root}/`);
+  const declared = Number(/^\s*max_total_source_bytes\s*=\s*(\d+)/m.exec(manifest)?.[1] ?? 0);
+  const limit = declared > 0 ? Math.min(declared, MAXIMUM.ceiling) : MAXIMUM.bytes;
+  const inScope = (p) => (roots.length === 0 ? p.startsWith(folder) : !p.slice(folder.length).includes("/") || roots.some((root) => p.startsWith(root)));
+  const wanted = paths.filter((p) => p.startsWith(folder) && inScope(p) && KEPT.test(p) && !SKIPPED.test(p.slice(folder.length)) && !nested.some((f) => p.startsWith(f))).slice(0, MAXIMUM.files);
   const files = new Map();
   let bytes = 0;
   const queue = [...wanted];
   const work = async () => {
     for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-      const response = await get(`${RAW}/${owner}/${repo}/${at}/${path.split("/").map(encodeURIComponent).join("/")}`);
+      const response = await get(raw(path));
       if (!response.ok) throw new Error(`${path} answered ${response.status}`);
       const data = new Uint8Array(await response.arrayBuffer());
       bytes += data.length;
-      if (bytes > MAXIMUM.bytes) throw new Error(`the model is larger than ${MAXIMUM.bytes} bytes`);
+      if (bytes > limit) throw new Error(`the model is larger than ${limit} bytes`);
       files.set(path.slice(folder.length), data);
     }
   };
