@@ -27,6 +27,13 @@ jobs:
           npm install --no-save --no-package-lock --prefix frame/source playwright@1.62.1
           frame/source/node_modules/.bin/playwright install --with-deps chromium
           npm run test:frame
+      # The IDE the loop test runs is the one ide.json pins, fetched by label from where it is published. Kept between
+      # runs under its label, so a run asks the network only for a newly pinned IDE; the page still checks every file.
+      - name: Keep the pinned Prism IDE
+        uses: actions/cache@v4
+        with:
+          path: /tmp/holospace-real-ide
+          key: real-ide-${{ hashFiles('ide.json') }}
       - name: Install browsers
         run: |
           npm install -g playwright@1.56.1
