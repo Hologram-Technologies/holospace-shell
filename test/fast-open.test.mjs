@@ -41,7 +41,9 @@ test("the hashing module is the pinned one, and runs here", async () => {
 test("its digests are the vendored ones: every fixture, the kernel, and inputs of every awkward length", async () => {
   await ready;
   const inputs = [];
-  for (const name of await readdir(new URL("fixtures/", root))) inputs.push(await holo(name));
+  // Every holo, also one kept in a folder beside its model (fixtures/old-toolchain).
+  const names = (await readdir(new URL("fixtures/", root), { recursive: true })).map((name) => name.replaceAll("\\", "/"));
+  for (const name of names.filter((name) => name.endsWith(".holo")).sort()) inputs.push(await holo(name));
   inputs.push(await fromDisk(new URL("kernels/holospace-kernel.holo", root)));
   // Around the small-input cut, BLAKE3's chunks and blocks, and the module's 1 MiB window.
   for (const length of [0, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 4097, 65536, 1048575, 1048576, 1048577, 3 * 1048576 + 7]) {
