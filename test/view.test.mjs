@@ -271,6 +271,9 @@ test("a View's Prism ID requests go to the host with the app's name set by the s
   scope.dispatchEvent(message({ holospacePrism: 4, op: "workspaceKey" }));
   scope.dispatchEvent(message({ holospacePrism: 5, op: "verify", session: { app } }));
   scope.dispatchEvent(message({ holospacePrism: 6, op: "session" }, {}));
+  scope.dispatchEvent(message({ holospacePrism: 8, op: "details", keys: ["name", "birthDate"], why: "People see your name." }));
+  scope.dispatchEvent(message({ holospacePrism: 9, op: "details", keys: "name" }));
+  scope.dispatchEvent(message({ holospacePrism: 10, op: "details", keys: ["name"], why: "x".repeat(201) }));
   scope.dispatchEvent(message({ holospacePrism: 7, ok: true, value: "an answer is not a request" }));
   await settle();
   const by = Object.fromEntries(replies.map((r) => [r.holospacePrism, r]));
@@ -280,6 +283,9 @@ test("a View's Prism ID requests go to the host with the app's name set by the s
   assert.deepEqual([by[3].error, by[4].error, by[5].error], ["prism.data", "prism.request", "signature"]);
   assert.equal(asked.every((a) => a.app === app), true);
   assert.equal(by[6], undefined, "another window is not answered");
+  assert.equal(by[8].ok, true, "a request for details goes to the host");
+  assert.deepEqual(asked.find((a) => a.op === "details"), { op: "details", app, data: undefined, session: undefined, options: undefined, keys: ["name", "birthDate"], why: "People see your name." });
+  assert.deepEqual([by[9].error, by[10].error], ["prism.details", "prism.details"], "keys are a short list of names, and the reason is short");
   assert.equal(by[7], undefined, "an answer is never taken for a request");
   stop();
 });

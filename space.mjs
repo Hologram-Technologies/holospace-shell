@@ -58,11 +58,12 @@ if (embedded) addEventListener("message", (event) => {
   done(event.data);
 });
 // Not embedded, this page's own frame holds the visitor's Prism ID and answers for the app, by the same name.
-async function askOwnFrame(op, { app, data, session, options }) {
+async function askOwnFrame(op, { app, data, session, options, keys, why }) {
   dispatchEvent(new Event("scroll"));   // the app is being used: the frame, which loads its Prism ID on the visitor's first move on this page, takes it as one
   if (op === "session") return frame.sessionFor(app);
   if (op === "sign") return frame.signFor(app, data);
   if (op === "workspace") return frame.workspaceFor(app);
+  if (op === "details") return frame.detailsFor(app, state.app?.name ?? "", keys, why);
   if (op === "verify") return (await frame.panels()).verifySession(session, options);
   return frame.shadowRoot?.getElementById("account-panel")?.showPopover();
 }
@@ -294,7 +295,8 @@ async function begin() {
     serveOpens(view, opensFromView);
     // The visitor's Prism ID for the app: the host's when embedded, else this page's own frame's, once it has shown.
     const prism = embedded || (await framed, !!state.frame?.shown);
-    if (prism) servePrism(view, await hostedName(owner), embedded ? askHost : askOwnFrame);
+    // The app's name a request for details shows is the holospace's to say (a host may say its own), never the app's.
+    if (prism) servePrism(view, await hostedName(owner), embedded ? (op, fields) => askHost(op, { ...fields, title: state.app?.name ?? "" }) : askOwnFrame);
     // The View says it has loaded by its first height (sent on its page's load, styles and images in), from that
     // frame only: the app is then shown, and the host is told.
     const drawn = (event) => {

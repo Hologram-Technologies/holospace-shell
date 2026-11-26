@@ -49,7 +49,8 @@ test("embedded, the host's IDE control opens the IDE, asked from the framing win
 
 test("embedded, the app's Prism ID requests go to the host with the app's name, and answers come from the host alone", async () => {
   const space = await source("space.mjs");
-  assert.match(space, /if \(prism\) servePrism\(view, await hostedName\(owner\), embedded \? askHost : askOwnFrame\)/);
+  assert.match(space, /if \(prism\) servePrism\(view, await hostedName\(owner\), embedded \? \(op, fields\) => askHost\(op, \{ \.\.\.fields, title: state\.app\?\.name \?\? "" \}\) : askOwnFrame\)/);
+  assert.match(space, /if \(op === "details"\) return frame\.detailsFor\(app, state\.app\?\.name \?\? "", keys, why\);/, "the app's name is the holospace's to say");
   assert.match(space, /const prism = embedded \|\| \(await framed, !!state\.frame\?\.shown\);/, "not embedded, the page's own frame offers it once shown");
   assert.match(space, /viewDocument\(.*\{ local, prism \}\)/);
   assert.match(space, /event\.source !== window\.parent[^\n]*!\("ok" in event\.data\)/, "a reply is taken from the framing window only");

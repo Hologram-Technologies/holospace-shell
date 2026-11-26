@@ -76,6 +76,7 @@ const SHIM = `(() => {
     sign: (data) => prismAsk("sign", { data }),
     verify: (session, options) => prismAsk("verify", { session, options }),
     workspace: () => prismAsk("workspace", {}),
+    details: (keys, why) => prismAsk("details", { keys, why }),
     panel: () => prismAsk("panel", {}),
   }) : undefined;
   globalThis.holospace = Object.freeze({ prism, store: Object.freeze({
@@ -363,20 +364,22 @@ export async function hostedName(identity) {
  * The shell's side of a View's Prism ID: { holospacePrism, op, data, session, options } from that frame's window,
  * passed to `ask(op, fields)` with the app's name (`app`, from hostedName) set here, never by the View. Ops: session
  * (the app's account and delegation), sign (bytes signed with the app's session key), verify (a session checked),
- * workspace (the app's own 32-byte workspace key, derived for it), panel (the Prism ID panel). Returns the remover.
+ * workspace (the app's own 32-byte workspace key, derived for it), details (the visitor's details the app asks for by key,
+ * answered by the visitor in the Prism ID panel: only what they share), panel (the Prism ID panel). Returns the remover.
  */
 export function servePrism(frame, app, ask) {
-  const OPS = new Set(["session", "sign", "verify", "workspace", "panel"]);
+  const OPS = new Set(["session", "sign", "verify", "workspace", "details", "panel"]);
   const onMessage = async (event) => {
     if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null || "ok" in event.data) return;
     const id = event.data.holospacePrism;
     if (!Number.isSafeInteger(id)) return;
     const reply = (message) => frame.contentWindow?.postMessage({ holospacePrism: id, ...message }, "*");
     try {
-      const { op, data, session, options } = event.data;
+      const { op, data, session, options, keys, why } = event.data;
       if (!OPS.has(op)) throw Object.assign(new Error("prism.request"), { code: "prism.request" });
       if (op === "sign" && !(data instanceof Uint8Array)) throw Object.assign(new Error("prism.data"), { code: "prism.data" });
-      reply({ ok: true, value: (await ask(op, { app, data, session, options })) ?? null });
+      if (op === "details" && !(Array.isArray(keys) && keys.length <= 8 && keys.every((key) => typeof key === "string" && key.length <= 32) && (why === undefined || (typeof why === "string" && why.length <= 200)))) throw Object.assign(new Error("prism.details"), { code: "prism.details" });
+      reply({ ok: true, value: (await ask(op, { app, data, session, options, keys, why })) ?? null });
     } catch (error) {
       try { reply({ ok: false, error: error?.code ?? error?.name ?? "refused" }); } catch { /* the frame has gone */ }
     }
