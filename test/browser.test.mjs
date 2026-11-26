@@ -67,12 +67,28 @@ async function realIdeFile(path) {
   if (!path.startsWith(realIde.store) || !hex) throw new Error("not a file of the store");
   const kept = join(realIde.kept, hex);
   try { return await readFile(kept); } catch { /* not kept yet */ }
-  const response = await fetch(realIde.upstream + hex);
-  if (!response.ok) throw new Error(`${realIde.upstream}${hex} answered ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  await mkdir(realIde.kept, { recursive: true });
-  await writeFile(kept, bytes);
-  return bytes;
+  if (!realIdeFetches.has(hex)) realIdeFetches.set(hex, fetchRealIdeFile(hex, kept).finally(() => realIdeFetches.delete(hex)));
+  return realIdeFetches.get(hex);
+}
+// One fetch per file at a time. The store is GitHub Pages, which now and then answers a file it holds with an error (a
+// CI run saw a 404 for a file that answered 200 minutes later), so an answer that is not the file is asked again, a
+// few times, before the test is told. What is kept is still held to its label by the page, never trusted here.
+const realIdeFetches = new Map();
+async function fetchRealIdeFile(hex, kept) {
+  let last;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, 500 * 2 ** attempt));
+    try {
+      const response = await fetch(realIde.upstream + hex);
+      if (!response.ok) { last = `answered ${response.status}`; continue; }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await mkdir(realIde.kept, { recursive: true });
+      await writeFile(kept, bytes);
+      return bytes;
+    } catch (error) { last = String(error?.message ?? error); }
+  }
+  console.log(`# ${realIde.upstream}${hex}: ${last} after 5 tries`);
+  throw new Error(`${realIde.upstream}${hex} ${last}`);
 }
 
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
@@ -1732,10 +1748,16 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const m = window.prismModel;
         m.setText(m.text().replaceAll('(prim utf8_encode "invalid request" : Bytes)', '(prim utf8_encode "bad request" : Bytes)').replaceAll("response := 0x696e76616c69642072657175657374}", "response := 0x6261642072657175657374}"));
       });
+      // The app is asked once after each build the holospace takes, not on a timer: every request is a fresh instance
+      // of the guest, and asking every half second until the build landed kept hundreds of instances' memory waiting
+      // for collection, which ran Chromium out of WebAssembly memory on CI.
       const deadline = Date.now() + 300000;
-      while ((await ask()) !== "bad request") {
-        assert.ok(Date.now() < deadline, `the running app never answered by the edited rule: ${JSON.stringify(await page.evaluate(() => window.holospace.replaced))}`);
-        await page.waitForTimeout(500);
+      for (let seen = 0; ; ) {
+        const timeout = deadline - Date.now();
+        assert.ok(timeout > 0, `the running app never answered by the edited rule: ${JSON.stringify(await page.evaluate(() => window.holospace.replaced))}`);
+        await page.waitForFunction((count) => window.holospace.replaced.length > count, seen, { timeout });
+        seen = await page.evaluate(() => window.holospace.replaced.length);
+        if ((await ask()) === "bad request") break;
       }
       const replaced = await page.evaluate(() => window.holospace.replaced.map((r) => ({ replaced: r.replaced, started: r.started === true, proved: r.judged?.reproved?.passed === true })));
       assert.ok(replaced.every((r) => r.replaced && r.proved), JSON.stringify(replaced));
