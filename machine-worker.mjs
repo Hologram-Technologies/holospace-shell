@@ -81,6 +81,8 @@ function pumpNet() {
 }
 // A machine resumed by name: what its pieces cost (machine-pieces.mjs).
 let lazyStats = null;
+// How the machine has been run: milliseconds inside the emulator, slices, and slices that ended idle.
+const runStats = { ms: 0, slices: 0, idle: 0 };
 
 // Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
 // starved. The yield is a message to this worker itself, which no browser delays the way it delays a
@@ -114,6 +116,9 @@ function pump() {
   const halted = state === 2;
   pumpNet();
   const took = performance.now() - started;
+  runStats.ms += took;
+  runStats.slices++;
+  if (state === 1) runStats.idle++;
   // Aim the next slice at SLICE_MS, whatever this device's speed; a slice cut short by idleness says
   // nothing of the speed.
   if (state === 0 && took > 0.1) budget = Math.max(50_000, Math.min(20_000_000, Math.round((budget * SLICE_MS) / took)));
@@ -203,7 +208,7 @@ const handlers = {
   /** How a machine resumed by name is getting on: what arrived, how, and what is still absent. */
   lazyStatus() {
     const blocks = machine?.blockStats ? JSON.parse(machine.blockStats()) : null;
-    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null, net: net?.stats ?? null, blocks };
+    return { ...(lazyStats ?? {}), absent: machine?.absentPages?.() ?? null, net: net?.stats ?? null, blocks, run: { ...runStats, ms: Math.round(runStats.ms), insns: machine?.insns?.() ?? null } };
   },
   /** The page's answer to a fetch out: { status, body } or null. */
   fetchedOut({ fid, answer }) {

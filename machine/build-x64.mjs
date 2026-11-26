@@ -147,10 +147,23 @@ export async function buildX64(base, { pinning = false } = {}) {
     machine.feed_input(enc.encode("ip link set eth0 up && udhcpc -i eth0 -q -n >/dev/null 2>&1; echo net-$?\n"));
     await until("the network", mark, (o) => /net-0[^]*\n[^\n]*# $/.test(o));
     mark = out.length;
-    const repos = x64.mirror.repos.map((r) => `${x64.mirror.base.replace(/^https:/, "http:")}/${r}`).join("\\n");
+    const http = (r) => `${x64.mirror.base.replace(/^https:/, "http:")}/${r}`;
+    // Configured: the repositories apk reads on every run (x64.mirror.configured, main). apk parses every
+    // configured index each time, and community's is four times main's, so it is there on request:
+    // apk-community runs apk with community added for that one command.
+    const configured = x64.mirror.configured ?? x64.mirror.repos;
+    const extra = x64.mirror.repos.filter((r) => !configured.includes(r));
+    const repos = configured.map(http).join("\\n");
     machine.feed_input(enc.encode(`printf '${repos}\\n' >> /etc/apk/repositories && apk update >/dev/null 2>&1; echo apk-$?\n`));
     await until("apk's index", mark, (o) => /apk-\d+[^]*\n[^\n]*# $/.test(o));
     if (!/apk-0/.test(out.slice(mark))) throw new Error("apk update failed:\n" + out.slice(mark - 200) + "\n" + JSON.stringify(net?.stats));
+    if (extra.length) {
+      mark = out.length;
+      const flags = extra.map((r) => `--repository ${http(r)}`).join(" ");
+      machine.feed_input(enc.encode(`printf '#!/bin/sh\\n# apk, with %s added for this one command.\\nexec apk ${flags} "$@"\\n' '${extra.join(" ")}' > /usr/local/bin/apk-community && chmod +x /usr/local/bin/apk-community && apk-community update >/dev/null 2>&1; echo extra-$?\n`));
+      await until("the other repositories' index", mark, (o) => /extra-\d+[^]*\n[^\n]*# $/.test(o));
+      if (!/extra-0/.test(out.slice(mark))) throw new Error("apk-community update failed:\n" + out.slice(mark - 200));
+    }
     console.log(`x86-64: apk's index fetched through the machine's network (${JSON.stringify(net?.stats)})`);
   }
   // The kernel's own notes (a process's stack depth, and the like) would land in the visitor's terminal
