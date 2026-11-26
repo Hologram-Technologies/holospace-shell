@@ -28,3 +28,34 @@ test("a short command line answers as before, and an echo still arriving is wait
   // A line rewritten in place (a carriage return alone) still shows only what was written last.
   assert.equal(plain("10%\r55%\r100%\r\n"), "100%\n");
 });
+
+// A record that names its startup parts gzipped as well: the gzipped ones are fetched, unpacked and held to the
+// parts' own labels; a gzipped part that unpacks to other bytes is refused; a catalog lists its machines.
+test("a machine's gzipped parts are unpacked and held to their own labels, and a catalog lists its machines", async () => {
+  const { gzipSync } = await import("node:zlib");
+  const { labelOf } = await import("../store.mjs");
+  const objects = new Map();
+  const put = (bytes) => { const b = new Uint8Array(bytes); const l = labelOf(b); objects.set(l.slice(7), b); return l; };
+  const enc = new TextEncoder();
+  const module = enc.encode("export default 1;"), wasm = new Uint8Array(4096).fill(7), hot = new Uint8Array(8192).fill(3);
+  const record = {
+    arch: "x86_64", schema: "holospace/machine/2", prompt: "# ",
+    emulator: { module: put(module), wasm: put(wasm), gz: { module: put(gzipSync(module)), wasm: put(gzipSync(wasm)) } },
+    named: { manifest: put(enc.encode("manifest")), hot: { index: put(new Uint8Array(32)), pack: labelOf(hot), gz: put(gzipSync(hot)) } },
+  };
+  const name = put(enc.encode(JSON.stringify(record)));
+  const fetchBytes = async (url) => { const hex = url.slice(url.lastIndexOf("/") + 1); if (!objects.has(hex)) throw new Error(`no ${hex}`); return objects.get(hex); };
+  const { fetchMachine } = await import("../machine-app.mjs");
+  const parts = await fetchMachine(name, { from: "https://example.invalid/kappa/", fetchBytes });
+  assert.deepEqual(parts.wasm, wasm);
+  assert.deepEqual(parts.module, module);
+  assert.deepEqual(parts.packs[labelOf(hot)], hot);
+  // The raw hot pack was never fetched: only its gzipped form is published here.
+  assert.equal(objects.has(labelOf(hot).slice(7)), false);
+
+  const lying = { ...record, named: { ...record.named, hot: { ...record.named.hot, gz: put(gzipSync(new Uint8Array(8192).fill(4))) } } };
+  await assert.rejects(fetchMachine(put(enc.encode(JSON.stringify(lying))), { from: "https://example.invalid/kappa/", fetchBytes }), (e) => e.code === "machine.altered");
+
+  const catalog = put(enc.encode(JSON.stringify({ schema: "holospace/machines/1", machines: [{ id: "a", name: "A", line: "first", machine: name }] })));
+  assert.deepEqual(await fetchMachine(catalog, { from: "https://example.invalid/kappa/", fetchBytes }), { catalog: [{ id: "a", name: "A", line: "first", machine: name }] });
+});

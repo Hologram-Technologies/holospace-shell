@@ -42,6 +42,15 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
     if (labelOf(bytes) !== label) refuse("machine.altered", `the machine's ${what} at ${from} is ${labelOf(bytes)}, not ${label}`);
     return bytes;
   };
+  // A part the record also names gzipped (`zipped`): that is fetched, checked, unpacked, and the unpacked bytes
+  // checked against the part's own label. A record without it is fetched as before.
+  const unzipped = async (label, zipped, what) => {
+    if (!zipped) return byLabel(label, what);
+    const packed = await byLabel(zipped, `${what} (gzipped)`);
+    const bytes = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    if (labelOf(bytes) !== label) refuse("machine.altered", `the machine's ${what}, unpacked, is ${labelOf(bytes)}, not ${label}`);
+    return bytes;
+  };
   const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await byLabel(name, "record")));
   // A catalog (holospace/machines/1): the machines the app offers, each by its label, for the visitor to pick.
   if (record?.schema === "holospace/machines/1") {
@@ -55,10 +64,11 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
   // machine fetches the rest as it reaches it (machine-pieces.mjs).
   if (byName && record.named) {
     const early = [record.named.hot?.index, record.named.hot?.pack, record.named.warm?.index].filter(Boolean);
-    const [module, wasm, manifest, ...packs] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.named.manifest, "manifest"), ...early.map((l) => byLabel(l, "hot pack"))]);
+    const zipped = { [record.named.hot?.pack]: record.named.hot?.gz };
+    const [module, wasm, manifest, ...packs] = await Promise.all([unzipped(record.emulator?.module, record.emulator?.gz?.module, "emulator module"), unzipped(record.emulator?.wasm, record.emulator?.gz?.wasm, "emulator"), byLabel(record.named.manifest, "manifest"), ...early.map((l) => unzipped(l, zipped[l], "hot pack"))]);
     return { record, module, wasm, manifest, packs: Object.fromEntries(early.map((l, i) => [l, packs[i]])), from, fetchMs: Math.round(performance.now() - started), checkMs: 0 };
   }
-  const [module, wasm, packed] = await Promise.all([byLabel(record.emulator?.module, "emulator module"), byLabel(record.emulator?.wasm, "emulator"), byLabel(record.snapshot?.packed, "snapshot")]);
+  const [module, wasm, packed] = await Promise.all([unzipped(record.emulator?.module, record.emulator?.gz?.module, "emulator module"), unzipped(record.emulator?.wasm, record.emulator?.gz?.wasm, "emulator"), byLabel(record.snapshot?.packed, "snapshot")]);
   const fetched = performance.now();
   const snapshot = new Uint8Array(await new Response(new Response(packed).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
   const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", snapshot)), (b) => b.toString(16).padStart(2, "0")).join("");

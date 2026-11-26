@@ -440,7 +440,11 @@ async function namedForm(emulator, machine, dec, enc, mirror, screen = null) {
 async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null, display = null }) {
   await mkdir(at("./dist/kappa"), { recursive: true });
   const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
-  const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/2", snapshot: { bytes, packed: await put(packed), sha256: whole } };
+  // What a page fetches whole before the machine runs is also published gzipped (`gz`: the label of each
+  // gzipped, beside the label of its bytes): an IPFS gateway serves files as they are, and the emulator and the
+  // hot pack shrink to a quarter. A page takes the gzipped one when it can, and checks both labels.
+  const gz = async (content) => put(gzipSync(content, { level: 9 }));
+  const record = { arch, emulator: { gz: { module: await gz(module), wasm: await gz(wasm) }, module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/2", snapshot: { bytes, packed: await put(packed), sha256: whole } };
   // The apk mirror the machine's network serves from (mirror-x64.mjs).
   if (mirror) record.mirror = mirror;
   // A machine with a screen: the page draws it on a canvas and hands it the keyboard and pointer.
@@ -458,7 +462,7 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
         indexRaw: label(named.compiled.index),
       };
     }
-    record.named = { manifest: await put(named.manifest), hot: { index: await put(named.hotIndex), pack: await put(named.hotPack) }, warm: { index: await put(named.warmIndex), pack: await put(named.warmPack) }, cold, piece: 4096, perPack: PACK_PIECES };
+    record.named = { manifest: await put(named.manifest), hot: { gz: await gz(named.hotPack), index: await put(named.hotIndex), pack: await put(named.hotPack) }, warm: { index: await put(named.warmIndex), pack: await put(named.warmPack) }, cold, piece: 4096, perPack: PACK_PIECES };
   }
   const canonical = (value) => (Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}` : JSON.stringify(value));
   return put(Buffer.from(canonical(record), "utf8"));
