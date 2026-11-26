@@ -85,6 +85,7 @@
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
   </section>
 </main>
-<script type="module" src="./space.mjs"></script>
+<!-- The page as one module (bundle.mjs). A checkout that has not built it runs space.mjs and its imports as they are. -->
+<script type="module">import("./space.bundle.mjs").catch((error) => (error instanceof TypeError && /module|fetch/i.test(error.message) ? import("./space.mjs") : Promise.reject(error)));</script>
 </body>
 </html>

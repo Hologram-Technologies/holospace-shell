@@ -75,7 +75,7 @@ function askHost(op, fields) {
   });
 }
 
-const framed = embedded ? embed() : loadFrame().then(
+const framed = embedded ? embed() : loadFrame(new URL("./frame/published/", location.href)).then(
   () => { document.body.prepend(frame); document.documentElement.classList.add("framed"); state.frame = { shown: true }; },
   (error) => { state.frame = { shown: false, error: error?.code ?? "frame.failed", message: String(error?.message ?? error) }; },
 );
@@ -144,7 +144,9 @@ const early = LABEL.test(asked.get("app") ?? "") && asked.get("holo")
   ? fetch(new URL(asked.get("holo"), location.href)).then((response) => (response.ok ? response.arrayBuffer() : null)).catch(() => null)
   : null;
 
-if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {});
+// The service worker keeps this page and Prism IDE's files. Opening an app needs neither, so it does not wait for it: on a first visit
+// the worker's install (every file of the release, kept ahead) would otherwise come before the app. Only the IDE waits for it.
+const worker = "serviceWorker" in navigator ? navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {}) : Promise.resolve();
 
 async function begin() {
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
@@ -417,6 +419,7 @@ async function begin() {
           state.source = { error: String(error?.message ?? error) };
         }
       }
+      await worker;   // the IDE's files are served by the service worker
       const ide = await openIde({ label: chosen.label, source: chosen.source, byLabel: chosen.byLabel });
       serveAdmissions(ide);
       // What this browser holds is checked again before any of it is opened.

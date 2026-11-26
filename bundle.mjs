@@ -61,8 +61,9 @@ for (const path of Object.keys(probe.metafile.inputs).sort()) sources.push([rela
 const build = labelOf(new TextEncoder().encode(JSON.stringify({ schema: "holospace/build/1", sources })));
 const define = { HOLOSPACE_BUILD: JSON.stringify(build) };
 
-// Two bundles: the shell page's worker, and the library another page imports in one request.
-for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["holospace.mjs", "holospace.bundle.mjs"], ["store-worker.mjs", "store-worker.bundle.mjs"], ["session-worker.mjs", "session-worker.bundle.mjs"]]) {
+// The bundles: the shell page's worker; space.html's page (space.mjs and all it imports, one request where there were about seventy,
+// each a step deeper than the last); the library another page imports in one request; and the workers the library starts.
+for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["space.mjs", "space.bundle.mjs"], ["holospace.mjs", "holospace.bundle.mjs"], ["store-worker.mjs", "store-worker.bundle.mjs"], ["session-worker.mjs", "session-worker.bundle.mjs"]]) {
   await esbuild.build(options(entry, out, define));
 }
 
