@@ -219,139 +219,215 @@
       "id": "freedos",
       "name": "FreeDOS",
       "line": "FreeDOS 1.x, the free DOS",
-      "from": "pc-freedos"
+      "from": "pc-freedos",
+      "source": [
+        "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/kernel/2040/ke2040s.zip",
+        "https://github.com/FDOS/freecom/releases/tag/com082pl3"
+      ],
+      "license": "GPL-2.0-or-later"
     },
     {
       "id": "elks",
       "name": "ELKS",
       "line": "Linux for 8086 PCs",
-      "from": "pc-elks"
+      "from": "pc-elks",
+      "source": [
+        "https://github.com/ghaerr/elks/releases/tag/v0.7.0"
+      ],
+      "license": "GPL-2.0-only"
     },
     {
       "id": "mikeos",
       "name": "MikeOS",
       "line": "A hobby OS in assembly",
-      "from": "pc-mikeos"
+      "from": "pc-mikeos",
+      "source": [
+        "https://mikeos.sourceforge.net/mikeos-4.7.0.zip"
+      ],
+      "license": "BSD-3-Clause"
     },
     {
       "id": "linux26",
       "name": "Linux 2.6",
       "line": "32-bit Linux 2.6 at a shell",
-      "from": "pc-linux26"
+      "from": "pc-linux26",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v2.6/longterm/v2.6.34/linux-2.6.34.14.tar.xz",
+        "https://busybox.net/downloads/busybox-1.21.1.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
     },
     {
       "id": "linux3",
       "name": "Linux 3",
       "line": "32-bit Linux 3 at a shell",
-      "from": "pc-linux3"
-    },
-    {
-      "id": "invaders",
-      "name": "Invaders",
-      "line": "A boot-sector game, played with Shift, Ctrl and Alt",
-      "from": "pc-invaders"
+      "from": "pc-linux3",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.18.tar.xz",
+        "https://busybox.net/downloads/busybox-1.24.1.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
     },
     {
       "id": "floppybird",
       "name": "Floppy Bird",
       "line": "A boot-floppy game",
-      "from": "pc-floppybird"
-    },
-    {
-      "id": "pillman",
-      "name": "Pillman",
-      "line": "A boot-sector game",
-      "from": "pc-pillman"
+      "from": "pc-floppybird",
+      "source": [
+        "https://github.com/icebreaker/floppybird"
+      ],
+      "license": "MIT"
     },
     {
       "id": "msdos4",
       "name": "MS-DOS 4",
       "line": "Microsoft MS-DOS 4.00, open-sourced under the MIT license",
-      "from": "pc-msdos4"
+      "from": "pc-msdos4",
+      "source": [
+        "https://github.com/microsoft/MS-DOS/tree/main/v4.0"
+      ],
+      "license": "MIT"
     },
     {
       "id": "pcmos",
       "name": "PC-MOS/386",
       "line": "A multi-user DOS from 1987, now under the GPL",
-      "from": "pc-pcmos"
+      "from": "pc-pcmos",
+      "source": [
+        "https://github.com/roelandjansen/pcmos386v501"
+      ],
+      "license": "GPL-3.0"
     },
     {
       "id": "linux4",
       "name": "Linux 4",
       "line": "A small 32-bit Linux 4 system with a shell",
-      "from": "pc-linux4"
+      "from": "pc-linux4",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.16.13.tar.xz",
+        "https://busybox.net/downloads/busybox-1.28.4.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
     },
     {
       "id": "bootbasic",
       "name": "bootBASIC",
       "line": "BASIC in a 512-byte boot sector",
-      "from": "pc-bootbasic"
+      "from": "pc-bootbasic",
+      "source": [
+        "https://github.com/nanochess/bootBASIC"
+      ],
+      "license": "BSD-2-Clause"
     },
     {
       "id": "bootos",
       "name": "bootOS",
       "line": "A whole operating system in a 512-byte boot sector",
-      "from": "pc-bootos"
+      "from": "pc-bootos",
+      "source": [
+        "https://github.com/nanochess/bootOS"
+      ],
+      "license": "BSD-2-Clause"
     },
     {
       "id": "bootchess",
       "name": "BootChess",
       "line": "Chess in a 512-byte boot sector",
-      "from": "pc-bootchess"
+      "from": "pc-bootchess",
+      "source": [
+        "https://github.com/Alex-PaulinePoudade/Chess"
+      ],
+      "license": "WTFPL"
     },
     {
       "id": "sectorforth",
       "name": "sectorforth",
       "line": "A Forth in a 512-byte boot sector",
-      "from": "pc-sectorforth"
+      "from": "pc-sectorforth",
+      "source": [
+        "https://github.com/cesarblum/sectorforth"
+      ],
+      "license": "MIT"
     },
     {
       "id": "sectorlisp",
       "name": "SectorLISP",
       "line": "LISP in a 512-byte boot sector",
-      "from": "pc-sectorlisp"
+      "from": "pc-sectorlisp",
+      "source": [
+        "https://github.com/jart/sectorlisp"
+      ],
+      "license": "ISC"
     },
     {
       "id": "newos",
       "name": "NewOS",
       "line": "Travis Geiselbrecht's NewOS kernel at its shell",
-      "from": "pc-newos"
+      "from": "pc-newos",
+      "source": [
+        "https://github.com/travisg/newos"
+      ],
+      "license": "BSD-3-Clause"
     },
     {
       "id": "dino",
       "name": "Dino",
       "line": "The offline dinosaur runner in a boot sector; Space to jump",
-      "from": "pc-dino"
+      "from": "pc-dino",
+      "source": [
+        "https://github.com/franeklubi/dino"
+      ],
+      "license": "MIT"
     },
     {
       "id": "bootlogo",
       "name": "bootLogo",
       "line": "Logo turtle graphics in a 512-byte boot sector",
-      "from": "pc-bootlogo"
+      "from": "pc-bootlogo",
+      "source": [
+        "https://github.com/nanochess/bootLogo"
+      ],
+      "license": "BSD-2-Clause"
     },
     {
       "id": "mcp",
       "name": "MCP",
       "line": "A DOS-like hobby system at its prompt",
-      "from": "pc-mcp"
+      "from": "pc-mcp",
+      "source": [
+        "https://github.com/ybuzoku/MCP"
+      ],
+      "license": "BSD-3-Clause"
     },
     {
       "id": "nopeos",
       "name": "NOPE OS",
       "line": "Tiny BASIC on a bare kernel",
-      "from": "pc-nopeos"
+      "from": "pc-nopeos",
+      "source": [
+        "https://github.com/d99kris/nopeos/releases/tag/v0.1"
+      ],
+      "license": "GPL-2.0"
     },
     {
       "id": "boneos",
       "name": "BoneOS",
       "line": "A small Unix-like hobby OS at a root shell",
-      "from": "pc-boneos"
+      "from": "pc-boneos",
+      "source": [
+        "https://github.com/Bone-Project/BoneOS/releases/tag/v0.0.3"
+      ],
+      "license": "GPL-3.0"
     },
     {
       "id": "chip4504",
       "name": "CHIP4504",
       "line": "A CHIP-8 game machine booted from a floppy",
-      "from": "pc-chip4504"
+      "from": "pc-chip4504",
+      "source": [
+        "https://github.com/RelativisticMechanic/chip4504"
+      ],
+      "license": "BSD-2-Clause"
     }
   ],
   "pc": {
@@ -497,30 +573,6 @@
         }
       },
       {
-        "id": "invaders",
-        "app": "invaders",
-        "file": "invaders.img",
-        "drive": "floppy",
-        "ram": 32,
-        "bytes": 512,
-        "sha256": "417d2efe987427af42dcc5b225293dcdb8229337dcc677d0a094c9f5f8f5f03d",
-        "name": "Invaders",
-        "line": "A boot-sector game, played with Shift, Ctrl and Alt",
-        "boot": [
-          {
-            "wait": 3000
-          }
-        ],
-        "check": {
-          "keys": "{ctrl}",
-          "hold": 300
-        },
-        "snapshot": {
-          "sha256": "4a3df90f56b0d797abe36cdc2c540913af4bdb88729bc2ef7fdae04c6e4da4d2",
-          "bytes": 318978
-        }
-      },
-      {
         "id": "floppybird",
         "app": "floppybird",
         "file": "floppybird.img",
@@ -542,30 +594,6 @@
         "snapshot": {
           "sha256": "76ce1e8d30de6b30c7e94e4239b6e48cd80f5505b23abce2fdddec3df0cf3003",
           "bytes": 470700
-        }
-      },
-      {
-        "id": "pillman",
-        "app": "pillman",
-        "file": "pillman.img",
-        "drive": "floppy",
-        "ram": 32,
-        "bytes": 512,
-        "sha256": "3f944db287ecd8beca93c65cd4986ba0a3c155025c9e15cc05372038c3a8e98c",
-        "name": "Pillman",
-        "line": "A boot-sector game",
-        "boot": [
-          {
-            "wait": 3000
-          }
-        ],
-        "check": {
-          "keys": "{right}",
-          "hold": 300
-        },
-        "snapshot": {
-          "sha256": "fc6d9309caa1578ed396252d1d668168dd07fa0dae2ebc1f0033d52d628ba712",
-          "bytes": 364045
         }
       },
       {
