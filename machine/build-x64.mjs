@@ -437,7 +437,7 @@ async function namedForm(emulator, machine, dec, enc, mirror, screen = null) {
   };
 }
 
-async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null, display = null }) {
+export async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null, display = null }) {
   await mkdir(at("./dist/kappa"), { recursive: true });
   const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
   // What a page fetches whole before the machine runs is also published gzipped (`gz`: the label of each
