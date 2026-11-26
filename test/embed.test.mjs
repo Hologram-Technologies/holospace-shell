@@ -10,7 +10,7 @@ test("embedded only when the link asks for it and the page is framed", async () 
   const space = await source("space.mjs");
   assert.match(space, /const embedded = new URLSearchParams\(location\.hash\.slice\(1\)\)\.get\("embed"\) === "1" && window\.parent !== window;/);
   // Embedded, the frame is never loaded or drawn; otherwise it is, as before.
-  assert.match(space, /const framed = embedded \? embed\(\) : loadFrame\(\)\.then\(/);
+  assert.match(space, /const framed = embedded \? embed\(\) : loadFrame\(new URL\("\.\/frame\/published\/", location\.href\)\)\.then\(/);
 });
 
 test("the host's theme is taken from the framing window alone, and only a known theme", async () => {
@@ -54,4 +54,14 @@ test("embedded, the app's Prism ID requests go to the host with the app's name, 
   assert.match(space, /const prism = embedded \|\| \(await framed, !!state\.frame\?\.shown\);/, "not embedded, the page's own frame offers it once shown");
   assert.match(space, /viewDocument\(.*\{ local, prism \}\)/);
   assert.match(space, /event\.source !== window\.parent[^\n]*!\("ok" in event\.data\)/, "a reply is taken from the framing window only");
+});
+
+test("the page is one module, and opening an app waits for no service worker", async () => {
+  const html = await source("space.html");
+  assert.match(html, /import\("\.\/space\.bundle\.mjs"\)\.catch\(/, "space.html loads the page's bundle");
+  assert.match(html, /import\("\.\/space\.mjs"\)/, "and a checkout without it the page's modules");
+  const space = await source("space.mjs");
+  assert.doesNotMatch(space, /await navigator\.serviceWorker/, "nothing before the app waits for the worker");
+  assert.match(space, /await worker;\s*\/\/ the IDE's files are served by the service worker\n\s*const ide = await openIde\(/, "only the IDE does");
+  assert.match(await source("bundle.mjs"), /\["space\.mjs", "space\.bundle\.mjs"\]/);
 });
