@@ -52,6 +52,7 @@ if (embedded) addEventListener("message", (event) => {
 });
 // Not embedded, this page's own frame holds the visitor's Prism ID and answers for the app, by the same name.
 async function askOwnFrame(op, { app, data, session, options }) {
+  dispatchEvent(new Event("scroll"));   // the app is being used: the frame, which loads its Prism ID on the visitor's first move on this page, takes it as one
   if (op === "session") return frame.sessionFor(app);
   if (op === "sign") return frame.signFor(app, data);
   if (op === "workspace") return frame.workspaceFor(app);
