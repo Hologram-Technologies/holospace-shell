@@ -85,11 +85,11 @@
     "files": {
       "emulator.mjs": {
         "path": "pkg/holospaces_web.js",
-        "sha256": "a1bd0f74489fd7fec3ff7e694a9d2baedd1075ee0dc065c0d832ea6863f79bcd"
+        "sha256": "ce189121953e8902d21a84ad5cca371516bac9b02983fa78f055c5d772dbeed8"
       },
       "emulator.wasm": {
         "path": "pkg/holospaces_web_bg.wasm",
-        "sha256": "0ef7c4083b26efb896fde4643010f169e6b184eee92b57fab778e58e612275ff"
+        "sha256": "2fe789e5cbb8712c00f95e19c95c9c866a73adbe70bcf7fa4f7f989c4ee1ba72"
       },
       "alpine.iso": {
         "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
@@ -97,8 +97,8 @@
       }
     },
     "snapshot": {
-      "sha256": "4244dcfa3209b2d92566e4a21770bc36ff774624b290e0ec92544dcfd2e75691",
-      "bytes": 179513646,
+      "sha256": "fca2a6e0cfcb1ccae7b708b3c98dea020504a4396cabeae3b1c974dd334d40f7",
+      "bytes": 179513649,
       "instructions": 8680000000
     },
     "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 virtio_mmio.device=0x200@0xd0000400:12 random.trust_cpu=on init_on_free=1",
@@ -137,6 +137,69 @@
       "configured": [
         "main"
       ]
+    }
+  },
+  "x64desktop": {
+    "comment": "The x64 machine with a screen: the same Alpine, booted by machine/build-x64.mjs --desktop with 1 GiB of RAM, a bochs-display (1024x768) and a virtio keyboard and tablet. Xfce is installed from the mirror (these packages are added to x64.mirror.packages for it), Xorg is configured for modesetting on the bochs DRM device with the evdev keyboard and tablet, startxfce4 runs on vt1, and the snapshot is taken once the desktop has covered the screen and run settle more instructions. Everything else (the emulator, the ISO, the mirror's indexes, the cmdline) is x64's.",
+    "ram": 1073741824,
+    "width": 1024,
+    "height": 768,
+    "packages": [
+      "xorg-server",
+      "xf86-input-evdev",
+      "xinit",
+      "xfwm4",
+      "xfce4-panel",
+      "xfce4-session",
+      "xfdesktop",
+      "xfce4-settings",
+      "thunar",
+      "xfce4-terminal",
+      "dbus-x11",
+      "font-dejavu",
+      "adwaita-icon-theme"
+    ],
+    "xorg": [
+      "Section \"ServerFlags\"",
+      " Option \"AutoAddDevices\" \"false\"",
+      " Option \"AutoAddGPU\" \"false\"",
+      "EndSection",
+      "Section \"Module\"",
+      " Disable \"glx\"",
+      "EndSection",
+      "Section \"Device\"",
+      " Identifier \"screen0\"",
+      " Driver \"modesetting\"",
+      " Option \"kmsdev\" \"/dev/dri/card0\"",
+      " Option \"AccelMethod\" \"none\"",
+      "EndSection",
+      "Section \"InputDevice\"",
+      " Identifier \"kbd\"",
+      " Driver \"evdev\"",
+      " Option \"Device\" \"/dev/input/event0\"",
+      "EndSection",
+      "Section \"InputDevice\"",
+      " Identifier \"tablet\"",
+      " Driver \"evdev\"",
+      " Option \"Device\" \"/dev/input/event1\"",
+      "EndSection",
+      "Section \"ServerLayout\"",
+      " Identifier \"holospace\"",
+      " Screen \"screen\"",
+      " InputDevice \"kbd\" \"CoreKeyboard\"",
+      " InputDevice \"tablet\" \"CorePointer\"",
+      "EndSection",
+      "Section \"Screen\"",
+      " Identifier \"screen\"",
+      " Device \"screen0\"",
+      "EndSection"
+    ],
+    "start": "startx /usr/bin/startxfce4 -- :0 vt1",
+    "settle": 10000000000,
+    "snapshot": {
+      "sha256": "52917ce77333fd9e0f7af0b55a11b9e15543e9861ae8ccce4a4c31831207c7ab",
+      "bytes": 707594542,
+      "instructions": 91488000000
     }
   }
 }

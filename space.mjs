@@ -20,6 +20,7 @@ import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
 import { fetchMachine, machineOf, startMachine } from "./machine-app.mjs";
+import { attachDisplay } from "./machine-display.mjs";
 import { routerFetch } from "./router-extension.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -163,6 +164,17 @@ async function begin() {
     say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
     addEventListener("pagehide", () => machine.stop());
     window.holospace.machineStatus = () => machine.lazyStatus();
+    // A machine with a display (its record says so, or #display): its screen drawn here once it shows
+    // something, its keyboard and tablet the canvas's own.
+    if (parts.record.display || asked.has("display")) {
+      const screen = attachDisplay($("screen"), machine.display, { onFrame: (frame) => {
+        if (!$("display-mount").hidden) return;
+        $("display-mount").hidden = false;
+        document.documentElement.classList.add("display");
+        state.machine.display = { width: frame.width, height: frame.height };
+      } });
+      addEventListener("pagehide", () => screen.stop());
+    }
   }
   const answer = machine !== null ? (request) => machine.run(request) : async (request) => (await runner.step(request)).at(-1) ?? "";
   // The running app: its own View, sealed off from this page and from the network.

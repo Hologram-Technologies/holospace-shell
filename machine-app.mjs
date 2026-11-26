@@ -187,6 +187,15 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
       listener(printed.slice(-4096));
       return { write: (text) => call("input", { text: String(text) }), close: () => { if (listeners.delete(listener)) terminals--; } };
     },
+    /**
+     * The machine's display and its input (machine-display.mjs draws one): `frame()` resolves to
+     * { width, height, pixels } (RGBA) when the screen changed, else null; `send(events)` hands the
+     * keyboard (device 0) and tablet (1) evdev events, [device, kind, code, value] each.
+     */
+    display: {
+      frame: () => call("frame"),
+      send: (events) => call("inputs", { events }),
+    },
     stop: () => { process.terminate(); URL.revokeObjectURL(moduleUrl); },
   };
 }

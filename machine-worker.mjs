@@ -84,6 +84,8 @@ function pumpNet() {
 let lazyStats = null;
 // How the machine has been run: milliseconds inside the emulator, slices, and slices that ended idle.
 const runStats = { ms: 0, slices: 0, idle: 0 };
+// The display's last frame handed to the page (RGBA), to hand over only what changed.
+let lastFrame = null;
 
 // Run the guest in slices of about SLICE_MS and yield between them, so input and messages are never
 // starved. The yield is a message to this worker itself, which no browser delays the way it delays a
@@ -92,6 +94,34 @@ const runStats = { ms: 0, slices: 0, idle: 0 };
 // waits, so a silent computation runs at full speed and a prompt nobody types at holds a fifth of a
 // core. One that does not say is run back to back for QUIET_MS after it was typed to or printed, then
 // IDLE_GAP_MS apart. A key, or the network's answer, ends a gap at once.
+// The guest's clock is its own: its TSC runs with its instructions, and an idle HLT jumps it to its next
+// timer at once. Left alone, an idle desktop's clock would run many times faster than the visitor's. So
+// a guest that is idle and ahead of this page's clock (from when it was resumed) is not run until the
+// page's clock catches up, unless a key, the network or its own output calls it sooner; one that fell
+// behind (a slow device, a hidden page) runs its idle slices back to back while that moves its clock,
+// and one more than CATCH_UP_MS behind is taken as it is.
+const CATCH_UP_MS = 60_000;
+const MAX_REST_MS = 10_000;
+let clock = null;
+let wasIdle = false;
+function anchorClock() {
+  clock = typeof machine?.guestMillis === "function" ? { guest: machine.guestMillis(), wall: performance.now() } : null;
+}
+function ahead() {
+  if (!clock) return 0;
+  const by = machine.guestMillis() - clock.guest - (performance.now() - clock.wall);
+  if (by < -CATCH_UP_MS) { anchorClock(); return 0; }
+  return by;
+}
+// A resumed machine's date is the snapshot's: it is set to the page's once, at the prompt, and what the
+// shell prints for that (its echo, the marker, the next prompt) is not shown.
+const CLOCK_SET = /hs-clock-set\r?\n[^\n]*?[#$] /;
+let hiding = null;
+function setDate() {
+  if (arch !== "x86_64" || typeof machine?.guestMillis !== "function") return;
+  hiding = { text: "", until: performance.now() + 15_000 };
+  machine.feed_input(enc.encode(`date -s @${Math.round(Date.now() / 1000)} >/dev/null; echo hs-clock-""set\n`));
+}
 const SLICE_MS = 8;
 const QUIET_MS = 400;
 const IDLE_GAP_MS = 8;
@@ -110,11 +140,17 @@ function soon() {
 function pump() {
   timer = null;
   if (!machine) return;
+  // Idle, ahead of the page's clock, and nothing calls for it: rest until the page's clock gets there.
+  // A guest with work runs at full speed, whatever its clock says.
+  const early = !wasIdle || performance.now() < busyUntil ? 0 : ahead();
+  if (early > IDLE_GAP_MS) { timer = setTimeout(pump, Math.min(early, MAX_REST_MS)); return; }
+  const guestBefore = machine.guestMillis?.() ?? 0;
   const started = performance.now();
   // 0: the budget was spent, the guest has work; 1: it went idle; 2: it halted.
   const idleAware = typeof machine.runUntilIdle === "function";
   const state = idleAware ? machine.runUntilIdle(budget) : machine.run(budget) ? 2 : 0;
   const halted = state === 2;
+  wasIdle = state === 1;
   pumpNet();
   const took = performance.now() - started;
   runStats.ms += took;
@@ -137,12 +173,23 @@ function pump() {
       machine.feed_input(enc.encode("exec bash -l\n"));
     }
   }
+  if (hiding !== null) {
+    hiding.text += text;
+    text = "";
+    const set = CLOCK_SET.exec(hiding.text);
+    if (set || performance.now() > hiding.until) {
+      text = set ? hiding.text.slice(set.index + set[0].length) : hiding.text;
+      hiding = null;
+    }
+  }
   if (text) {
     self.postMessage({ kind: "output", text });
     busyUntil = performance.now() + QUIET_MS;
   }
   if (halted) return self.postMessage({ kind: "halted", missing: machine.missingPage?.() });
-  if (idleAware ? state === 0 : performance.now() < busyUntil) soon();
+  // Behind the page's clock and catching up: the next idle slice at once.
+  const catching = state === 1 && ahead() < 0 && (machine.guestMillis?.() ?? 0) > guestBefore;
+  if (idleAware ? state === 0 || catching : performance.now() < busyUntil) soon();
   else timer = setTimeout(pump, IDLE_GAP_MS);
 }
 function stop() {
@@ -156,6 +203,8 @@ function run(snapshot) {
   if (arch === "x86_64") machine.terminal_delta();
   toBash = null;
   decoder = new TextDecoder();
+  anchorClock();
+  setDate();
   busyUntil = performance.now() + QUIET_MS;
   soon();
 }
@@ -197,6 +246,8 @@ const handlers = {
     machine.terminal_delta();
     toBash = null;
     decoder = new TextDecoder();
+    anchorClock();
+    setDate();
     busyUntil = performance.now() + QUIET_MS;
     soon();
     // The rest of RAM, in the background, a pack at a time, the machine running between.
@@ -255,6 +306,39 @@ const handlers = {
     if (!machine) refuse("machine.not-running", "the machine is not running");
     machine.feed_input(enc.encode(text));
     // Do not wait out an idle gap: the next slice carries this key.
+    busyUntil = performance.now() + QUIET_MS;
+    soon();
+    return true;
+  },
+  /**
+   * What the machine's display shows, when it changed since the last frame asked for: { width, height,
+   * pixels } with pixels RGBA, handed over. Null without a display, or with nothing new.
+   */
+  frame() {
+    const mode = machine?.displayMode?.();
+    if (!mode) return null;
+    const [width, height, bpp, line, first] = mode;
+    if (bpp !== 32) return null;
+    // The framebuffer is a view of the emulator's memory: copied at once, as B, G, R, unused.
+    const raw = new Uint32Array(machine.framebuffer().slice().buffer, first * line * 4);
+    const pixels = new Uint32Array(width * height);
+    let changed = !lastFrame || lastFrame.length !== pixels.length;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0, s = y * line, d = y * width; x < width; x++) {
+        const p = raw[s + x];
+        const q = (0xff000000 | (p & 0xff00) | ((p >>> 16) & 0xff) | ((p & 0xff) << 16)) >>> 0;
+        if (!changed && lastFrame[d + x] !== q) changed = true;
+        pixels[d + x] = q;
+      }
+    }
+    if (!changed) return null;
+    lastFrame = pixels.slice();
+    return { width, height, pixels: pixels.buffer, transfer: [pixels.buffer] };
+  },
+  /** Keyboard and tablet events for the display's input: [device, kind, code, value] each (evdev's). */
+  inputs({ events }) {
+    if (!machine) refuse("machine.not-running", "the machine is not running");
+    for (const [device, kind, code, value] of events) machine.inputEvent(device, kind, code, value);
     busyUntil = performance.now() + QUIET_MS;
     soon();
     return true;

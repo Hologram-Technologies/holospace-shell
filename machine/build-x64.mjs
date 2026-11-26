@@ -10,6 +10,10 @@
 //
 //   node machine/build-x64.mjs          build it into machine/dist/, refusing a snapshot that is not the pinned one
 //   node machine/build-x64.mjs --pin    build, and record the snapshot's hash in machine/base.json
+//   node machine/build-x64.mjs --desktop [--pin]
+//                                       the desktop machine (base.json's x64desktop): the same Alpine with
+//                                       a display, a keyboard and a tablet, Xfce installed from the mirror,
+//                                       and the snapshot taken once Xfce has drawn its desktop
 //
 // machine/build.mjs runs this as its last step. Run on its own, it adds its part to the manifest
 // machine/dist/machine.json already holds and leaves the rest as it is.
@@ -39,8 +43,12 @@ async function putObject(content) {
 }
 
 /** Boot the machine, check or pin its snapshot, write its files into machine/dist/, and return its part of the manifest. */
-export async function buildX64(base, { pinning = false } = {}) {
-  const x64 = base.x64;
+export async function buildX64(base, { pinning = false, variant = "x64" } = {}) {
+  // A variant (x64desktop) is the x64 machine with its own differences: its RAM, its packages (added to the
+  // mirror), the X server's configuration, and its own pinned snapshot.
+  const own = base[variant];
+  const desktop = variant !== "x64" ? own : null;
+  const x64 = desktop ? { ...base.x64, ...own, mirror: { ...base.x64.mirror, packages: [...base.x64.mirror.packages, ...own.packages] } } : own;
   await mkdir(at("./cache"), { recursive: true });
   await mkdir(at("./dist"), { recursive: true });
   const files = {};
@@ -72,14 +80,15 @@ export async function buildX64(base, { pinning = false } = {}) {
   const mirror = x64.mirror ? await buildMirror(x64.mirror, { put: putObject, cache: at("./cache/apk"), pinning }) : null;
   if (mirror) {
     console.log(`x86-64 apk mirror: ${mirror.packages} packages, ${(mirror.bytes / 1e6).toFixed(1)} MB, ${mirror.label}`);
-    if (pinning) x64.mirror.index = mirror.index;
+    if (pinning) base.x64.mirror.index = mirror.index;
   }
 
   const emulator = await import(pathToFileURL(at("./cache/x64-emulator.mjs")).href);
   await emulator.default({ module_or_path: files["emulator.wasm"] });
   // REUSE_SNAPSHOT: the snapshot this build pinned, resumed instead of booted again, when only what is
   // made from it (the named form) has changed. It is taken only if it is the pinned one.
-  const kept = process.env.REUSE_SNAPSHOT && !pinning ? await readFile(at("./dist/x64-snapshot.gz")).then((b) => new Uint8Array(gunzipSync(b))).catch(() => null) : null;
+  const snapshotFile = `${variant}-snapshot.gz`;
+  const kept = process.env.REUSE_SNAPSHOT && !pinning ? await readFile(at(`./dist/${snapshotFile}`)).then((b) => new Uint8Array(gunzipSync(b))).catch(() => null) : null;
   const reuse = kept && sha256(kept) === x64.snapshot?.sha256 ? kept : null;
   let machine;
   if (reuse) {
@@ -88,7 +97,9 @@ export async function buildX64(base, { pinning = false } = {}) {
     const iso = new Uint8Array(files["alpine.iso"]);
     const kernel = vmlinuxOf(isoFile(iso, "boot/vmlinuz-virt"));
     const initrd = isoFile(iso, "boot/initramfs-virt");
-    machine = emulator.X64Workspace.bootWithInitrd(kernel, initrd, iso, x64.cmdline);
+    machine = desktop
+      ? emulator.X64Workspace.bootWithInitrdDisplay(kernel, initrd, iso, x64.cmdline, desktop.ram)
+      : emulator.X64Workspace.bootWithInitrd(kernel, initrd, iso, x64.cmdline);
   }
 
   const dec = new TextDecoder();
@@ -111,7 +122,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   const started = performance.now();
   let out = "";
   let chunks = 0;
-  const LIMIT = 90 * 60_000;
+  const LIMIT = (desktop ? 360 : 90) * 60_000;
   // Run until `seen` holds for what was printed since `from`; the shell's cursor question is answered.
   const until = async (what, from, seen) => {
     for (;;) {
@@ -128,7 +139,7 @@ export async function buildX64(base, { pinning = false } = {}) {
   };
   if (reuse) {
     const previous = JSON.parse(await readFile(at("./dist/machine.json"), "utf8").catch(() => "{}"));
-    out = "\n" + (previous.x64?.prompt ?? "");
+    out = "\n" + (previous[variant]?.prompt ?? "");
     chunks = Math.round((x64.snapshot.instructions ?? 0) / CHUNK);
   } else {
   await until("Alpine's login prompt", 0, (o) => /login: $/.test(o));
@@ -181,6 +192,7 @@ export async function buildX64(base, { pinning = false } = {}) {
     if (after.includes("console-quiet-42") && /console-quiet-42[^]*\n[^\n]*[#$] /.test(after)) break;
     if (performance.now() - started > LIMIT) throw new Error("the console was not quieted:\n" + out.slice(-400));
   }
+  if (desktop) await startDesktop(desktop, machine, { until, pumpNet, enc, mark: () => out.length, count: () => chunks++, started, limit: LIMIT });
   // A little longer, so the snapshot is of a shell waiting at its prompt, not one still drawing it.
   for (let i = 0; i < 4; i++) { machine.run(CHUNK); chunks++; out += dec.decode(machine.terminal_delta()); }
   }
@@ -188,34 +200,83 @@ export async function buildX64(base, { pinning = false } = {}) {
   const found = { sha256: sha256(snapshot), bytes: snapshot.length, instructions: chunks * CHUNK };
   console.log(`x86-64: booted to a prompt in ${Math.round((performance.now() - started) / 1000)} s; snapshot ${found.bytes} bytes, sha256 ${found.sha256}`);
 
-  if (pinning) x64.snapshot = found;
+  if (pinning) own.snapshot = found;
   else if (found.sha256 !== x64.snapshot?.sha256) {
     throw new Error(`the x86-64 snapshot is ${found.sha256}, not the pinned ${x64.snapshot?.sha256}: the boot is no longer reproducible, or its inputs changed`);
   }
 
   const packed = gzipSync(snapshot, { level: 9 });
-  await writeFile(at("./dist/x64-snapshot.gz"), packed);
+  await writeFile(at(`./dist/${snapshotFile}`), packed);
   await writeFile(at("./dist/x64-emulator.mjs"), files["emulator.mjs"]);
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
-  console.log(`machine/dist: x64-snapshot.gz ${packed.length} bytes`);
+  console.log(`machine/dist: ${snapshotFile} ${packed.length} bytes`);
   const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
   const named = await namedForm(emulator, machine, dec, enc, mirror);
-  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named, mirror: mirror?.label ?? null });
+  const display = desktop ? { width: desktop.width, height: desktop.height } : null;
+  const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named, mirror: mirror?.label ?? null, display });
   console.log(`machine/dist/kappa: the machine is ${record}`);
   return {
     arch: x64.arch,
     emulator: { module: "x64-emulator.mjs", wasm: "x64-emulator.wasm", sha256: x64.files["emulator.wasm"].sha256 },
-    snapshot: { file: "x64-snapshot.gz", name: `blake3:${blake3Hex(new Uint8Array(packed))}`, packed: packed.length, sha256: found.sha256, bytes: found.bytes },
+    snapshot: { file: snapshotFile, name: `blake3:${blake3Hex(new Uint8Array(packed))}`, packed: packed.length, sha256: found.sha256, bytes: found.bytes },
     prompt,
     machine: record,
   };
 }
 
 /**
+ * Xfce on the machine's display: its drivers loaded (bochs for the screen, virtio_input and evdev for the
+ * keyboard and tablet), Xorg told to use them (base.json's xorg: modesetting on /dev/dri/card0, no
+ * acceleration, no GLX), the packages installed from the mirror, and the session started on vt1. It returns
+ * once the desktop covers the screen and has run `settle` more instructions to finish drawing: Xfce's first
+ * start at this speed takes tens of billions of instructions (GTK reads each icon through glycin's
+ * sandboxed loaders).
+ */
+async function startDesktop(desktop, machine, { until, pumpNet, enc, mark, count, started, limit }) {
+  const conf = desktop.xorg.join("\\n");
+  let from = mark();
+  machine.feed_input(enc.encode(`modprobe bochs; modprobe virtio_input; modprobe evdev; mkdir -p /etc/X11/xorg.conf.d && printf '${conf}\\n' > /etc/X11/xorg.conf.d/10-holospace.conf; echo drivers-$?\n`));
+  await until("the display's drivers", from, (o) => /drivers-0[^]*\n[^\n]*# $/.test(o));
+  from = mark();
+  machine.feed_input(enc.encode(`apk-community add --no-progress ${desktop.packages.join(" ")} >/tmp/apk.log 2>&1; echo desktop-$?\n`));
+  let status = null;
+  await until("Xfce's packages", from, (o) => { const m = /desktop-(\d+)[^]*\n[^\n]*# $/.exec(o); if (m) status = m[1]; return m !== null; });
+  if (status !== "0") throw new Error(`apk could not install Xfce's packages (exit ${status}); /tmp/apk.log in the machine says why`);
+  console.log(`x86-64 desktop: packages installed, ${Math.round((performance.now() - started) / 1000)} s`);
+  from = mark();
+  machine.feed_input(enc.encode(`(${desktop.start} >/tmp/x.log 2>&1 &); echo x-started\n`));
+  await until("the X server's start", from, (o) => /x-started[^]*\n[^\n]*# $/.test(o));
+  // The share of the screen's pixels that are not black.
+  const covered = () => {
+    const mode = machine.displayMode();
+    if (!mode) return 0;
+    const [w, h, , line, first] = mode;
+    const fb = new Uint32Array(machine.framebuffer().slice().buffer);
+    let lit = 0;
+    for (let y = first; y < first + h; y++) for (let x = 0; x < w; x++) if (fb[y * line + x] & 0xffffff) lit++;
+    return lit / (w * h);
+  };
+  let settle = -1;
+  for (let i = 1; settle !== 0; i++) {
+    if (machine.run(CHUNK)) throw new Error("the machine halted starting Xfce");
+    await pumpNet();
+    count();
+    machine.terminal_delta();
+    if (settle > 0) { settle--; continue; }
+    if (i % 50 === 0 && covered() > 0.99) {
+      settle = Math.round(desktop.settle / CHUNK);
+      console.log(`x86-64 desktop: drawn ${i * CHUNK / 1e9} billion instructions after startx, ${Math.round((performance.now() - started) / 1000)} s`);
+    }
+    if (i % 2500 === 0) console.log(`x86-64 desktop: ${i * CHUNK / 1e9} billion instructions since startx, ${Math.round((performance.now() - started) / 1000)} s`);
+    if (performance.now() - started > limit) throw new Error(`Xfce did not draw in ${limit / 60_000} minutes`);
+  }
+}
+
+/**
  * The emulator module with each wasm-bindgen snippet it imports (`./snippets/…/inline0.js`) put in its
  * place, each in a scope of its own, so the module needs no file beside it: a page loads it from a blob URL.
  */
-async function inlineSnippets(js, pkg) {
+export async function inlineSnippets(js, pkg) {
   const imports = [...js.matchAll(/^import \{([^}]*)\} from '(\.\/snippets\/[^']+)';\n/gm)];
   for (const [line, names, at] of imports) {
     const body = (await readFile(join(pkg, at), "utf8")).replace(/^export (function|const|let|class) /gm, "$1 ");
@@ -363,12 +424,14 @@ async function namedForm(emulator, machine, dec, enc, mirror) {
   };
 }
 
-async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null }) {
+async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, bytes, prompt, named, mirror = null, display = null }) {
   await mkdir(at("./dist/kappa"), { recursive: true });
   const put = async (content) => { const name = label(content); await writeFile(at(`./dist/kappa/${name.slice(7)}`), content); return name; };
   const record = { arch, emulator: { module: await put(module), wasm: await put(wasm) }, prompt, schema: "holospace/machine/2", snapshot: { bytes, packed: await put(packed), sha256: whole } };
   // The apk mirror the machine's network serves from (mirror-x64.mjs).
   if (mirror) record.mirror = mirror;
+  // A machine with a screen: the page draws it on a canvas and hands it the keyboard and pointer.
+  if (display) record.display = display;
   if (named) {
     const cold = [];
     for (const p of named.coldPacks) cold.push(await put(p));
@@ -390,13 +453,14 @@ async function writeMachineRecord({ arch, module, wasm, packed, sha256: whole, b
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const pinning = process.argv.includes("--pin");
+  const variant = process.argv.includes("--desktop") ? "x64desktop" : "x64";
   const base = JSON.parse(await readFile(at("./base.json"), "utf8"));
-  const part = await buildX64(base, { pinning });
+  const part = await buildX64(base, { pinning, variant });
   if (pinning) {
     await writeFile(at("./base.json"), JSON.stringify(base, null, 2) + "\n");
     console.log("pinned in machine/base.json");
   }
   const manifest = JSON.parse(await readFile(at("./dist/machine.json"), "utf8").catch(() => "{}"));
-  manifest.x64 = part;
+  manifest[variant] = part;
   await writeFile(at("./dist/machine.json"), JSON.stringify(manifest, null, 2) + "\n");
 }

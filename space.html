@@ -27,6 +27,11 @@
   html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
   html.ide-open body { overflow: hidden; }
   html:not(.ide-open) #ide-mount { display: none; }
+  #screen { display: block; width: 100%; max-width: 1024px; height: auto; aspect-ratio: 4 / 3; cursor: none; }
+  /* A machine with a display: its screen is the app, filling the window the frame leaves, scaled to fit. */
+  html.display #mount { display: none; }
+  html.framed.display #display-mount:not([hidden]) { position: fixed; top: var(--prism-window-top, 3.5rem); right: var(--prism-window-right, 0px); bottom: var(--prism-window-bottom, 0px); left: var(--prism-window-left, 0px); border-radius: var(--prism-window-radius, 0px); overflow: hidden; z-index: 1; background: var(--background); display: flex; align-items: center; justify-content: center; }
+  html.framed.display #screen { width: auto; height: auto; max-width: 100%; max-height: 100%; }
   /* Framed, the bar's shield says the verdict and its panel the details, so the page above the app says nothing more:
      no verdict line, no account of the holospace, no account of the IDE's files. What went wrong is still said. */
   html.framed #verdict[data-state="good"], html.framed #about, html.framed #ide-state[data-state="good"] { display: none; }
@@ -61,6 +66,9 @@
   <section id="choose" hidden>
     <label for="pick">This browser does not hold the app, and the link does not say where it is published. Choose its .holo file, or drop it here. It is opened only if it is the app this link names.</label>
     <input id="pick" type="file" accept=".holo,application/octet-stream">
+  </section>
+  <section id="display-mount" hidden aria-label="The machine's display">
+    <canvas id="screen" title="The machine's display: click it to type into it"></canvas>
   </section>
   <section id="mount" hidden aria-label="The app">
     <iframe id="view" sandbox="allow-scripts allow-forms" title="The app" referrerpolicy="no-referrer"></iframe>
