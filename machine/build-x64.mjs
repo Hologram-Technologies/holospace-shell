@@ -226,7 +226,7 @@ async function inlineSnippets(js, pkg) {
 }
 
 /** A file of an ISO 9660 image, by its path (Rock Ridge names). */
-function isoFile(iso, wanted) {
+export function isoFile(iso, wanted) {
   const S = 2048;
   const view = Buffer.from(iso.buffer, iso.byteOffset, iso.byteLength);
   if (view.toString("ascii", 16 * S + 1, 16 * S + 6) !== "CD001") throw new Error("not an ISO 9660 image");
@@ -260,7 +260,7 @@ function isoFile(iso, wanted) {
 }
 
 /** The uncompressed kernel inside a bzImage: its gzip payload, as the x86 boot protocol places it. */
-function vmlinuxOf(bz) {
+export function vmlinuxOf(bz) {
   const b = Buffer.from(bz.buffer, bz.byteOffset, bz.byteLength);
   const setup = (Math.max(b[0x1f1], 4) + 1) * 512;
   const off = b.readUInt32LE(0x248), len = b.readUInt32LE(0x24c);
