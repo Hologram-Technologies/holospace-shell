@@ -30,7 +30,8 @@ export async function machineOf(opened) {
 /**
  * Fetch a machine by its label: the record, then each part it names, every one taken only if its bytes
  * are its label. `from` is the folder that serves each part under the 64 hex of its label.
- * Gives { record, module, wasm, snapshot, fetchMs, checkMs }.
+ * Gives { record, module, wasm, snapshot, fetchMs, checkMs }, or { catalog: [{ id, name, line, machine }] } when
+ * the label names a catalog of machines (holospace/machines/1): the caller picks one and fetches it the same way.
  */
 export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byName = true } = {}) {
   if (!LABEL.test(name ?? "")) refuse("machine.name", `${JSON.stringify(name)} is not the BLAKE3 label of a machine`);
@@ -42,6 +43,12 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
     return bytes;
   };
   const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await byLabel(name, "record")));
+  // A catalog (holospace/machines/1): the machines the app offers, each by its label, for the visitor to pick.
+  if (record?.schema === "holospace/machines/1") {
+    const machines = Array.isArray(record.machines) ? record.machines : [];
+    if (machines.length === 0 || !machines.every((m) => typeof m?.id === "string" && typeof m?.name === "string" && LABEL.test(m?.machine ?? ""))) refuse("machine.record", "the app's catalog of machines is not well formed");
+    return { catalog: machines.map(({ id, name, line = "", machine }) => ({ id, name, line: String(line), machine })) };
+  }
   if (record?.schema !== "holospace/machine/1" && record?.schema !== "holospace/machine/2") refuse("machine.record", "the machine's record is not a holospace/machine record");
   if (record.arch !== "x86_64") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
   // By name (holospace/machine/2): the emulator, the manifest and the hot pack now, all at once; the

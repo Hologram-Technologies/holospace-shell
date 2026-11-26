@@ -201,5 +201,19 @@
       "bytes": 707594542,
       "instructions": 91488000000
     }
-  }
+  },
+  "catalog": [
+    {
+      "id": "alpine",
+      "name": "Alpine Linux",
+      "line": "A 64-bit Linux at its shell prompt: apk, Python, Node, git and build tools a command away.",
+      "from": "x64"
+    },
+    {
+      "id": "alpine-desktop",
+      "name": "Alpine Linux desktop",
+      "line": "The same Alpine with the Xfce desktop: windows, a panel, a terminal, a file manager.",
+      "from": "x64desktop"
+    }
+  ]
 }

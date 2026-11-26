@@ -50,6 +50,28 @@ if ("serviceWorker" in navigator) {
 }
 
 const asked = new URLSearchParams(location.hash.slice(1));
+
+/** Show the machines an app offers and resolve to the one the visitor picks. */
+function pickMachine(catalog) {
+  return new Promise((resolve) => {
+    const list = $("machine-list");
+    list.replaceChildren(...catalog.map((entry) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("strong");
+      name.textContent = entry.name;
+      const line = document.createElement("span");
+      line.textContent = entry.line;
+      button.append(name, line);
+      button.addEventListener("click", () => { $("machines").hidden = true; resolve(entry); });
+      item.append(button);
+      return item;
+    }));
+    $("machines").hidden = false;
+    list.querySelector("button")?.focus();
+  });
+}
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 
 async function begin() {
@@ -150,8 +172,23 @@ async function begin() {
   let machine = null;
   if (machineName !== null) {
     say("run-state", `It names a machine, ${machineName.slice(0, 19)}…: fetching its parts by label.`);
+    const from = new URL("./machine/dist/kappa/", location.href).href;
+    let parts = await fetchMachine(machineName, { from });
+    let named = machineName;
+    // An app that offers several machines (a catalog): the one the link names (#os=<id>), else the one the
+    // visitor picks. Another choice later is another link, and the page opens that one.
+    if (parts.catalog) {
+      const chosen = parts.catalog.find((m) => m.id === asked.get("os")) ?? await pickMachine(parts.catalog);
+      // The link says which, so it opens the same one again; the rest of the link is kept as it was written.
+      if (asked.get("os") !== chosen.id) history.replaceState(null, "", `#${[...location.hash.slice(1).split("&").filter((p) => p && !p.startsWith("os=")), `os=${encodeURIComponent(chosen.id)}`].join("&")}`);
+      addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("os") !== chosen.id) location.reload(); });
+      state.os = { id: chosen.id, name: chosen.name, offered: parts.catalog.map((m) => m.id) };
+      named = chosen.machine;
+      say("run-state", `It runs ${chosen.name}: fetching its parts by label.`);
+      parts = await fetchMachine(named, { from });
+      if (parts.catalog) throw Object.assign(new Error("a catalog names a catalog, not a machine"), { code: "machine.record" });
+    }
     const started = performance.now();
-    const parts = await fetchMachine(machineName, { from: new URL("./machine/dist/kappa/", location.href).href });
     // The guest's network fetches what the machine's mirror does not hold through the router extension,
     // when the holospace names one (#router=<extension id>) and the visitor installed it (router-extension.mjs).
     const router = asked.get("router");
@@ -160,8 +197,8 @@ async function begin() {
     // The machine's published compiled code (machine/build-x64.mjs), installed once it arrives; #compiled=0
     // runs without it (apk add htop in Chromium: 8.6 to 9.4 s with it, 12.4 to 13.2 s without).
     machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks, compiled: asked.get("compiled") !== "0" });
-    state.machine = { name: machineName, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
-    say("run-state", `It runs the ${parts.record.arch} machine its code names, resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
+    state.machine = { name: named, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
+    say("run-state", `It runs ${state.os ? `${state.os.name}, one of the machines its code names,` : `the ${parts.record.arch} machine its code names,`} resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
     addEventListener("pagehide", () => machine.stop());
     window.holospace.machineStatus = () => machine.lazyStatus();
     // A machine with a display (its record says so, or #display): its screen drawn here once it shows

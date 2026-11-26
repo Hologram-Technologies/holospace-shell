@@ -211,7 +211,10 @@ export async function buildX64(base, { pinning = false, variant = "x64" } = {}) 
   await writeFile(at("./dist/x64-emulator.wasm"), files["emulator.wasm"]);
   console.log(`machine/dist: ${snapshotFile} ${packed.length} bytes`);
   const prompt = (out.match(/\n([^\n]*?# )$/) ?? [, ""])[1];
-  const named = await namedForm(emulator, machine, dec, enc, mirror);
+  // The screen's place in RAM: the display's framebuffer is the top 8 MiB, its first line at `first`.
+  const mode = desktop ? machine.displayMode() : null;
+  const screen = mode ? { from: desktop.ram - 8 * 1024 * 1024 + mode[4] * mode[3] * 4, bytes: mode[1] * mode[3] * 4 } : null;
+  const named = await namedForm(emulator, machine, dec, enc, mirror, screen);
   const display = desktop ? { width: desktop.width, height: desktop.height } : null;
   const record = await writeMachineRecord({ arch: x64.arch, module: files["emulator.mjs"], wasm: files["emulator.wasm"], packed, sha256: found.sha256, bytes: found.bytes, prompt, named, mirror: mirror?.label ?? null, display });
   console.log(`machine/dist/kappa: the machine is ${record}`);
@@ -347,7 +350,7 @@ const TRAIN_HEAT = Number(process.env.TRAIN_HEAT ?? 64);
  * piece, in the order the emulator lists names, PACK_PIECES to a pack). The page derives which pack holds
  * a piece from that same order, so no index is published.
  */
-async function namedForm(emulator, machine, dec, enc, mirror) {
+async function namedForm(emulator, machine, dec, enc, mirror, screen = null) {
   const [manifest, labels, pieces] = machine.suspendNamed();
   const byLabel = new Map(labels.map((l, i) => [l, pieces[i]]));
   const order = [];
@@ -381,6 +384,16 @@ async function namedForm(emulator, machine, dec, enc, mirror) {
     }
   };
   await run(25);
+  // A machine with a screen: the pages its screen is drawn in are what a visitor sees first, but an idle
+  // guest never reads them, so they are put in the hot pack by hand (RAM pages, kind 0, from the display's
+  // first line to its last).
+  if (screen) {
+    const first = Math.floor(screen.from / 4096), last = Math.ceil((screen.from + screen.bytes) / 4096);
+    for (let o = 0; o < names.length; o += 37) {
+      const index = names[o + 1] | (names[o + 2] << 8) | (names[o + 3] << 16) | (names[o + 4] * 2 ** 24);
+      if (names[o] === 0 && index >= first && index < last) take(`blake3:${hex(names.subarray(o + 5, o + 37))}`);
+    }
+  }
   const idle = order.length;
   for (const line of ["ls", "cat /etc/alpine-release; uname -m", "apk --version"]) {
     probe.feed_input(enc.encode(line + "\n"));
