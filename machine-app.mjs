@@ -59,7 +59,8 @@ export async function fetchMachine(name, { from, fetchBytes = defaultFetch, byNa
     return { catalog: machines.map(({ id, name, line = "", machine }) => ({ id, name, line: String(line), machine })) };
   }
   if (record?.schema !== "holospace/machine/1" && record?.schema !== "holospace/machine/2") refuse("machine.record", "the machine's record is not a holospace/machine record");
-  if (record.arch !== "x86_64") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
+  // One emulator runs both: an x86-64 machine, and a PC that starts in real mode (i686: DOS, early Linux).
+  if (record.arch !== "x86_64" && record.arch !== "i686") refuse("machine.arch", `this holospace runs no ${record.arch} machine`);
   // By name (holospace/machine/2): the emulator, the manifest and the hot pack now, all at once; the
   // machine fetches the rest as it reaches it (machine-pieces.mjs).
   if (byName && record.named) {
@@ -159,7 +160,7 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   if (machine.manifest) {
     const manifest = machine.manifest.slice().buffer;
     const packs = Object.fromEntries(Object.entries(machine.packs ?? {}).map(([l, b]) => [l, b.slice().buffer]));
-    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from, mirror: machine.record.mirror ?? null, blocks, compiled: compiled ? machine.record.compiled ?? null : null }, [wasm, manifest, ...Object.values(packs)]);
+    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from, mirror: machine.record.mirror ?? null, blocks, compiled: compiled ? machine.record.compiled ?? null : null, setClock: Boolean(machine.record.prompt) }, [wasm, manifest, ...Object.values(packs)]);
   } else {
     const snapshot = machine.snapshot.slice().buffer;
     started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);

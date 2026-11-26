@@ -219,6 +219,8 @@ async function begin() {
     // something, its keyboard and tablet the canvas's own.
     if (parts.record.display || asked.has("display")) {
       const screen = attachDisplay($("screen"), machine.display, { onFrame: (frame) => {
+        // A mode of 800 pixels or fewer across is enlarged pixel for pixel (space.html); it changes with the guest's mode.
+        $("screen").toggleAttribute("data-small", frame.width <= 800);
         if (!$("display-mount").hidden) return;
         $("display-mount").hidden = false;
         document.documentElement.classList.add("display");

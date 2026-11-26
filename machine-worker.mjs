@@ -222,7 +222,7 @@ const handlers = {
    * the hot pack before it runs; the rest of its RAM is pushed in as it arrives, and anything reached
    * before then is fetched on the spot. Every piece is checked against its name by the emulator.
    */
-  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null, blocks = null, compiled = null }) {
+  async startLazy({ module, wasm, manifest, packs, named, from, mirror = null, blocks = null, compiled = null, setClock = true }) {
     if (machine) refuse("machine.running", "the machine is already running");
     const started = performance.now();
     const pieces = machinePieces(named, from, packs);
@@ -247,7 +247,8 @@ const handlers = {
     toBash = null;
     decoder = new TextDecoder();
     anchorClock();
-    setDate();
+    // A machine with a shell on its console has its date set there; a PC whose screen is its console has not.
+    if (setClock) setDate();
     busyUntil = performance.now() + QUIET_MS;
     soon();
     // The rest of RAM, in the background, a pack at a time, the machine running between.
