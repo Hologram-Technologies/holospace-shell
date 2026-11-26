@@ -173,19 +173,21 @@ async function begin() {
   }
   state.origin = domain === null ? "shared" : location.origin;
   frame.setAttribute("open", opensAt(location.href, domain));
-  // One tab at a time keeps this browser's holospace store. A tab opened while another keeps it (the App Store in a
-  // tab of its own, and again in Foundry's window) runs its app from memory instead: it is opened, judged and run as
-  // ever, and only what it would have kept is let go when it closes. Without this it could open nothing at all.
-  const shared = await globalThis.navigator?.locks?.query?.().then((held) => held.held.some((lock) => lock.name === STORE_LOCK)).catch(() => false);
+  // One page at a time keeps an app's records in this browser's holospace store: the lock is named for the app, so
+  // pages running other apps (a host's windows kept side by side) each keep theirs. A page opened while another keeps
+  // this same app (the App Store in a tab of its own, and again in Foundry's window) runs it from memory instead: it
+  // is opened, judged and run as ever, and only what it would have kept is let go when it closes.
+  const appLock = `${STORE_LOCK}:${address}`;
+  const shared = await globalThis.navigator?.locks?.query?.().then((held) => held.held.some((lock) => lock.name === appLock)).catch(() => false);
   if (shared) say("run-state", "Another tab keeps this browser's holospace store, so this one runs from memory and keeps nothing once it closes.");
-  // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
-  const h = await openHolospace({ reprove: "pinned", stores: () => storesAsked, ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
+  // An older app's real interface is its publisher's card: asked for now, while the runtime opens, and adopted as its View (adopt.mjs).
+  let published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
+  let adopting = published ? adoptedView(published) : Promise.resolve(null);
+  // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins. Receipts:
+  // an app this browser has judged before, by the same kernel and build, is not replayed again (receipt.mjs).
+  const h = await openHolospace({ reprove: "pinned", receipt: !shared, lock: appLock, stores: () => storesAsked, ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
-  // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
-  let published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
-  // An older app's real interface is its publisher's card: asked for now, beside the app's bytes, and adopted as its View (adopt.mjs).
-  let adopting = published ? adoptedView(published) : Promise.resolve(null);
   // Whether this page has itself seen these bytes at that address: the app's own store is named by it (ownerOf).
   let seenThere = bySha !== null;
   let unheld = "";
@@ -230,7 +232,7 @@ async function begin() {
     if (h.store.writable !== false) await h.store.putBlob(bytes);
   }
   // The app as published is judged by its verdict; it is not proved again to be shown (that costs the kernel).
-  const opened = await h.open(bytes, { prove: false });
+  const opened = await h.open(bytes, { prove: false, receipt: true });
   state.verdict = opened.verdict;
   say("verdict", opened.verdict === "verified" ? `Verified: ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
   $("verdict").dataset.state = opened.verdict === "verified" ? "good" : "bad";

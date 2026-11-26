@@ -141,6 +141,10 @@ export function projectIdOf(text) {
  *   backing     where the store keeps its bytes; the default is the best the browser has
  *   grants      { granted(id, resource, target), denied(id, resource, target) } for the gate; default: nothing granted
  *   locks       a LockManager (navigator.locks by default): the store is writable in one tab at a time
+ *   lock        the lock's name (LOCK_NAME by default). Every changing record the store keeps is one holospace's own
+ *               (its grants, journals, workspace head and receipts) and every other object is named by its content,
+ *               so a page that opens one app may take a lock named for that app: pages running different apps then
+ *               each write, and two pages of the same app still take turns.
  *   reprove     (holoBytes) => { passed, theorems, reason }: re-checks the proof record a holo carries, with
  *               Lean's kernel, as prism-code's verify does; without it nothing is said about proofs
  *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
@@ -156,7 +160,7 @@ export function projectIdOf(text) {
  *               receipts unless one is given.
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase, receipt = false, stores = () => [] } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, lock: lockName = LOCK_NAME, reprove = null, requireProof = false, kernelBase, receipt = false, stores = () => [] } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -190,7 +194,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     const taken = () => { lock.writable = true; for (const listener of [...lock.listeners]) { try { listener(true); } catch { /* the listener's */ } } return hold(); };
     // A request a browser will not take (a document that is being left answers InvalidStateError, at
     // once or later) is no lock and no error: this tab reads, or writes where it cannot tell.
-    const ask = (options, callback) => { try { return Promise.resolve(locks.request(LOCK_NAME, options, callback)); } catch (error) { return Promise.reject(error); } };
+    const ask = (options, callback) => { try { return Promise.resolve(locks.request(lockName, options, callback)); } catch (error) { return Promise.reject(error); } };
     await new Promise((settled) => {
       ask({ mode: "exclusive", ifAvailable: true }, (held) => {
         settled();
