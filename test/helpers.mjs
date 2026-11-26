@@ -13,6 +13,7 @@ export const SPECS = {
   launchVerdict: "./specs/launch-verdict.json",
   admission: "./specs/admission.json",
   capabilityGate: "./specs/capability-gate.json",
+  ideBoundary: "./specs/ide-boundary.json",
 };
 
 export const pinned = await json("../kernels/kernel.json");
