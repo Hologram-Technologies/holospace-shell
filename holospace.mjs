@@ -30,6 +30,7 @@ import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, isBytes, quota
 import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine, sessionEngine } from "./hologram.mjs";
 import { layout } from "./vendor/prism-code/src/uorc.mjs";
 import { kernelPins, pinnedReprover } from "./reprove.mjs";
+import { storeProofs } from "./stores.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
@@ -143,6 +144,8 @@ export function projectIdOf(text) {
  *   reprove     (holoBytes) => { passed, theorems, reason }: re-checks the proof record a holo carries, with
  *               Lean's kernel, as prism-code's verify does; without it nothing is said about proofs
  *   requireProof  with reprove: an app whose proofs do not re-check is not handed out as verified
+ *   stores      () => [store addresses] (stores.mjs): with reprove "pinned", where a model's published proofs are asked
+ *               for by its key; the kernel judges what they give. Default: none, so every proof is found here
  *   receipt     verdict receipts (receipt.mjs): false (the default) for none; true for receipts sealed with
  *               this origin's key, kept in IndexedDB; or { key, build, kernel } with a CryptoKey for HMAC and a
  *               build label, where there is no IndexedDB or the sources are not bundled. With receipts,
@@ -153,7 +156,7 @@ export function projectIdOf(text) {
  *               receipts unless one is given.
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase, receipt = false } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, reprove = null, requireProof = false, kernelBase, receipt = false, stores = () => [] } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -252,7 +255,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    */
   // "pinned": Lean's kernel from the package's own pins (reprove.mjs), its files at kernelBase (lean-kernel/ beside
   // the library by default) and kept in this store by label once admitted.
-  if (reprove === "pinned") reprove = pinnedReprover({ base: kernelBase ?? new URL("./lean-kernel/", base), store: { get: (label) => store.getBlob(label), put: (bytes) => (store.writable === false ? null : store.putBlob(bytes)) } });
+  // A model's proofs published beside it (stores.mjs) are judged by the kernel instead of found again.
+  if (reprove === "pinned") reprove = pinnedReprover({ base: kernelBase ?? new URL("./lean-kernel/", base), store: { get: (label) => store.getBlob(label), put: (bytes) => (store.writable === false ? null : store.putBlob(bytes)) }, proofs: storeProofs({ store, stores }) });
   // `prove: false` judges a holo without re-proving it: for a page that opens an app as published, where the
   // proof matters only when a build is to replace what runs.
   //

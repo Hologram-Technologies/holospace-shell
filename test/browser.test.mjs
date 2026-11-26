@@ -1504,6 +1504,45 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// A holo link: holo://blake3:<hex>?from=<store>, resolved over the stores it names and, once learned, by the label alone.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a holo link opens its app from the store it names, takes only the label's bytes, and the label alone opens it again`, async () => {
+    const holo = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+    const label = standIn.labelOf(holo);
+    storeObjects.set(label.slice(7), holo);
+    const browser = await playwright[name].launch();
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const seen = (p) => p.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app?.address, store: window.holospace.store }));
+      await page.goto(`${url}space.html#holo://${label}?from=${url}store/`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.deepEqual(await seen(page), { error: null, verdict: "verified", app: label, store: `${url}store/` });
+      // The store is learned: in this browser the label alone opens the app.
+      const again = await context.newPage();
+      await again.goto(`${url}space.html#holo://${label}`);
+      await again.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal((await seen(again)).verdict, "verified");
+      // Other bytes under the label are never taken, and a link of another form is refused by name.
+      storeObjects.set(label.slice(7), new TextEncoder().encode("other bytes"));
+      const forged = await (await browser.newContext()).newPage();
+      await forged.goto(`${url}space.html#holo://${label}?from=${url}store/`);
+      await forged.waitForFunction(() => !document.getElementById("choose").hidden, null, { timeout: 60_000 });
+      assert.match(await forged.evaluate(() => document.getElementById("verdict").textContent), /None of the 1 stores asked holds/);
+      const bad = await (await browser.newContext()).newPage();
+      await bad.goto(`${url}space.html#holo://sha256:${label.slice(7)}`);
+      await bad.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal(await bad.evaluate(() => window.holospace.error), "holo.link");
+      assert.deepEqual(errors, []);
+    } finally {
+      storeObjects.set(label.slice(7), holo);
+      await browser.close();
+    }
+  });
+}
+
 // One origin per holospace, on a local stand-in for the owner's domain: every name under "localhost" is this
 // machine, as a wildcard domain's subdomains are one host. The browser then keeps each holospace's storage apart.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {

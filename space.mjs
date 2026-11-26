@@ -1,6 +1,12 @@
 // One app's holospace, as a page: the app runs here, and its IDE opens here.
 //
 //   space.html#app=blake3:<label>&holo=<address of the published holo>&ide=blake3:<label>&source=<where the IDE is published>[&store=kappa/]
+//   space.html#app=blake3:<label>&from=<store>        (a Prism store: an https address, or github:<owner>/<repo>)
+//   space.html#holo://blake3:<label>[?from=<store>]    (a holo link, as prism-code push prints it)
+//
+// With no address for the app's bytes, they are asked of the stores the link names, then those this browser learned,
+// then those the page names beside it (stores.json), as Hologram's KappaSync asks (stores.mjs): the first bytes that
+// are the label are taken, and the store they came from is learned. The model's proofs are asked of the same stores.
 //
 // The app is fetched once, taken only if it is its label, and judged by the launch verdict before
 // anything of it runs. Its holospace is named by that label (holospace.mjs, app()): its files, its
@@ -20,6 +26,7 @@ import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
+import { learnStore, learnedStores, pageStores, parseHoloLink, storeSync, storeUrl } from "./stores.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
@@ -90,7 +97,15 @@ function report() {
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
-const asked = new URLSearchParams(location.hash.slice(1));
+// A holo link as the whole of the hash is read as the app's label and the stores the link names.
+const holoLink = (() => {
+  const hash = decodeURIComponent(location.hash.slice(1));
+  if (!hash.startsWith("holo://")) return null;
+  try { return parseHoloLink(hash, location.href); } catch (error) { return { error }; }
+})();
+const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : new URLSearchParams(holoLink ? "" : location.hash.slice(1));
+// The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
+const storesAsked = [];
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 // The app's bytes start on their way at once, beside the worker, the origin check and the kernel, none of which
 // needs them: a first open no longer waits for all three before its download begins. The browser may answer from
@@ -105,8 +120,11 @@ if ("serviceWorker" in navigator) await navigator.serviceWorker.register("./sw.j
 async function begin() {
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
   // #bundle=<κ of an app bundle>&from=<store>, or #app=<κ of a holo>&from=<store>. Every object is held to its label.
-  const store = asked.get("from") ? new URL(asked.get("from").replace(/\/*$/, "/"), location.href) : null;
-  if (store !== null && store.protocol !== "https:" && store.hostname !== "localhost" && store.hostname !== "127.0.0.1") refuse("app.from", `${store.href} is not a Prism store this page reads: an https address`);
+  if (holoLink?.error) throw holoLink.error;
+  const named = asked.get("from") ? storeUrl(asked.get("from"), location.href) : null;
+  if (asked.get("from") && named === null) refuse("app.from", `${asked.get("from")} is not a Prism store this page reads: an https address, or github:<owner>/<repo>`);
+  const store = named ? new URL(named) : null;
+  for (const url of [...(holoLink?.stores ?? []), ...(named ? [named] : [])]) if (!storesAsked.includes(url)) storesAsked.push(url);
   const pulled = asked.get("bundle") ? await pullBundle(asked.get("bundle"), store) : null;
   // Named by SHA-256, as the Prism index names every app (the frame's address bar opens them so): fetched once from
   // where the link says, taken only if its bytes are that name, then named by its BLAKE3 label like every holospace.
@@ -133,17 +151,38 @@ async function begin() {
   const shared = await globalThis.navigator?.locks?.query?.().then((held) => held.held.some((lock) => lock.name === STORE_LOCK)).catch(() => false);
   if (shared) say("run-state", "Another tab keeps this browser's holospace store, so this one runs from memory and keeps nothing once it closes.");
   // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins.
-  const h = await openHolospace({ reprove: "pinned", ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
+  const h = await openHolospace({ reprove: "pinned", stores: () => storesAsked, ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Where the app is published, as the link says it: an address, absolute. Nothing is trusted for coming from it.
-  const published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
+  let published = asked.get("holo") ? new URL(asked.get("holo"), location.href).href : null;
   // An older app's real interface is its publisher's card: asked for now, beside the app's bytes, and adopted as its View (adopt.mjs).
-  const adopting = published ? adoptedView(published) : Promise.resolve(null);
+  let adopting = published ? adoptedView(published) : Promise.resolve(null);
   // Whether this page has itself seen these bytes at that address: the app's own store is named by it (ownerOf).
   let seenThere = bySha !== null;
+  let unheld = "";
+  if (bytes === null && !asked.get("holo")) {
+    // No address for the bytes: the stores the link names, those this browser learned and those the page names.
+    for (const url of [...learnedStores(), ...(await pageStores(location.href))]) if (!storesAsked.includes(url)) storesAsked.push(url);
+    const found = storesAsked.length ? await storeSync(storesAsked).fetch(address) : null;
+    if (found) {
+      bytes = found.bytes;
+      published = new URL(address.slice(7), found.store).href;
+      // The store it came from is asked first for the model's proofs, and is learned: the label alone opens it here next time.
+      storesAsked.splice(storesAsked.indexOf(found.store), 1);
+      storesAsked.unshift(found.store);
+      learnStore(found.store);
+      state.store = found.store;
+      if (h.store.writable !== false) await h.store.putBlob(bytes);
+      adopting = adoptedView(published);
+      seenThere = true;
+    } else if (storesAsked.length) {
+      state.store = null;
+      unheld = `None of the ${storesAsked.length} stores asked holds ${address}; bytes that are not that label are never taken. `;
+    }
+  }
   if (bytes === null) {
-    const from = asked.get("holo") ?? (store ? new URL(address.slice(7), store).href : null);
+    const from = asked.get("holo");
     if (from) {
       const ahead = early && from === asked.get("holo") ? await early : null;
       if (ahead && labelOf(new Uint8Array(ahead)) === address) bytes = new Uint8Array(ahead);
@@ -157,7 +196,7 @@ async function begin() {
     } else {
       // No address to fetch from: the person gives the file. How the bytes arrive changes nothing about
       // whether they are taken: the label in the link decides, and other bytes are refused, as for a fetch.
-      say("verdict", "Waiting for the app's file.");
+      say("verdict", `${unheld}Waiting for the app's file.`);
       bytes = await chosenFile(address);
     }
     if (h.store.writable !== false) await h.store.putBlob(bytes);
