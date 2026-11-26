@@ -3,6 +3,7 @@ corpus/
 precache.json
 worker.bundle.mjs
 holospace.bundle.mjs
+space.bundle.mjs
 store-worker.bundle.mjs
 session-worker.bundle.mjs
 library.json
