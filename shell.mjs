@@ -2,7 +2,7 @@
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
 import { workspaceProvider } from "./workspace.mjs";
-import { serveIntents, viewDocument } from "./view.mjs";
+import { appStore, serveIntents, serveStore, viewDocument } from "./view.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
@@ -111,15 +111,20 @@ async function open(source) {
   $("ask").hidden = !runs;
   showSpace(opened.holospace);
   if (verified && opened.view) {
-    // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
+    // The View runs in a sandboxed frame; its requests to the app are answered here, by the verified app, and its
+    // store is kept here under the app's own label.
     try {
       const frame = $("view");
-      stopServing = serveIntents(frame, async (payload) => {
+      const kept = appStore(opened.label);
+      const local = await kept.entries("local").catch(() => ({}));
+      const stopIntents = serveIntents(frame, async (payload) => {
         window.holospace.intents += 1;
         try { return await call("dispatch", { request: payload }); } finally { refreshSpace(); }
       });
+      const stopStore = serveStore(frame, kept);
+      stopServing = () => { stopIntents(); stopStore(); };
       frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
-      frame.srcdoc = viewDocument(opened.view);
+      frame.srcdoc = viewDocument(opened.view, { local });
       $("mount").hidden = false;
     } catch (error) {
       window.holospace.viewError = error.code ?? error.message;

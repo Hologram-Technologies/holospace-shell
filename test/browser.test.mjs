@@ -213,9 +213,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 }
 
 // The View mount: a verified app's own page runs in a sandboxed frame, asks the
-// app through the shell, and can reach nothing else.
+// app through the shell, reaches the network as a web page does, keeps its own
+// store, and can reach nothing of the shell.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: a verified app is used through its own View, which is sealed off from the shell and the network`, async () => {
+  test(`${name}: a verified app is used through its own View, which is sealed off from the shell and keeps its own store`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -244,21 +245,43 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await ask("lifecycle suspended 2 1 resume", "refused");
       assert.equal(await page.evaluate(() => window.holospace.intents), 2, "both answers came through the shell, from the verified app");
 
-      // From inside the frame: no network, no way to the shell, no storage of the shell's origin.
+      // From inside the frame: the network a web page has (an https host, answered here by the test), and no way to
+      // the shell: not its page, its caches, its service worker or its own site. Its storage is its own.
+      await page.route("https://view-network.test/**", (route) => route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: "pong" }));
       const frame = page.frames().find((f) => f !== page.mainFrame());
-      const inside = await frame.evaluate(async () => {
+      const inside = await frame.evaluate(async (shellSite) => {
         const attempt = async (run) => { try { await run(); return "reached"; } catch (error) { return "refused"; } };
+        localStorage.setItem("kept", "yes");
+        const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+        await holospace.store.set("device", key);
         return {
           origin: self.origin,
-          fetch: await attempt(() => fetch("https://example.org/")),
-          image: await new Promise((done) => { const i = new Image(); i.onload = () => done("reached"); i.onerror = () => done("refused"); i.src = location.origin === "null" ? "/shell.css" : "/shell.css"; }),
+          https: await fetch("https://view-network.test/ping").then((r) => r.text(), () => "refused"),
+          shellSite: await attempt(() => fetch(shellSite)),
+          image: await new Promise((done) => { const i = new Image(); i.onload = () => done("reached"); i.onerror = () => done("refused"); i.src = "/shell.css"; }),
           parent: await attempt(() => parent.document.title),
           caches: await attempt(() => caches.keys()),
-          storage: await attempt(() => localStorage.length),
           worker: await attempt(() => navigator.serviceWorker.register("/sw.js")),
         };
+      }, new URL("shell.css", url).href);
+      assert.deepEqual(inside, { origin: "null", https: "pong", shellSite: "refused", image: "refused", parent: "refused", caches: "refused", worker: "refused" });
+      assert.equal(await page.evaluate(() => localStorage.getItem("kept")), null, "the app's storage is not the shell's");
+
+      // Opened again, the app finds what it kept: its localStorage, and a key that never left the browser's keeping.
+      const again = await open(page, "./kernels/holospace-kernel.holo");
+      assert.equal(again.verdict, "verified");
+      await page.waitForFunction(() => window.holospace.mounted === true);
+      const kept = await page.frames().find((f) => f !== page.mainFrame()).evaluate(async () => {
+        const key = await holospace.store.get("device");
+        const data = new Uint8Array([1, 2, 3]);
+        const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, data);
+        return {
+          local: localStorage.getItem("kept"), named: localStorage.kept, listed: Object.keys(localStorage),
+          extractable: key.privateKey.extractable, signs: await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key.publicKey, signature, data),
+          keys: await holospace.store.keys(), entries: (await holospace.store.entries("dev")).map(([name]) => name),
+        };
       });
-      assert.deepEqual(inside, { origin: "null", fetch: "refused", image: "refused", parent: "refused", caches: "refused", storage: "refused", worker: "refused" });
+      assert.deepEqual(kept, { local: "yes", named: "yes", listed: ["kept"], extractable: false, signs: true, keys: ["device"], entries: ["device"] });
 
       // An altered app gets no View at all, and opening another app unmounts the previous one.
       const altered = await open(page, "./fixtures/altered.holo");

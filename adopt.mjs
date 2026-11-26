@@ -3,12 +3,13 @@
 // An app made from the older PrismPM template carries only the template's default View in its holo: its real
 // interface is the card its site draws (site/card.html, card.mjs, card.css), which that site runs against the app
 // it loads itself. Here the holospace takes the publisher's page and its card, and runs them as the app's View:
-// in the same sealed frame every View gets (no network, no storage, no navigation), with the card's one call,
+// in the same sealed frame every View gets (the network a web page has, its own store, no navigation), with the card's one call,
 // app.dispatch, answered by the verified app this holospace runs, through the intent channel.
 //
 // Trust does not move: the answers are the verified model's, whatever draws them. The page is the publisher's and
 // is untrusted, as every View is. What was adopted is said and fingerprinted (state.adopted), so a person can see it.
 
+import { registeredApp, registryOf } from "./source.mjs";
 const MAXIMUM = 2 * 1024 * 1024;
 
 // Started in the frame before the card: the card's `app` speaks to the holospace, and the page takes the theme.
@@ -68,7 +69,11 @@ async function sha256(value) {
  */
 export async function adoptedView(published) {
   try {
-    const base = new URL(".", published);
+    // A holo a registry mirrors is not beside its publisher's page: the registry's index says where that is.
+    const registry = registryOf(published);
+    const live = registry ? (await registeredApp(registry, { url: published }).catch(() => null))?.live : null;
+    if (registry && typeof live !== "string") return null;
+    const base = new URL(".", registry ? new URL("index.html", live) : published);
     if (base.protocol !== "https:" && !/^(localhost|127\.0\.0\.1)$/.test(base.hostname)) return null;
     const [page, card] = await Promise.all([text(new URL("index.html", base)), text(new URL("card.mjs", base))]);
     if (page === null || card === null) return null;
