@@ -952,7 +952,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       };
       await page.goto(link);
       await ready();
-      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
+      // The View's own frame, which view.html (a page of this origin, in #view) makes: sandboxed, with no origin of its own.
+      await page.waitForFunction(() => document.getElementById("view").contentDocument?.querySelector("iframe") != null, null, { timeout: 20_000 });
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").contentDocument.querySelector("iframe").getAttribute("sandbox") }));
       assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
       // An app that answers each request alone runs as a container: its limits are the holospace's, and its own page answers through it.
       const contained = await page.evaluate(async () => ({ container: window.holospace.container, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
