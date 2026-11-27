@@ -1002,6 +1002,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(result.error, undefined, JSON.stringify(result));
       // Walled: the page that frames it, and what that page holds, are out of its reach.
       assert.deepEqual(result.parent, { document: "walled", host: "walled" });
+      // And the browser's own controls: sandboxed without top navigation (it cannot take this page away), and only the
+      // clipboard delegated of the features this page may use.
+      const walls = await page.evaluate(() => { const f = document.getElementById("ide"); return { sandbox: [...f.sandbox].sort(), allow: f.allow }; });
+      assert.deepEqual(walls, { sandbox: ["allow-downloads", "allow-forms", "allow-modals", "allow-popups", "allow-popups-to-escape-sandbox", "allow-same-origin", "allow-scripts"], allow: "clipboard-read; clipboard-write" });
       // It is told this app and this holospace, with the app's bytes, and nothing else.
       assert.deepEqual(result.connect.app, { address, name: opened.app.name, from: `${url}fixtures/evaluator-loan.holo`, bytes: holo.length });
       assert.deepEqual([result.connect.protocol, result.connect.space], ["holospace-ide/1", { id: opened.app.id, address }]);
