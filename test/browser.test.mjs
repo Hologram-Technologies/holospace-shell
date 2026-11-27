@@ -1886,7 +1886,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       console.log(`# ${name}: after the session: ${lazy.demanded} pieces fetched on demand (${(lazy.demandedBytes / 1e6).toFixed(1)} MB), ${(lazy.streamedBytes / 1e6).toFixed(1)} MB streamed, ${lazy.absent} RAM pages still absent`);
 
       // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
-      const view = page.frameLocator("#view");
+      // The View is the frame view.html makes inside #view (view.mjs, mountView).
+      const view = page.frameLocator("#view").frameLocator("iframe");
       await view.locator("#request").fill("apk --version");
       await view.locator("#submit").click();
       await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
