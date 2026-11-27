@@ -96,7 +96,9 @@ const standIn = await (async () => {
 // through this server, and kept on disk between runs: every file is still held to its label by the page.
 const realIde = await (async () => {
   const site = process.env.HOLOSPACE_IDE_SITE;
-  if (site) return { label: JSON.parse(await readFile(join(site, "ide.json"), "utf8")).kappa, site, store: null };
+  // The site's own store (its ide.json names it, "kappa/"): the listing and every file are read from it by label,
+  // as from the published store, so a local build is served exactly as the pinned one is.
+  if (site) { const named = JSON.parse(await readFile(join(site, "ide.json"), "utf8")); return { label: named.kappa, site, store: named.store ?? "kappa/" }; }
   const pinned = JSON.parse(await readFile(join(root, "ide.json"), "utf8"));
   return { label: pinned.label, upstream: new URL(pinned.store, pinned.source).href, store: pinned.store, kept: join(tmpdir(), "holospace-real-ide") };
 })();
