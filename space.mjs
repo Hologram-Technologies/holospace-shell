@@ -137,6 +137,22 @@ const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : n
 // The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
 const storesAsked = [];
 const LABEL = /^blake3:[0-9a-f]{64}$/;
+// An app's name, <owner>/<repository>, as the whole of the hash or as #app=: the app the Prism registry lists under
+// that name (names/<owner>/<repo>.json, prism/name/1; which app holds a name is the registry kernel's decision). The
+// record only says which label and where: begin() takes the bytes only if they are that label, as for every link.
+const NAMES = "https://uor-foundation.github.io/prism-registry/names/";
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+const bare = holoLink ? "" : decodeURIComponent(location.hash.slice(1));
+const nameAsked = NAME.test(bare) ? bare : NAME.test(asked.get("app") ?? "") ? asked.get("app") : null;
+if (nameAsked) {
+  const lower = nameAsked.toLowerCase();
+  const record = await fetch(`${NAMES}${lower}.json`).then((response) => (response.ok ? response.json() : null)).catch(() => null);
+  if (record?.spec === "prism/name/1" && record.name === lower && LABEL.test(record.address ?? "") && typeof record.holo?.url === "string") {
+    asked.delete(bare);
+    asked.set("app", record.address);
+    asked.set("holo", record.holo.url);
+  }
+}
 // The app's bytes start on their way at once, beside the worker, the origin check and the kernel, none of which
 // needs them: a first open no longer waits for all three before its download begins. The browser may answer from
 // its own cache, since nothing is taken for where it came from: begin() takes these bytes only if they are the
@@ -162,7 +178,7 @@ async function begin() {
   // where the link says, taken only if its bytes are that name, then named by its BLAKE3 label like every holospace.
   const bySha = pulled === null && /^sha256:[0-9a-f]{64}$/.test(asked.get("app") ?? "") ? await fetchBySha256(asked.get("app"), asked.get("holo")) : null;
   const address = pulled?.holo ?? bySha?.label ?? asked.get("app");
-  if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
+  if (!LABEL.test(address ?? "")) refuse("app.address", nameAsked ? `the Prism registry lists no app under ${nameAsked}` : "this page opens one app, named by its BLAKE3 label or by <owner>/<repository>: #app=blake3:…");
   if (pulled && asked.get("app") && asked.get("app") !== address) refuse("app.altered", `the bundle's app is ${address}, not the ${asked.get("app")} this link names`);
   // One origin per holospace, where the shell is published at a domain that serves every subdomain
   // (origin.json): the page goes to the app's own origin before it opens anything, and a page at a
