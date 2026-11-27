@@ -3,7 +3,7 @@
 // "verified". Guest work runs in worker.mjs; this page only shows results.
 import { workspaceProvider } from "./workspace.mjs";
 import { appStore, mountView, serveIntents, serveStore, unmountView, viewDocument } from "./view.mjs";
-import { scriptURL } from "./trust.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
@@ -45,8 +45,11 @@ const FACTS = {
   members: ["match", "Every member matches its identity", "A member does not match its identity"],
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
-  signature: ["absent", "It carries no signed statements, so it claims no signer", "It carries signed statements that no reader can check yet"],
+  signature: ["absent", "It carries no signed statements, so it claims no signer", "A signed statement it carries does not verify"],
 };
+// Who signed, as the statements say: a certificate's identity and issuer, or a key's hint. Data, not a policy.
+const signersOf = (opened) => [...new Set((opened.signatures ?? []).map((s) => s.signer?.kind === "certificate" ? `${s.signer.identity ?? "an unnamed identity"} (${s.signer.issuer ?? "no issuer"})` : `the key ${String(s.signer?.keyId ?? "unnamed").slice(0, 16)}`))].join(", ");
+const signerLine = (opened) => (opened.facts.signature === "valid" ? `Signed by ${signersOf(opened)}; nothing here says whether that signer is one to trust.` : "It claims no signer.");
 let stopServing = null;
 // The holospace the open app runs in: its identity, its phase and how much it has journaled.
 function showSpace(holospace) {
@@ -78,18 +81,21 @@ async function open(source) {
   window.holospace.opened = { ...opened, ms: Math.round(performance.now() - started) };
   $("facts").replaceChildren(...Object.entries(FACTS).map(([key, [good, yes, no]]) => {
     const li = document.createElement("li");
-    const ok = opened.facts[key] === good;
+    const ok = opened.facts[key] === good || (key === "signature" && opened.facts.signature === "valid");
     li.dataset.state = ok ? "good" : "bad";
-    li.textContent = ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
+    li.textContent = key === "signature" && opened.facts.signature === "valid" ? `Every signed statement it carries verifies: signed by ${signersOf(opened)}`
+      : key === "signature" && opened.facts.signature === "unjudged" ? "Its signed statements could not be checked here"
+      : ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
     return li;
   }));
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
-    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
-    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. It claims no signer. It keeps state between steps, and runs as a session.`
-    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
+    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and they could not be checked here. A signature that cannot be judged is not passed off as good. It does not run.`
+    : opened.error?.startsWith("signature.") ? `Blocked: a signed statement it carries about its build does not verify (${opened.error}). It does not run.`
+    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. ${signerLine(opened)} It keeps state between steps, and runs as a session.`
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. ${signerLine(opened)} It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
   window.holospace.runs = runs;
@@ -231,22 +237,47 @@ const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve,
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
 });
-// A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
+// The console is drawn by xterm (terminal.mjs: loaded when the machine is first shown, each file held to its pinned
+// label), so a program that moves the cursor looks as it should, and what is typed in it goes to the machine. Until it
+// has loaded, and where it cannot, the console is plain text. `screen` is the plain reading of everything written
+// (control sequences dropped, backspace and newlines honoured), for a page or a test to read.
 let screen = "";
+let xterm = null;
+let pending = "";
+let xtermLoading = null;
+let xtermFailed = false;
+function loadConsole() {
+  if (xtermLoading === null) $("term").textContent = "";
+  xtermLoading ??= import(/* @vite-ignore */ new URL("./terminal.mjs", import.meta.url).href)
+    .then(async (terminal) => {
+      const term = await terminal.openTerminal($("term"), { convertEol: false });
+      term.onData((data) => { machineCall("input", { text: data }).catch(() => {}); });
+      $("term").dataset.xterm = terminal.VERSION;
+      term.write(pending);
+      pending = "";
+      xterm = term;
+      window.holospace.linux.xterm = terminal.VERSION;
+    })
+    .catch((error) => { xtermFailed = true; window.holospace.linux.xterm = { error: error?.code ?? "terminal.failed", message: String(error?.message ?? error) }; plain(); });
+  return xtermLoading;
+}
+const plain = () => { $("term").textContent = screen; $("term").scrollTop = $("term").scrollHeight; };
 function print(text) {
+  if (xterm) xterm.write(text);
+  else pending = (pending + text).slice(-40000);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
     if (part === "\r\n" || part === "\n") screen += "\n";
     else if (part === "\u0008") { if (screen.length && !screen.endsWith("\n")) screen = screen.slice(0, -1); }
     else if (part !== "\r" && part !== "\u0007") screen += part;
   }
   if (screen.length > 40000) screen = screen.slice(-30000);
-  $("term").textContent = screen;
-  $("term").scrollTop = $("term").scrollHeight;
+  if (!xterm && (xtermLoading === null || xtermFailed)) plain();
   window.holospace.linux.screen = screen;
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
   const running = holospace?.phase === "running";
+  if (holospace && holospace.phase !== "provisioned") loadConsole();
   const snapshot = holospace?.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
@@ -254,7 +285,7 @@ function showLinux(holospace, note = "") {
   $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
 
 // Start the machine's worker and give it and the shell's worker the two ends of one channel.
 async function startMachineWorker() {

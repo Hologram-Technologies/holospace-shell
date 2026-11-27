@@ -23,12 +23,51 @@
 export const VIEW_POLICY = "default-src 'none'; script-src 'unsafe-inline' data: blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob: https:; media-src data: blob: https:; font-src data: https:; connect-src https: wss:; worker-src blob:; form-action 'none'; base-uri 'none'";
 export const INTENT = "application.invoke";
 
+/**
+ * A View's own errors, as its page tells them (SHIM, then serveViewErrors): an uncaught exception, an unhandled
+ * rejection, and console.error. Each is { kind, message, stack?, path }: `path` is the View's entry file and the
+ * hash its page shows, and every text is held to its limit, in characters.
+ */
+export const VIEW_ERROR_KINDS = Object.freeze(["uncaught-exception", "unhandled-rejection", "console-error"]);
+export const VIEW_ERROR_LIMITS = Object.freeze({ message: 2048, stack: 8192, path: 1024 });
+// Which of them are told: "all", "exceptions-only" (no console.error, as WebContainers' forwardPreviewErrors names
+// it), or "none". `true` is all and `false` none.
+const forwardOf = (option) => (option === "exceptions-only" ? "exceptions-only" : option === false || option === "none" ? "none" : "all");
+
 // Runs first inside the frame. The intent request goes to the shell and comes back as a Response; every other
 // request goes to the network as the policy allows. localStorage and sessionStorage are the app's own: the frame has
 // no origin to keep them, so localStorage starts from what the holospace kept for this app (LOCAL, set by
 // viewDocument) and every change is kept again there; sessionStorage lasts as long as the page. holospace.store keeps
 // any value the browser can clone, a non-extractable CryptoKey too, in the same app's store.
 const SHIM = `(() => {
+  // The page's own errors, told to the shell before anything of the View runs: which ones ("all", "exceptions-only"
+  // or "none") viewDocument sets here. Each is { holospaceViewError: { kind, message, stack, path } },
+  // cut to its limit here; nothing else of the page is sent, and console.error still logs as it did.
+  const forward = VIEW_FORWARD;
+  if (forward !== "none") {
+    const cut = (text, most) => { const s = String(text); return s.length > most ? s.slice(0, most) : s; };
+    const textOf = (value) => {
+      try {
+        if (value instanceof Error) return value.name + ": " + value.message;
+        if (typeof value === "string") return value;
+        const json = JSON.stringify(value);
+        return json === undefined ? String(value) : json;
+      } catch { try { return String(value); } catch { return "[a value that cannot be written as text]"; } }
+    };
+    const stackOf = (value) => { try { return value instanceof Error && typeof value.stack === "string" && value.stack !== "" ? cut(value.stack, ${VIEW_ERROR_LIMITS.stack}) : undefined; } catch { return undefined; } };
+    const tellError = (kind, message, stack) => {
+      try { parent.postMessage({ holospaceViewError: { kind, message: cut(message, ${VIEW_ERROR_LIMITS.message}), ...(stack === undefined ? {} : { stack }), path: cut(VIEW_PATH + location.hash, ${VIEW_ERROR_LIMITS.path}) } }, "*"); } catch {}
+    };
+    addEventListener("error", (event) => tellError("uncaught-exception", event.error instanceof Error ? textOf(event.error) : textOf(event.message), stackOf(event.error)));
+    addEventListener("unhandledrejection", (event) => tellError("unhandled-rejection", textOf(event.reason), stackOf(event.reason)));
+    if (forward === "all") {
+      const logged = console.error;
+      console.error = function (...values) {
+        tellError("console-error", values.map(textOf).join(" "), stackOf(values.find((value) => value instanceof Error)));
+        return logged.apply(this, values);
+      };
+    }
+  }
   const waiting = new Map();
   let next = 0;
   const network = globalThis.fetch.bind(globalThis);
@@ -194,9 +233,10 @@ const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)
  * Stylesheets and scripts the entry names are inlined when the View carries
  * them; anything it names but does not carry is dropped, and the policy would
  * refuse it. `local` is what the app's localStorage held, `{ key: text }`, as its
- * holospace kept it. Throws when the entry is missing.
+ * holospace kept it. `errors` is which of the page's own errors it tells the shell ("all", "exceptions-only", "none";
+ * serveViewErrors hears them); the policy and the frame are the same whichever. Throws when the entry is missing.
  */
-export function viewDocument({ entry, files }, { local = {}, prism = false } = {}) {
+export function viewDocument({ entry, files }, { local = {}, prism = false, errors = "all" } = {}) {
   const get = (name) => (files instanceof Map ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined);
   const imageOf = (reference) => { const name = localName(reference); const file = name === null ? undefined : get(name); return typeof file?.image === "string" ? file.image : null; };
   // In a stylesheet, url(…) of an image the View carries becomes that image; the policy refuses the rest.
@@ -238,7 +278,9 @@ export function viewDocument({ entry, files }, { local = {}, prism = false } = {
   // A View's own policy can only narrow ours: ours comes first and both apply.
   const kept = Object.fromEntries(Object.entries(local ?? {}).filter(([, value]) => typeof value === "string"));
   // Written as a script literal: every "<" escaped, so no kept text can end the script or open a comment in it.
-  const shim = SHIM.replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const literal = (value) => JSON.stringify(value).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const shim = SHIM.replace("VIEW_FORWARD", () => literal(forwardOf(errors))).replace("VIEW_PATH", () => literal(String(entry)))
+    .replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => literal(kept));
   const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${shim}</script>`;
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (tag) => tag + head) : head + html;
 }
@@ -302,6 +344,47 @@ export function serveHeight(frame, { least = 240, most = 4000 } = {}) {
     const height = event.data.holospaceHeight;
     if (!Number.isFinite(height)) return;
     frame.style.height = `${Math.min(most, Math.max(least, Math.ceil(height)))}px`;
+  };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * One of a View's own errors as the shell takes it, from a message's data: { kind, message, stack?, path }, made here
+ * from those four fields alone and frozen, or null for anything else: another kind, a text that is not one or is past
+ * its limit (VIEW_ERROR_LIMITS), or a console error when only exceptions are told. Nothing else the View sent is kept.
+ */
+export function viewErrorOf(data, { errors = "all" } = {}) {
+  const forward = forwardOf(errors);
+  if (forward === "none" || typeof data !== "object" || data === null) return null;
+  const said = data.holospaceViewError;
+  if (typeof said !== "object" || said === null) return null;
+  const { kind, message, stack, path } = said;
+  if (!VIEW_ERROR_KINDS.includes(kind) || (forward === "exceptions-only" && kind === "console-error")) return null;
+  if (typeof message !== "string" || message.length > VIEW_ERROR_LIMITS.message) return null;
+  if (stack !== undefined && (typeof stack !== "string" || stack.length > VIEW_ERROR_LIMITS.stack)) return null;
+  if (typeof path !== "string" || path.length > VIEW_ERROR_LIMITS.path) return null;
+  return Object.freeze({ kind, message, ...(stack === undefined ? {} : { stack }), path });
+}
+
+/**
+ * The shell's side of a View's errors: each one its page tells (viewErrorOf), from that frame's window only, is passed
+ * to `onError`, at most `rate` in any one second; past that they are dropped, so a View that logs in a loop cannot
+ * flood the page. `errors` is as viewDocument's, and holds here too: a View that sends a kind it was not asked for
+ * is not heard. Returns the remover.
+ */
+export function serveViewErrors(frame, onError, { errors = "all", rate = 50 } = {}) {
+  let second = 0;
+  let told = 0;
+  const onMessage = (event) => {
+    if (event.source !== frame.contentWindow) return;
+    const error = viewErrorOf(event.data, { errors });
+    if (error === null) return;
+    const now = Math.floor(Date.now() / 1000);
+    if (now !== second) { second = now; told = 0; }
+    if (++told > rate) return;
+    onError(error);
   };
   const scope = windowOf(frame);
   scope.addEventListener("message", onMessage);

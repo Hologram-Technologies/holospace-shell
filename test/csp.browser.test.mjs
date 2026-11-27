@@ -141,7 +141,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       const tried = await page.evaluate(async () => {
         const attempt = (run) => { try { run(); return "accepted"; } catch (error) { return error.name; } };
-        const { scriptURL } = await import("./trust.mjs");
+        const { scriptURL } = await import("./trusted-types.mjs");
         const box = document.createElement("div");
         return {
           enforced: typeof window.trustedTypes?.createPolicy === "function",

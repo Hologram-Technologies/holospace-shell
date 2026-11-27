@@ -13,7 +13,7 @@
 // read is hashed again and the admission kernel is asked what to do with it; bytes that no longer
 // match their label are discarded, never returned. A missing item is an ordinary answer.
 import { blake3Hex } from "./hash.mjs";
-import { scriptURL } from "./trust.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const enc = new TextEncoder();

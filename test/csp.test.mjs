@@ -149,7 +149,7 @@ test("view.html: the View's page is under the View's policy alone, and makes the
 });
 
 // The sinks that load or write script, wherever the shell's code (and the frame's) uses one: each hands the sink a
-// value from a named policy (trust.mjs's scriptURL, the frame's trusted), or is not a browser's sink at all.
+// value from a named policy (trusted-types.mjs's scriptURL, the frame's trusted), or is not a browser's sink at all.
 const SINKS = /\.innerHTML\s*\+?=|\.outerHTML\s*=|insertAdjacentHTML\(|\.srcdoc\s*=|setAttribute\(\s*["']srcdoc|document\.write(ln)?\(|parseFromString\(|createContextualFragment\(|setHTMLUnsafe\(|\bnew (Shared)?Worker\(|serviceWorker\.register\(|importScripts\(|\beval\(|new Function\(/;
 const HANDLED = /\b(scriptURL|trusted)\(/;
 

@@ -20,8 +20,8 @@
 // ended and is refused (engine.time).
 import { blake3Hex } from "./hash.mjs";
 import { applyOp, contentOf, FILES_MAXIMUM, ifaceOf, treeOf } from "./wasi-host.mjs";
-import { walk } from "./workspace.mjs";
-import { scriptURL } from "./trust.mjs";
+import { checkPath, walk } from "./workspace.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 export { ifaceOf, PREOPEN, FILES_MAXIMUM } from "./wasi-host.mjs";
 export const IFACES = Object.freeze(["cli", "io", "clocks", "random", "filesystem", "httpout", "sockets"]);
@@ -178,9 +178,13 @@ async function writeBack(workspace, before, after) {
  *                    taken the program's changes.
  * Options: args (after the program's name), env ({ name: value } or [[name, value]]), stdin (bytes, and the
  * input ends there unless `open` is true), workspace (a provider, workspace.mjs), decide (the kernel's imports
- * word), grants, timeoutMs, name (the program's own name, its first argument), jspi (default: if the engine has it).
+ * word), grants, timeoutMs, name (the program's own name, its first argument), jspi (default: if the engine has it),
+ * cwd (a workspace path: the program's initial directory as wasi:cli gives it; a C library that does not ask for it
+ * starts at the workspace's root), output(fd, bytes) (each write as it comes, in the order written, instead of the
+ * two streams, which then stay empty).
  */
-export async function spawnComponent(bytes, { args = [], env = [], stdin = null, open = false, workspace = null, decide, grants = [], timeoutMs = TIMEOUT_MS, name = "program", jspi = jspiAvailable(), worker = ENTRY() } = {}) {
+export async function spawnComponent(bytes, { args = [], env = [], stdin = null, open = false, workspace = null, decide, grants = [], timeoutMs = TIMEOUT_MS, name = "program", jspi = jspiAvailable(), worker = ENTRY(), cwd = "", output = null } = {}) {
+  const directory = checkPath(cwd);
   const program = await transpileComponent(bytes, { jspi, worker });
   const linked = await link(program.imports, { decide, grants });
   const files = linked.includes("filesystem") ? await readWorkspace(workspace) : null;
@@ -215,7 +219,7 @@ export async function spawnComponent(bytes, { args = [], env = [], stdin = null,
 
   port.onmessage = (message) => {
     if (settled) return;
-    if (message.output !== undefined) (message.output === 2 ? err : out).enqueue(new Uint8Array(message.bytes));
+    if (message.output !== undefined) { if (output) output(message.output, new Uint8Array(message.bytes)); else (message.output === 2 ? err : out).enqueue(new Uint8Array(message.bytes)); }
     else if (message.change) { if (mirror) applyOp(mirror, message.change); }
     else if (message.refused !== undefined) refused.push(message.refused);
     else if (message.started) { if (timeoutMs > 0) timer = setTimeout(() => finish({ error: typed("engine.time", `the program did not exit in ${timeoutMs} ms; it was ended`) }), timeoutMs); }
@@ -225,7 +229,7 @@ export async function spawnComponent(bytes, { args = [], env = [], stdin = null,
   port.onerror = (error) => finish({ error: typed("engine.trap", `the program's worker failed: ${error?.message ?? error}`) });
 
   const environment = Array.isArray(env) ? env.map(([key, value]) => [String(key), String(value)]) : Object.entries(env).map(([key, value]) => [key, String(value)]);
-  port.post({ job: "run", program: { js: program.js, modules: program.modules.map(([moduleName, moduleBytes]) => [moduleName, moduleBytes.slice()]), imports: [...program.imports] }, linked, args: [name, ...args.map(String)], env: environment, stdin: { chunks: stdin ? [stdin.slice()] : [], closed: !open }, files, jspi });
+  port.post({ job: "run", program: { js: program.js, modules: program.modules.map(([moduleName, moduleBytes]) => [moduleName, moduleBytes.slice()]), imports: [...program.imports] }, linked, args: [name, ...args.map(String)], env: environment, stdin: { chunks: stdin ? [stdin.slice()] : [], closed: !open }, files, jspi, cwd: directory });
 
   return Object.freeze({
     stdout, stderr, exit, linked,

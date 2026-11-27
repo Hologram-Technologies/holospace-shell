@@ -16,7 +16,7 @@
 // instance for each request, `holo_alloc` and `holo_run`, no imports. Such a guest keeps no memory
 // between requests, so its state is its journal, and the journal is what a snapshot carries.
 import { labelOf } from "./store.mjs";
-import { scriptURL } from "./trust.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
