@@ -48,6 +48,7 @@ export async function answer({ kernels, walled, space, build }, call, args = [])
 /** A value the channel can carry: plain data and bytes; anything else (functions, handles) is left out. */
 function plain(value) {
   if (value === null || value === undefined || typeof value !== "object" || ArrayBuffer.isView(value)) return value ?? null;
+  if (value instanceof Map) return new Map([...value].map(([k, v]) => [k, plain(v)]));
   if (Array.isArray(value)) return value.map(plain);
   return Object.fromEntries(Object.entries(value).filter(([, v]) => typeof v !== "function").map(([k, v]) => [k, plain(v)]));
 }
