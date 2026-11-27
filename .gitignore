@@ -18,3 +18,5 @@ frame/published/
 hash/target/
 terminal/xterm/
 fixtures/http/target/
+fixtures/wasi-suite/cases/
+fixtures/wasi-suite/tools/

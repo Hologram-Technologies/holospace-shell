@@ -88,6 +88,7 @@ export function applyOp(tree, op) {
       node.data.set(op.bytes, op.at);
       node.size = Math.max(node.size, op.at + op.bytes.length);
       node.time = now;
+      delete node.mtime;
       return;
     }
     case "size": {
@@ -96,6 +97,7 @@ export function applyOp(tree, op) {
       if (op.size > node.size) node.data.fill(0, node.size, op.size);
       node.size = op.size;
       node.time = now;
+      delete node.mtime;
       return;
     }
     case "create": file(); return;
@@ -235,7 +237,17 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
   // wasi:filesystem
   const READ_WRITE = Object.freeze({ read: true, write: true, mutateDirectory: true });
   const typeOf = (node) => (node.dir ? "directory" : "regular-file");
-  const statOf = (node) => ({ type: typeOf(node), linkCount: 1n, size: BigInt(node.dir ? 0 : node.size), dataAccessTimestamp: datetime(node.time), dataModificationTimestamp: datetime(node.time), statusChangeTimestamp: datetime(node.time) });
+  // A node's times: when it last changed (`time`, ms), unless a program set its access or modification time (ns),
+  // which is kept for the run (the workspace keeps no times).
+  const nanos = (ms) => BigInt(Math.round(ms * 1e6));
+  const stamp = (ns) => ({ seconds: ns / 1000000000n, nanoseconds: Number(ns % 1000000000n) });
+  const statOf = (node) => ({ type: typeOf(node), linkCount: 1n, size: BigInt(node.dir ? 0 : node.size), dataAccessTimestamp: stamp(node.atime ?? nanos(node.time)), dataModificationTimestamp: stamp(node.mtime ?? nanos(node.time)), statusChangeTimestamp: datetime(node.time) });
+  const setTimesOf = (node, access, modification) => {
+    const of = (given, kept) => (given?.tag === "now" ? nanos(Date.now()) : given?.tag === "timestamp" ? BigInt(given.val.seconds) * 1000000000n + BigInt(given.val.nanoseconds) : kept);
+    const [atime, mtime] = [of(access, node.atime), of(modification, node.mtime)];
+    if (atime !== undefined) node.atime = atime;
+    if (mtime !== undefined) node.mtime = mtime;
+  };
   const apply = (op) => { applyOp(tree, op); change(op); };
   const nodeAt = (path) => tree.get(path) ?? null;
   const roomFor = (node, at, length) => {
@@ -283,23 +295,33 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
     #node() { const node = nodeAt(this.#path); if (!node) throw "no-entry"; return node; }
     #folder() { const node = this.#node(); if (!node.dir) throw "not-directory"; }
     // A path from this folder, held by the workspace's rule. An absolute path, or one that could leave the folder, is refused.
+    // A ".." steps back over a name the path itself gave, never above this folder (as cap-std holds a path to the
+    // folder it is resolved from): "a/../b" is "b", and ".." or "a/../.." is refused like any path that leaves it.
     #resolve(path) {
       if (typeof path !== "string" || path.includes("\0")) throw "invalid";
       if (path.startsWith("/")) { refused(path); throw "not-permitted"; }
-      const segments = path.split("/").filter((segment) => segment !== "" && segment !== ".");
+      const segments = [];
+      for (const segment of path.split("/")) {
+        if (segment === "" || segment === ".") continue;
+        if (segment !== "..") { segments.push(segment); continue; }
+        if (segments.length === 0) { refused(path); throw "not-permitted"; }
+        segments.pop();
+      }
       const joined = [this.#path, ...segments].filter((segment) => segment !== "").join("/");
       try { return checkPath(joined); } catch { refused(path); throw "not-permitted"; }
     }
     #at(path) { this.#folder(); return this.#resolve(path); }
+    // A path that ends in "/" names a folder: a file there is not-directory.
+    #folderOnly(path, node) { if (node && !node.dir && /\/\.?$/.test(path)) throw "not-directory"; }
     #mutable() { if (!this.#flags.mutateDirectory) throw "read-only"; }
 
-    readViaStream(offset) { if (this.#node().dir) throw "is-directory"; return new InputStream(fileSource(this.#path, Number(offset))); }
+    readViaStream(offset) { if (this.#node().dir) throw "is-directory"; if (!this.#flags.read) throw "bad-descriptor"; return new InputStream(fileSource(this.#path, Number(offset))); }
     writeViaStream(offset) { if (this.#node().dir) throw "is-directory"; if (!this.#flags.write) throw "bad-descriptor"; return new OutputStream(fileSink(this.#path, Number(offset), false)); }
     appendViaStream() { if (this.#node().dir) throw "is-directory"; if (!this.#flags.write) throw "bad-descriptor"; return new OutputStream(fileSink(this.#path, 0, true)); }
     advise() {}
     syncData() {}
     sync() {}
-    getFlags() { return this.#flags; }
+    getFlags() { return { ...this.#flags }; }
     getType() { return typeOf(this.#node()); }
     setSize(size) {
       const node = this.#node();
@@ -308,10 +330,11 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
       roomFor(node, 0, Number(size));
       apply({ op: "size", path: this.#path, size: Number(size) });
     }
-    setTimes() { this.#node(); }
+    setTimes(access, modification) { setTimesOf(this.#node(), access, modification); }
     read(length, offset) {
       const node = this.#node();
       if (node.dir) throw "is-directory";
+      if (!this.#flags.read) throw "bad-descriptor";
       const from = Number(offset);
       const bytes = from >= node.size ? new Uint8Array(0) : node.data.slice(from, Math.min(node.size, from + Number(length)));
       return [bytes, from + bytes.length >= node.size];
@@ -340,14 +363,15 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
       apply({ op: "mkdir", path: at });
     }
     stat() { return statOf(this.#node()); }
-    statAt(pathFlags, path) { const node = nodeAt(this.#at(path)); if (!node) throw "no-entry"; return statOf(node); }
-    setTimesAt(pathFlags, path) { if (!nodeAt(this.#at(path))) throw "no-entry"; }
+    statAt(pathFlags, path) { const node = nodeAt(this.#at(path)); if (!node) throw "no-entry"; this.#folderOnly(path, node); return statOf(node); }
+    setTimesAt(pathFlags, path, access, modification) { const node = nodeAt(this.#at(path)); if (!node) throw "no-entry"; this.#folderOnly(path, node); setTimesOf(node, access, modification); }
     linkAt() { throw "not-permitted"; }
     symlinkAt() { throw "not-permitted"; }
     readlinkAt(path) { if (!nodeAt(this.#at(path))) throw "no-entry"; throw "invalid"; }
     openAt(pathFlags, path, openFlags, flags) {
       const at = this.#at(path);
       let node = nodeAt(at);
+      this.#folderOnly(path, node);
       if (node && openFlags.create && openFlags.exclusive) throw "exist";
       if (!node) {
         if (!openFlags.create || openFlags.directory) throw "no-entry";
@@ -362,7 +386,9 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
       if (node.dir && (flags.write || openFlags.truncate)) throw "is-directory";
       if ((flags.write || flags.mutateDirectory) && !this.#flags.mutateDirectory) throw "read-only";
       if (openFlags.truncate && node.size !== 0) apply({ op: "size", path: at, size: 0 });
-      return new Descriptor(at, { read: Boolean(flags.read), write: Boolean(flags.write), mutateDirectory: Boolean(flags.mutateDirectory) && node.dir === true });
+      // A folder opened from a folder may change what is in it as its parent may, whatever flags it was asked with (as
+      // wasmtime's host gives it its parent's permissions): the preview 1 adapter never asks for mutate-directory.
+      return new Descriptor(at, { read: Boolean(flags.read) || node.dir === true, write: Boolean(flags.write), mutateDirectory: node.dir === true && this.#flags.mutateDirectory, fileIntegritySync: Boolean(flags.fileIntegritySync), dataIntegritySync: Boolean(flags.dataIntegritySync), requestedWriteSync: Boolean(flags.requestedWriteSync) });
     }
     removeDirectoryAt(path) {
       const at = this.#at(path);
@@ -400,6 +426,7 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
       this.#mutable();
       const node = nodeAt(at);
       if (!node) throw "no-entry";
+      this.#folderOnly(path, node);
       if (node.dir) throw "is-directory";
       apply({ op: "unlink", path: at });
     }
