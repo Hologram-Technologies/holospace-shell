@@ -6,6 +6,7 @@ import { loadArchive } from "./vendor/prism-code/src/index.mjs";
 import { replayInWorker } from "./hologram.mjs";
 import { blake3Hex } from "./hash.mjs";
 import { sha256 } from "./kernel.mjs";
+import { judgeSignatures } from "./signatures.mjs";
 
 /**
  * What kind of archive the bytes are, from their first bytes alone:
@@ -32,23 +33,27 @@ export function kindOf(bytes) {
  * check is never run, so its vectors are "skipped", not replayed.
  *
  * The signature fact is about the signed statements a holo may carry about its
- * build. No reader can judge them yet: the format gives a signed holo no layout
- * to check them against, and no trusted root is shipped. So this body reports
- * only "absent" (none carried) or "unjudged" (some carried, or not readable),
- * never "valid", and the kernel blocks an app whose signature is unjudged.
+ * build, each a Sigstore bundle, judged here (signatures.mjs): "absent" when it
+ * carries none, "valid" when every one verifies, "invalid" when any one is
+ * refused or cannot be read, and "unjudged" only when the verifier cannot run
+ * here (no WebCrypto, an algorithm this engine lacks, a trust root that is not
+ * the pinned one). The kernel blocks every answer but "absent" and "valid".
+ * `signing` is what the verifier is given: `keys`, the public keys trusted for a
+ * bundle that names a key, and `trustedRoot`, a Sigstore trust root to use instead
+ * of the pinned one. Who signed each bundle is in `signatures`, as data.
  *
  * `replayer(bytes)` runs the vectors and gives { total, passed, failed } (`failed` a count or a list). In a
  * browser it is a worker that is ended afterwards (hologram.mjs, replayInWorker), so the instances every vector
  * makes are given back at once and never pile up on this thread; elsewhere they run here, on the app just read.
  */
 export const defaultReplayer = () => (typeof Worker === "function" ? replayInWorker : null);
-export async function inspect(bytes, { receipt = null, replayer = defaultReplayer() } = {}) {
+export async function inspect(bytes, { receipt = null, replayer = defaultReplayer(), signing = {} } = {}) {
   let app = null;
   try {
     app = await loadArchive(bytes, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
   } catch (error) {
     // Bytes that do not even parse as a holo: nothing about them holds.
-    return { facts: { seal: "broken", members: "differ", provenance: "inconsistent", vectors: "skipped", signature: "unjudged" }, app: null, replay: null, attestations: 0, error: error?.code ?? error?.message ?? String(error) };
+    return { facts: { seal: "broken", members: "differ", provenance: "inconsistent", vectors: "skipped", signature: "unjudged" }, app: null, replay: null, attestations: 0, signatures: [], error: error?.code ?? error?.message ?? String(error) };
   }
   const checked = app.archive.verification;
   const sealed = (checked.seal ?? checked.footer) === true;
@@ -60,14 +65,24 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
     signature: "unjudged",
   };
   let attestations = 0;
+  let signatures = [];
+  let statements = null;
   try {
-    const statements = app.attestations ? app.attestations() : [];
+    statements = app.attestations ? app.attestations() : [];
     attestations = statements.length;
+  } catch (error) {
+    // A bundle line that cannot be read is a statement that does not hold.
+    facts.signature = "invalid";
+    signatures = [{ index: null, predicateType: null, outcome: "invalid", code: "signature.bundle", problems: [{ code: "signature.bundle", message: error?.message ?? String(error) }], signer: null, time: null }];
+  }
+  if (statements !== null) {
     // A statement with no signature bytes signs nothing. A build since the proof record (prismpm#853)
     // carries one such: its kernel-proof record, whose claim only re-proving judges, never a signature.
     const signed = statements.filter((statement) => (statement.envelope?.signatures ?? []).some((entry) => typeof entry?.sig === "string" && entry.sig !== ""));
-    if (signed.length === 0) facts.signature = "absent";
-  } catch { /* statements that cannot even be read stay unjudged */ }
+    const judged = await judgeSignatures(signed, { blobs: app.archive?.blobs ?? [], keys: signing.keys ?? [], trustedRoot: signing.trustedRoot ?? null });
+    facts.signature = judged.fact;
+    signatures = judged.bundles;
+  }
   let replay = null;
   // A verdict receipt (receipt.mjs) stands in for the replay, and only when every fact read from these bytes
   // just now is the one it records: the bytes are the ones it was written for, read the same way. It may be
@@ -90,15 +105,15 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
     }
   }
   // Whether the replay was skipped for a receipt: "used", or null when the vectors were replayed (or could not run).
-  return { facts, app, replay, attestations, error: null, receipt: answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent" ? "used" : null };
+  return { facts, app, replay, attestations, signatures, error: null, receipt: answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent" ? "used" : null };
 }
 
 /**
  * Open a holo from bytes. Returns the facts, the kernel's verdict and, only
  * when the verdict is "verified", a handle that answers requests.
  */
-export async function openApp(bytes, kernels, { inspector = inspect, receipt = null, replayer = defaultReplayer() } = {}) {
-  const { facts, app, replay, attestations = 0, error, receipt: used = null } = await inspector(bytes, { receipt, replayer });
+export async function openApp(bytes, kernels, { inspector = inspect, receipt = null, replayer = defaultReplayer(), signing = {} } = {}) {
+  const { facts, app, replay, attestations = 0, signatures = [], error, receipt: used = null } = await inspector(bytes, { receipt, replayer, signing });
   const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
   // A stateful app keeps state across steps. It is handed out as `open`, which begins a session, and
@@ -109,10 +124,13 @@ export async function openApp(bytes, kernels, { inspector = inspect, receipt = n
     facts, verdict, replay, kind, stateful,
     // What the vectors fact rests on: "vectors" replayed just now, "receipt" a verdict receipt for these bytes (receipt.mjs), null when they were not run.
     replayedFrom: used === "used" ? "receipt" : replay === null ? null : "vectors",
-    // Why nothing runs, when the verdict alone does not say: a Hologram archive, or an unjudged signature.
-    error: kind === "hologram" ? "format.hologram" : error ?? (verdict !== "verified" && facts.signature === "unjudged" && facts.vectors === "passed" ? "signature.unjudged" : null),
-    // Signed statements the holo carries about who built it. They are counted; none can be judged yet.
+    // Why nothing runs, when the verdict alone does not say: a Hologram archive, a signed statement refused (its code,
+    // signatures.mjs), or a signature that could not be judged here.
+    error: kind === "hologram" ? "format.hologram" : error ?? (verdict !== "verified" && facts.vectors === "passed" ? signatureError(facts.signature, signatures) : null),
+    // Statements the holo carries about how it was built, signed or not, and what each signed one was judged:
+    // { index, predicateType, outcome, code, problems, signer, time }. The signer is data; nothing here requires one.
     attestations,
+    signatures,
     // What the bytes are, whether or not they run: the archive's own fingerprint and format.
     fingerprint: app?.identities?.archiveFingerprint ?? null,
     // The label of the app's guest, as the archive's own record names it: what a container is made of.
@@ -130,6 +148,12 @@ export async function openApp(bytes, kernels, { inspector = inspect, receipt = n
     dispatch: run && !stateful ? (request) => app.dispatch(request) : null,
     open: run && stateful ? () => app.open() : null,
   });
+}
+
+/** The code that says why a signature fact blocks: the first refused bundle's, or signature.unjudged. */
+function signatureError(fact, signatures) {
+  if (fact === "invalid") return signatures.find((s) => s.outcome === "invalid")?.code ?? "signature.bundle";
+  return fact === "unjudged" ? "signature.unjudged" : null;
 }
 
 /**

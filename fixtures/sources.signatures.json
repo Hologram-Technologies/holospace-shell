@@ -1,0 +1,73 @@
+{
+ "note": "Recorded inputs for test/signatures.test.mjs. Each file is held to its sha256 by the test. None is fetched at run time.",
+ "sigstore": {
+  "what": "Real keyless Sigstore bundles from the public-good instance, written by UOR-Foundation/prismpm's release workflow (actions/attest-build-provenance and cosign) for its v0.4.0 release, and the two files they are statements about. The provenance bundle places its certificate in time by a Rekor v1 signed entry timestamp; the SBOM bundle by an RFC 3161 timestamp. Neither is about a holo: no holo signed keyless against the public instance is published.",
+  "how": "gh release download v0.4.0 -R UOR-Foundation/prismpm -p <name>",
+  "files": {
+   "adapter-compose-provenance.sigstore.json": {
+    "url": "https://github.com/UOR-Foundation/prismpm/releases/download/v0.4.0/adapter-compose-provenance.sigstore.json",
+    "sha256": "053256c7d4eb5326584ed8e4d443fe82a464499048da12ac4dad7bb6c603f117"
+   },
+   "adapter-compose-linux-amd64.sbom.sigstore.json": {
+    "url": "https://github.com/UOR-Foundation/prismpm/releases/download/v0.4.0/adapter-compose-linux-amd64.sbom.sigstore.json",
+    "sha256": "70a74c536ddd80fdf661d5c666dfb202e16be145d1eabb63870d48500bda66b6"
+   },
+   "adapter-compose-image-index.json": {
+    "url": "https://github.com/UOR-Foundation/prismpm/releases/download/v0.4.0/adapter-compose-image-index.json",
+    "sha256": "a6ce76dcc893e0ad319130cda4c670cb6a835ae610152b276e4db76063fb9db9"
+   },
+   "adapter-compose-linux-amd64.sbom-manifest.json": {
+    "url": "https://github.com/UOR-Foundation/prismpm/releases/download/v0.4.0/adapter-compose-linux-amd64.sbom-manifest.json",
+    "sha256": "f855af654ca5a23ef118bb99bc42e35c3887c0fa8ff45d9c4ae6943d5d14bc17"
+   }
+  }
+ },
+ "signed": {
+  "what": "prism-code's own key-signed holos (prism-code attest --key, ECDSA P-256) and the public keys: signer.pub.pem signed them, stranger.pub.pem did not. PaymentApproval.mismatch.holo carries a statement about an object it does not hold. Copied unchanged.",
+  "from": "UOR-Foundation/prismpm 7e34c917, sdk/npm/prism-code/test/fixtures/signed/",
+  "files": {
+   "Calculator.signed.holo": {
+    "url": "https://github.com/UOR-Foundation/prismpm/blob/7e34c917/sdk/npm/prism-code/test/fixtures/signed/Calculator.signed.holo",
+    "sha256": "cf1fcd49e8e8920a0b7b816654cd17ea8a366f214a38660d77a2aab2bed4833e"
+   },
+   "PaymentApproval.signed.holo": {
+    "url": "https://github.com/UOR-Foundation/prismpm/blob/7e34c917/sdk/npm/prism-code/test/fixtures/signed/PaymentApproval.signed.holo",
+    "sha256": "2ff0f15b388397008589ec8eec0929020794d23cb0cef6a71c9ae506ea8526e7"
+   },
+   "PaymentApproval.mismatch.holo": {
+    "url": "https://github.com/UOR-Foundation/prismpm/blob/7e34c917/sdk/npm/prism-code/test/fixtures/signed/PaymentApproval.mismatch.holo",
+    "sha256": "0d212a455998d96eb624d7da3438f95aec12a7ec90d35941d7d61a60f57c7256"
+   },
+   "signer.pub.pem": {
+    "url": "https://github.com/UOR-Foundation/prismpm/blob/7e34c917/sdk/npm/prism-code/test/fixtures/signed/signer.pub.pem",
+    "sha256": "7bee6c344f285f4ca2bc8a7cc1135a515a9f4b698a2b6837fafc1aea17965ee3"
+   },
+   "stranger.pub.pem": {
+    "url": "https://github.com/UOR-Foundation/prismpm/blob/7e34c917/sdk/npm/prism-code/test/fixtures/signed/stranger.pub.pem",
+    "sha256": "d0f949eb2a31155b6c18819681cda66e782572e5568d96ceeb1545af90209724"
+   }
+  }
+ },
+ "conformance": {
+  "what": "A real keyless bundle logged to a Rekor v2 log (hashedrekord/0.0.2 over a DSSE envelope, an Ed25519-signed checkpoint) with an RFC 3161 timestamp, signed against Sigstore's staging instance, with the staging trust root it is checked against and the file it is a statement about. From sigstore/sigstore-conformance (Apache-2.0), unchanged; the same bytes UOR-Foundation/prismpm vendors for @prism-code/verify.",
+  "how": "gh api repos/sigstore/sigstore-conformance/contents/test/assets/<path>?ref=43321d80f52958efa584c6c975716150db62180b",
+  "files": {
+   "rekor2-dsse-happy-path/bundle.sigstore.json": {
+    "url": "https://github.com/sigstore/sigstore-conformance/blob/43321d80f52958efa584c6c975716150db62180b/test/assets/bundle-verify/rekor2-dsse-happy-path/bundle.sigstore.json",
+    "sha256": "56e79ba9f94a34aba285769574c456601f38beeaa48a3acb67f8d5db706f9420"
+   },
+   "rekor2-dsse-happy-path/trusted_root.json": {
+    "url": "https://github.com/sigstore/sigstore-conformance/blob/43321d80f52958efa584c6c975716150db62180b/test/assets/bundle-verify/rekor2-dsse-happy-path/trusted_root.json",
+    "sha256": "1339f5912dbc7177439f0e4197ba0b7c4fbe46c4152f258925ef3de319d5eca3"
+   },
+   "rekor2-dsse-happy-path/README": {
+    "url": "https://github.com/sigstore/sigstore-conformance/blob/43321d80f52958efa584c6c975716150db62180b/test/assets/bundle-verify/rekor2-dsse-happy-path/README",
+    "sha256": "8e4309ae8dac6f7a0f308fede051d2e7dd2e09bff2b36947d24258cca1de91a9"
+   },
+   "rekor2-dsse-happy-path/a.txt": {
+    "url": "https://github.com/sigstore/sigstore-conformance/blob/43321d80f52958efa584c6c975716150db62180b/test/assets/a.txt",
+    "sha256": "a0cfc71271d6e278e57cd332ff957c3f7043fdda354c4cbb190a30d56efa01bf"
+   }
+  }
+ }
+}
