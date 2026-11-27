@@ -29,15 +29,29 @@ let toBash = null;
 let net = null;
 const outbound = new Map();
 let nextOut = 0;
+/**
+ * An object by its BLAKE3 label from the first of `from`'s places (one folder, or several) that serves it as
+ * that label; a place that refuses, lacks it or serves other bytes is passed over, and once all have, the
+ * round is tried again after 1 s, 2 s, 4 s.
+ */
+async function byLabelFrom(from, label) {
+  const places = [].concat(from);
+  let last = "no place";
+  for (let round = 0; round < 4; round++) {
+    if (round > 0) await new Promise((done) => setTimeout(done, 1000 * 2 ** (round - 1)));
+    for (const place of places) {
+      const response = await fetch(new URL(label.slice(7), place).href).catch(() => null);
+      if (!response?.ok) { last = `${place} answered ${response?.status ?? "nothing"}`; continue; }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (labelOf(bytes) === label) return bytes;
+      last = `${place} served other bytes`;
+    }
+  }
+  throw new Error(`${label}: ${last}`);
+}
 function connectNet(mirror, from) {
   if (typeof machine?.egress_outbound !== "function") return;
-  const object = async (label) => {
-    const response = await fetch(new URL(label.slice(7), from).href);
-    if (!response.ok) throw new Error(`${label} answered ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (labelOf(bytes) !== label) throw new Error(`${label} is not what its name names`);
-    return bytes;
-  };
+  const object = (label) => byLabelFrom(from, label);
   // The page fetches out (the router extension lives on the page's thread, not a worker's).
   const fetchOut = (url) => new Promise((resolve) => {
     const fid = ++nextOut;
@@ -56,13 +70,7 @@ function connectNet(mirror, from) {
 const LOCAL_HEAT = 256;
 async function installCompiled(compiled, from, heat) {
   const started = performance.now();
-  const fetchLabel = async (label) => {
-    const response = await fetch(new URL(label.slice(7), from).href);
-    if (!response.ok) throw new Error(`${label} answered ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (labelOf(bytes) !== label) throw new Error(`${label} is not what its name names`);
-    return bytes;
-  };
+  const fetchLabel = (label) => byLabelFrom(from, label);
   const unpack = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
   const [packed, packedIndex] = await Promise.all([fetchLabel(compiled.module), fetchLabel(compiled.index)]);
   const [wasm, index] = await Promise.all([unpack(packed), unpack(packedIndex)]);

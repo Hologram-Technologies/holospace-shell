@@ -162,7 +162,7 @@ export async function startMachine(machine, { worker = new URL("./machine-worker
   if (machine.manifest) {
     const manifest = machine.manifest.slice().buffer;
     const packs = Object.fromEntries(Object.entries(machine.packs ?? {}).map(([l, b]) => [l, b.slice().buffer]));
-    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.from, mirror: machine.record.mirror ?? null, blocks, compiled: compiled ? machine.record.compiled ?? null : null, setClock: Boolean(machine.record.prompt) }, [wasm, manifest, ...Object.values(packs)]);
+    started = await call("startLazy", { module: moduleUrl, wasm, manifest, packs, named: machine.record.named, from: machine.places ?? machine.from, mirror: machine.record.mirror ?? null, blocks, compiled: compiled ? machine.record.compiled ?? null : null, setClock: Boolean(machine.record.prompt) }, [wasm, manifest, ...Object.values(packs)]);
   } else {
     const snapshot = machine.snapshot.slice().buffer;
     started = await call("start", { module: moduleUrl, wasm, snapshot, arch: machine.record.arch }, [wasm, snapshot]);

@@ -21,12 +21,14 @@
 const SIZE = 4096;
 // How many pieces a piece asked for early brings with it: the warm pack's, then a cold pack's.
 const AHEAD_WARM = 128;
-const AHEAD_COLD = 16;
+// 64 pieces (256 KiB) a time from a cold pack: a public gateway limits requests, not bytes.
+const AHEAD_COLD = 64;
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const CACHE = "holospace-machine-pieces";
 
 /**
- * `named`: the record's `named` part. `from`: the folder serving each object under the 64 hex of its label.
+ * `named`: the record's `named` part. `from`: the folder serving each object under the 64 hex of its label, or
+ * several such folders (IPFS gateways, a site's own copy), tried in turn when one refuses or lacks an object.
  * `fetched`: packs the page fetched already (label → ArrayBuffer), checked against their labels.
  * Gives { piece(label), learn(names), hot(), stream(provide), stats }.
  */
@@ -40,7 +42,11 @@ export function machinePieces(named, from, fetched = {}) {
   let order = [];
   let hotList = [];
   let warmList = [];
-  const url = (label) => new URL(label.slice(7), from).href;
+  const places = [].concat(from);
+  const url = (label, at = 0) => new URL(label.slice(7), places[at % places.length]).href;
+  // An answer worth waiting out or taking elsewhere: refused for load (429, 5xx), absent there (404), or no
+  // answer the page may read (status 0: a refusal without a CORS header, or the network).
+  const retry = (status) => status === 0 || status === 404 || status === 429 || status >= 500;
   const opened = performance.now();
 
   async function fetchPack(label) {
@@ -52,19 +58,21 @@ export function machinePieces(named, from, fetched = {}) {
       stats.cacheHits++;
       bytes = new Uint8Array(await hit.arrayBuffer());
     } else {
-      // A public IPFS gateway rate-limits (429), and its refusal may carry no CORS header, so fetch fails
-      // outright: either is waited out, as long as it asks (Retry-After), else twice as long each time from
-      // 1 s, up to six tries; another refusal is final.
+      // A refusal (see `retry`) sends the request to the next place at once; once every place has refused,
+      // it waits as long as the last asked (Retry-After), else twice as long each round from 1 s, for six rounds.
       let response = null;
-      for (let attempt = 1; ; attempt++) {
-        let failed = null;
-        response = await fetch(url(label)).catch((error) => { failed = error; return null; });
-        if (response?.ok || (response && response.status !== 429 && response.status < 500)) break;
-        if (attempt === 6) { if (failed) throw failed; break; }
+      let failed = null;
+      for (let attempt = 0; attempt < 6 * places.length; attempt++) {
+        failed = null;
+        response = await fetch(url(label, attempt)).catch((error) => { failed = error; return null; });
+        if (response?.ok || (response && !retry(response.status))) break;
+        if ((attempt + 1) % places.length !== 0) continue;
         const after = Number(response?.headers.get("retry-after"));
-        await new Promise((done) => setTimeout(done, after > 0 ? Math.min(after * 1000, 60_000) : 1000 * 2 ** (attempt - 1)));
+        const round = (attempt + 1) / places.length;
+        await new Promise((done) => setTimeout(done, after > 0 ? Math.min(after * 1000, 60_000) : 1000 * 2 ** (round - 1)));
       }
-      if (!response.ok) throw new Error(`${url(label)} answered ${response.status}`);
+      if (!response) throw failed;
+      if (!response.ok) throw new Error(`${response.url} answered ${response.status}`);
       bytes = new Uint8Array(await response.arrayBuffer());
       if (cache) await cache.put(url(label), new Response(bytes)).catch(() => {});
     }
@@ -135,21 +143,22 @@ export function machinePieces(named, from, fetched = {}) {
     const members = inPack.get(w.pack) ?? [label];
     const first = w.offset / SIZE;
     const ahead = members.slice(first, first + (w.pack === named.warm?.pack ? AHEAD_WARM : AHEAD_COLD));
-    // Fetched at once: the machine waits for it. A busy gateway refuses with 429 (or 5xx), and its refusal may
-    // carry no CORS header, so the browser reports only status 0; any of those is tried again after a pause,
-    // 250 ms doubling, up to seven tries (about 16 s). The pause spins: this thread cannot sleep, and the
-    // machine it runs is stalled on this page anyway.
+    // Fetched at once: the machine waits for it. A refusal (see `retry`; a busy gateway's may carry no CORS
+    // header, which the browser reports as status 0) sends it to the next place at once; once every place has
+    // refused, it pauses, 250 ms doubling, for seven rounds (about 16 s each place). The pause spins: this
+    // thread cannot sleep, and the machine it runs is stalled on this page anyway.
     let x;
-    for (let attempt = 1; attempt <= 7; attempt++) {
+    for (let attempt = 0; attempt < 7 * places.length; attempt++) {
       x = new XMLHttpRequest();
-      x.open("GET", url(w.pack), false);
+      x.open("GET", url(w.pack, attempt), false);
       x.responseType = "arraybuffer";
       x.setRequestHeader("Range", `bytes=${w.offset}-${w.offset + ahead.length * SIZE - 1}`);
       try { x.send(); } catch { /* a network error: status 0, tried again */ }
-      if (x.status !== 0 && x.status !== 429 && x.status < 500) break;
+      if (!retry(x.status)) break;
       stats.retries = (stats.retries ?? 0) + 1;
-      const until = performance.now() + 250 * 2 ** (attempt - 1);
-      while (performance.now() < until) { /* waiting out the gateway */ }
+      if ((attempt + 1) % places.length !== 0) continue;
+      const until = performance.now() + 250 * 2 ** ((attempt + 1) / places.length - 1);
+      while (performance.now() < until) { /* waiting out the gateways */ }
     }
     if (x.status === 206) {
       const bytes = new Uint8Array(x.response);

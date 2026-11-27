@@ -229,6 +229,9 @@ async function begin() {
     const blocks = Number(asked.get("blocks")) || null;
     // The machine's published compiled code (machine/build-x64.mjs), installed once it arrives; #compiled=0
     // runs without it (apk add htop in Chromium: 8.6 to 9.4 s with it, 12.4 to 13.2 s without).
+    // What the machine fetches as it runs comes from the place that served its record, and from the others
+    // in turn when that one refuses or lacks a part (a public gateway limits how often it answers).
+    parts.places = [from, ...places.filter((place) => place !== from)];
     machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks, compiled: asked.get("compiled") !== "0" });
     state.machine = { name: named, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
     say("run-state", `It runs ${state.os ? `${state.os.name}, one of the machines its code names,` : `the ${parts.record.arch} machine its code names,`} resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
