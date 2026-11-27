@@ -432,7 +432,7 @@ export async function verifySession(session, { now = Date.now(), fresh = 60000, 
     // With the relay known, also hear removals the signing device did not
     // present (the id's public log). `hear: false` is for the device that
     // just made the id: nothing about it can be on the relay yet.
-    verdict = await Prism.verifyAction(body.prism, log, envelope, { audience: app, now: at, window: fresh || 1, ...(relay && hear ? { bus: bus(Prism) } : {}) });
+    verdict = await Prism.verifyAction(body.prism, log, envelope, { audience: app, now: at, window: fresh || 1, ...(hear && relayOf ? { bus: bus(Prism) } : {}) });
   } catch (error) {
     if (error instanceof Prism.PrismIdError) deny("log", `The log does not resolve: ${error.message}`);
     throw error;
@@ -494,18 +494,60 @@ export async function appTopic(Prism, held, origin) {
 export const carryWorkspace = async (Prism, kept, from, to) =>
   kept && from && kept.prism === from.prism ? { prism: to.prism, sealed: (await Prism.sealPrivate(to, await Prism.openPrivate(from, kept.sealed))).sealed } : null;
 
-// The bus to the id's other devices: stitch's relay (the frame's
-// PRISM_RELAY), which the page's connect-src must name; the page build reads
-// it from the frame. A page that does not admit it keeps the id on this
-// device: the id, its session and recovery work, linking and syncing wait.
-let relay = null;
+// The bus to the id's other devices: stitch's relay, the one the page chose
+// for this browser (frame.relay) or else the frame's PRISM_RELAY, which the
+// page's connect-src must name with its WebSocket origin; the page build
+// reads PRISM_RELAY from the frame. A page that does not admit the relay, or
+// chose none, keeps the id on this device: the id, its session and recovery
+// work, linking and syncing wait. The bus waits for the page's choice before
+// it says anything, and follows a new choice: what listens moves with it.
+let relayOf = null;
 let relayBus = null;
-const relayAdmitted = (origin) => {
+const following = new WeakSet();
+// A CSP source admits an address by its scheme (https:), its origin, or its
+// host on any port (http://127.0.0.1:*). Nothing else is read as admitting a relay.
+const sourceAdmits = (source, url) =>
+  source === url.protocol || source === url.origin || (source.endsWith(":*") && source.slice(0, -2) === `${url.protocol}//${url.hostname}`);
+const relayAdmitted = (relay) => {
+  let url;
+  try { url = new URL(relay); } catch { return false; }
+  if (!["https:", "http:"].includes(url.protocol)) return false;
   const policy = [...document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]')].map((meta) => meta.content).join(";");
   const connect = /(?:^|;)\s*connect-src([^;]*)/.exec(policy)?.[1] ?? /(?:^|;)\s*default-src([^;]*)/.exec(policy)?.[1];
-  return connect === undefined || connect.includes(origin);
+  if (connect === undefined) return true;
+  const sources = connect.trim().split(/\s+/);
+  const socket = new URL(relay.replace(/^http/, "ws"));
+  return [url, socket].every((u) => sources.some((source) => sourceAdmits(source, u)));
 };
-const bus = (Prism) => (relayBus ??= Prism.createRelayBus({ relay: relay && relayAdmitted(new URL(relay).origin) ? relay : null }));
+function bus(Prism) {
+  if (relayBus) return relayBus;
+  const listening = new Set();
+  let current = null;
+  const open = () => (current = Promise.resolve()
+    .then(() => relayOf?.() ?? null)
+    .catch(() => null)
+    .then((relay) => Prism.createRelayBus({ relay: typeof relay === "string" && relayAdmitted(relay) ? relay.replace(/\/+$/, "") : null })));
+  open();
+  const listen = (entry) => current.then((inner) => { if (entry.open) { entry.stop?.(); entry.stop = inner.subscribe(entry.topic, entry.fn); } }, () => {});
+  relayBus = {
+    publish: async (topic, bytes) => (await current).publish(topic, bytes),
+    retained: async (topic) => (await current).retained(topic),
+    subscribe(topic, fn) {
+      const entry = { topic, fn, open: true, stop: null };
+      listening.add(entry);
+      listen(entry);
+      return () => { entry.open = false; listening.delete(entry); entry.stop?.(); };
+    },
+    // The page chose another relay: the old bus is closed and every listener moves to the new one.
+    follow() {
+      const before = current;
+      open();
+      before.then((inner) => inner.close(), () => {});
+      for (const entry of listening) listen(entry);
+    },
+  };
+  return relayBus;
+}
 
 // Share this device's log with the id's other devices, under every boundary
 // key it holds, so a device that has not taken up a rotation still hears,
@@ -715,7 +757,11 @@ const TITLES = {
 // running in this page; the relay only carries what the devices exchange.
 export function accounts(frame, core) {
   const { SESSION_DAYS, store, accountChannel, loadSession } = core;
-  relay = core.PRISM_RELAY ?? null;
+  relayOf = () => ("relay" in frame ? frame.relay : core.PRISM_RELAY ?? null);
+  if (!following.has(frame)) {
+    following.add(frame);
+    frame.addEventListener("relaychange", () => relayBus?.follow());
+  }
   frame.$("account-panel").innerHTML = trusted(ACCOUNT_PANEL);
   const $ = (id) => frame.$(`account-${id}`);
   const panel = frame.$("account-panel");
@@ -1190,7 +1236,14 @@ export function accounts(frame, core) {
     if (!held) deny("unsupported", "There is no Prism ID here yet");
     const topic = await appTopic(Prism, held, location.origin);
     const stop = bus(Prism).subscribe(topic, (bytes) => Prism.openPrivate(held, parse(bytes)).then(listen, () => {}));
-    return { send: async (value) => bus(Prism).publish(topic, json((await Prism.sealPrivate(held, value)).sealed)), stop };
+    const seal = async (value) => JSON.stringify((await Prism.sealPrivate(held, value)).sealed);
+    return {
+      send: async (value) => bus(Prism).publish(topic, new TextEncoder().encode(await seal(value))),
+      stop,
+      // The same sealing alone, for a page that carries the sealed text itself (a direct path between the id's devices).
+      seal,
+      open: (text) => Prism.openPrivate(held, parse(new TextEncoder().encode(text))),
+    };
   };
   // A hosted app's session. A page that runs other apps (Prism Foundry, through a holospace) signs for
   // them with the visitor's one Prism ID, but never as itself: each app gets a session of its own, its own

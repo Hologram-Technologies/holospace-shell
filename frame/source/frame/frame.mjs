@@ -882,6 +882,19 @@ class PrismFrame extends Element {
     paint();
   }
 
+  // The relay the id's devices meet on. A page may choose it for this browser:
+  // a URL speaking stitch's relay protocol, null for none (the id then stays
+  // on this device and its tabs), or a promise of either, which the frame
+  // waits for before it says anything to a relay. Unset, it is PRISM_RELAY.
+  // A relay the page's connect-src does not admit is never used.
+  get relay() {
+    return this.relayChoice === undefined ? PRISM_RELAY : this.relayChoice;
+  }
+  set relay(value) {
+    this.relayChoice = value;
+    this.dispatchEvent(new Event("relaychange"));
+  }
+
   // The visitor's Prism id, for the app: null until it is made.
   get account() {
     const saved = accountChannel.session;
@@ -901,7 +914,8 @@ class PrismFrame extends Element {
   // workspace key, 32 bytes only a device of the visitor's Prism ID opens
   // (openWorkspace; { replace: true } starts a new one), and this app on the
   // visitor's other devices, where send(value) reaches them and listen(value)
-  // hears them, sealed to the Prism ID (appTopic).
+  // hears them, sealed to the Prism ID (appTopic). seal(value) and open(text)
+  // are that sealing alone, for a page that carries the sealed text itself.
   viaAccount(work) {
     if (!this.accountsReady) return Promise.reject(Object.assign(new Error("A Prism ID cannot work here"), { name: "IdentityError", code: "unsupported" }));
     return this.accountsReady().then(work);
