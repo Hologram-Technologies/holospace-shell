@@ -17,7 +17,7 @@ export const sha256 = async (bytes) =>
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
 // The shell's name for each kernel, and the word the holo routes on.
-const WORDS = Object.freeze({ launchVerdict: "verdict", admission: "admission", isolation: "isolation", capabilityGate: "gate", lifecycle: "lifecycle", ideBoundary: "ide" });
+const WORDS = Object.freeze({ launchVerdict: "verdict", admission: "admission", isolation: "isolation", capabilityGate: "gate", lifecycle: "lifecycle", ideBoundary: "ide", programImports: "imports", process: "process", command: "command", routing: "route" });
 
 /** The κ-label of bytes: BLAKE3, as everywhere in the store. */
 export const kappa = (bytes) => `blake3:${blake3Hex(bytes)}`;
