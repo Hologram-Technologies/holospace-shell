@@ -79,3 +79,26 @@ test("a write the workspace refuses never reaches the disk; one the disk refuses
   await assert.rejects(writeToDisk("logo.png", new Uint8Array([0x89, 0x50, 0xff, 0xfe]), { fetch: s.fetch }), { code: "dev.binary" });
   assert.deepEqual(s.posted, []);
 });
+
+test("while the IDE is open, each change the server serves brings the workspace to the disk, and tells which files changed", async () => {
+  const { followDisk, refreshFromDisk } = await import("../dev.mjs");
+  const held = new Map([["a.txt", enc.encode("same")], ["b.txt", enc.encode("old")]]);
+  const w = { async readFile(path) { if (!held.has(path)) throw Object.assign(new Error("none"), { code: "fs.notfound" }); return held.get(path); }, async writeFiles(files) { for (const [path, bytes] of files) held.set(path, bytes); } };
+  let files = [{ path: "a.txt", text: "same" }, { path: "b.txt", text: "new" }, { path: "c.txt", text: "added" }];
+  const fetch = async () => json(200, { schema: DEV_SCHEMA, model: null, files });
+  assert.deepEqual(await refreshFromDisk(w, { fetch }), ["b.txt", "c.txt"]);
+  assert.deepEqual(await refreshFromDisk(w, { fetch }), [], "nothing changed: nothing written, nothing told");
+  // Followed: the server's live events are the only trigger, one refresh at a time.
+  const listeners = [];
+  const source = { addEventListener: (type, fn) => { assert.equal(type, "holo"); listeners.push(fn); }, removeEventListener: () => listeners.pop(), closed: false, close() { this.closed = true; } };
+  const told = [];
+  const stop = followDisk(w, (paths) => told.push(paths), { events: (path) => { assert.equal(path, "/_hologram/live"); return source; }, fetch });
+  files = [{ path: "a.txt", text: "edited on disk" }];
+  listeners[0]();
+  listeners[0]();
+  await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(told, [["a.txt"]]);
+  assert.equal(new TextDecoder().decode(held.get("a.txt")), "edited on disk");
+  stop();
+  assert.equal(source.closed, true);
+});
