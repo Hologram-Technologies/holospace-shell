@@ -2346,8 +2346,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   // template's own app as published, a v4 holo with its model beside it) is opened, LexLean says its toolchain is not
   // the one it pins, the IDE moves it there, its theorem is proved in the tab, a rule is edited, the build is proved
   // again by the holospace, which starts it as the app's container, and the running app answers by the edited rule.
+  //
+  // The IDE is framed from another site, so desktop Chrome runs it in a renderer process of its own. Playwright's
+  // Chromium (its headless shell) isolates no site unless asked: there the IDE shared this page's process, and the
+  // guest instances its own workers leave for their collector (832 made in this test, more than a hundred held at
+  // once) took the WebAssembly address space the process has, about a hundred memories, from under the holospace's
+  // own requests ("Out of memory: Cannot allocate Wasm memory"). It is asked here, as desktop Chrome does it.
   test(`${name}: an app made before the toolchain moved is edited in Prism IDE, proved, built and run in its holospace`, async () => {
-    const browser = await playwright[name].launch();
+    const browser = await playwright[name].launch(name === "chromium" ? { args: ["--site-per-process"] } : {});
     try {
       const page = await (await browser.newContext()).newPage();
       const errors = [];
@@ -2366,6 +2372,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       let frame = null;
       for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().includes("/edit/ide/")) ?? null; if (!frame) await page.waitForTimeout(100); }
       assert.ok(frame, "the IDE's frame");
+      // Only a frame in a process of its own takes a session of its own: the IDE's address space is not the holospace's.
+      if (name === "chromium") await page.context().newCDPSession(frame).then((session) => session.detach());
       await frame.waitForFunction(() => window.prismModel?.ready === true, null, { timeout: 240000 });
 
       // LexLean refuses the old toolchain on lexlean.toml, which the Explorer then lists, and the move is offered.
