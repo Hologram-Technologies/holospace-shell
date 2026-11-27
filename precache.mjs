@@ -9,8 +9,8 @@ import { dirname, join, relative, resolve } from "node:path";
 const root = fileURLToPath(new URL("./", import.meta.url));
 // What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
 // the page's own modules and the machine's worker are few and stay as they are.
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs"];
-const TREES = ["kernels"];
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs", "machine-pieces.mjs", "machine-net.mjs", "machine-v64-worker.mjs"];
+const TREES = ["kernels", "vendor/xterm"];
 // The page that opens one app in its own holospace (space.html). It imports the library as its own
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
