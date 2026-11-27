@@ -63,6 +63,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
       t.diagnostic(`${name}: JSPI ${outcome.jspi}; first run ${Math.round(outcome.first)} ms; a transpiled program: spawn ${median(outcome.cached.map((c) => c.spawn)).toFixed(1)} ms, spawn to exit ${median(outcome.cached.map((c) => c.run)).toFixed(1)} ms (median of 5)`);
       for (const result of outcome.results) t.diagnostic(`${result.ok ? "ok" : "FAILED"} ${result.name}${result.note ? ` (${result.note})` : ""}${result.error ? `: ${result.error}` : ""}`);
+      // The budget (Phase 1): a cached program's spawn, its worker started and linked, in at most 20 ms.
+      assert.ok(median(outcome.cached.map((c) => c.spawn)) <= 20, `a cached program spawns in at most 20 ms (median of 5): ${outcome.cached.map((c) => c.spawn.toFixed(1)).join(" ")}`);
       assert.deepEqual(outcome.results.map((result) => result.name), CASES.map(([caseName]) => caseName));
       assert.deepEqual(outcome.results.filter((result) => !result.ok), [], "every case passes");
       assert.equal(outcome.workers, 0, "no WASI worker is left");
