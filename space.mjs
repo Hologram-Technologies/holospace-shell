@@ -18,7 +18,7 @@
 // a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
-import { devMode, mirroredWorkspace, readProject } from "./dev.mjs";
+import { devMode, followDisk, mirroredWorkspace, readProject } from "./dev.mjs";
 import { STORE_LOCK, appStore, emitter, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
@@ -545,6 +545,9 @@ async function begin() {
         space: { workspace: dev ? mirroredWorkspace(space.workspace) : space.workspace, storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
+        // On this machine, the project on disk may be edited outside the IDE: each change the server serves is read
+        // into the workspace, and the IDE is told which files changed.
+        onChanged: dev ? (listener) => followDisk(space.workspace, listener) : null,
       });
       frame.src = entry;
       $("ide-mount").hidden = false;

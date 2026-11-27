@@ -197,7 +197,10 @@ async function answer(event) {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET" || new URL(request.url).origin !== location.origin) return;
-  const ide = IDE.exec(new URL(request.url).pathname);
+  // The local prism-code server's own answers (its project listing, its live events: dev.mjs) are its, now, never kept:
+  // an event stream kept here would never end.
+  if (new URL(request.url).pathname.startsWith("/_hologram/")) return;
+  const ide =IDE.exec(new URL(request.url).pathname);
   if (ide) return event.respondWith(ideFile(request, ide[1], ide[2]));
   event.respondWith(request.mode === "navigate" ? navigate(event) : answer(event));
 });

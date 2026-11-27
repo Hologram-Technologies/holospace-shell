@@ -265,6 +265,7 @@ async function open(data) {
     stateful: opened.stateful,
     build: opened.build,
     attestations: opened.attestations,
+    signatures: opened.signatures,
     error: opened.error,
     example: app && app.vectors[0] ? asText(app.vectors[0].request) : app && app.sessions[0]?.[0] ? asText(app.sessions[0][0].request) : null,
     view: app ? viewFiles(app.view) : null,
