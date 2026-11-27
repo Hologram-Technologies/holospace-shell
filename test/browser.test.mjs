@@ -520,6 +520,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // It is a real shell, already at its prompt.
       await type("echo hi-$((2+3)); KEEP=kept-$((4*4))");
       await screenHas("hi-5");
+      // Its console is drawn by xterm, loaded when the machine was opened and held to its pinned labels.
+      await page.waitForFunction(() => window.holospace.linux.xterm !== null, null, long);
+      assert.equal(await page.evaluate(() => window.holospace.linux.xterm), "6.0.0");
+      await page.waitForFunction(() => document.querySelector("#term .xterm-rows")?.textContent.includes("hi-5"), null, long);
 
       // The shared workspace, both ways.
       await page.evaluate(() => window.holospace.linux.write("note.txt", "from the page\n"));
