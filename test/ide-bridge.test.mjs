@@ -47,3 +47,17 @@ test("a path the capability gate denies stays denied for the IDE", async () => {
   const { space, build } = holospace({ denied: ["secret/a"] });
   await assert.rejects(answer({ kernels, walled: true, space, build }, "workspace.writeFile", ["secret/a", enc.encode("x")]), { code: "fs.denied" });
 });
+
+// The protocol's shapes, whatever the holospace's provider gives: the IDE reads `type` (the editor's file-type bits).
+// Before this, a stat passed on the provider's { dir, size, label }, the IDE took the workspace's root for a file, and
+// its Explorer showed no folder.
+test("a stat and a listing are answered in the protocol's shapes: a folder is type 2, a file type 1", async () => {
+  const workspace = {
+    stat: async (path) => (path === "" || path === "src" ? { dir: true, size: 0 } : { dir: false, size: 4, label: "blake3:" + "ab".repeat(32) }),
+    readDirectory: async () => [{ name: "src", dir: true, size: 0 }, { name: "prism.toml", dir: false, size: 4 }],
+  };
+  const ask = (call, ...args) => answer({ kernels, walled: true, space: { workspace, storage: {} }, build: {} }, call, args);
+  assert.deepEqual(await ask("workspace.stat", ""), { type: 2, size: 0, mtime: 0, ctime: 0, label: null });
+  assert.deepEqual(await ask("workspace.stat", "prism.toml"), { type: 1, size: 4, mtime: 0, ctime: 0, label: "blake3:" + "ab".repeat(32) });
+  assert.deepEqual(await ask("workspace.readDirectory", ""), [["src", 2], ["prism.toml", 1]]);
+});
