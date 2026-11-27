@@ -21,7 +21,9 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 // inside a holospace does: it asks over holospace-ide/1 and records what it was answered.
 // The project on disk of a holospace served for editing (dev.mjs), as prism-code's serve() lists it at
 // /_hologram/workspace.json and takes a write of one file of it there: what was written, and from which site.
-const disk = { files: [{ path: "README.md", text: "# a project" }, { path: "app/lexlean.toml", text: 'entrypoints = ["src/App.lex.tex"]' }, { path: "app/src/App.lex.tex", text: "on disk" }], posted: [] };
+// The server's live event for a change it served (prism-code serve(), /_hologram/live), as an event stream carries it.
+const LIVE_EVENT = 'event: holo\ndata: {"page":false}\n\n';
+const disk = { live: new Set(), connected: 0, files: [{ path: "README.md", text: "# a project" }, { path: "app/lexlean.toml", text: 'entrypoints = ["src/App.lex.tex"]' }, { path: "app/src/App.lex.tex", text: "on disk" }], posted: [] };
 const standIn = await (async () => {
   const { labelOf } = await import("../store.mjs");
   const enc = new TextEncoder();
@@ -38,7 +40,7 @@ const standIn = await (async () => {
       out.connect = { protocol: given.protocol, app: { address: given.app.address, name: given.app.name, from: given.app.from, bytes: given.app.holo?.length ?? null }, space: given.space, limits: given.limits, writable: given.store?.writable };
       let next = 0;
       const waiting = new Map();
-      port.onmessage = ({ data }) => { const waiter = waiting.get(data.id); if (!waiter) return; waiting.delete(data.id); if (data.ok) waiter.resolve(data.value); else waiter.reject(Object.assign(new Error(data.error.message), { code: data.error.code })); };
+      port.onmessage = ({ data }) => { if (data?.event) { (out.events ??= []).push(data); return; } const waiter = waiting.get(data.id); if (!waiter) return; waiting.delete(data.id); if (data.ok) waiter.resolve(data.value); else waiter.reject(Object.assign(new Error(data.error.message), { code: data.error.code })); };
       const call = (name, ...args) => new Promise((resolve, reject) => { const id = ++next; waiting.set(id, { resolve, reject }); port.postMessage({ id, call: name, args }); });
       const codeOf = (promise) => promise.then(() => "answered", (error) => error.code);
       const enc = new TextEncoder();
@@ -136,6 +138,14 @@ const server = createServer(async (request, response) => {
     }
     // The page's default IDE is answered from here, never from the repository's own ide.json: a test
     // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname === "/_hologram/live") {
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      response.write(LIVE_EVENT);
+      disk.live.add(response);
+      disk.connected += 1;
+      request.on("close", () => disk.live.delete(response));
+      return;
+    }
     if (pathname === "/_hologram/workspace.json") {
       response.setHeader("content-type", "application/json");
       if (request.method !== "POST") return response.end(JSON.stringify({ schema: "prism/template-workspace/1", model: "app", files: disk.files, skipped: [] }));
@@ -242,7 +252,7 @@ await new Promise((done) => ideSite.listen(0, "127.0.0.2", done));
 const ideUrl = `http://127.0.0.2:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
-test.after(() => { server.close(); ideSite.close(); });
+test.after(() => { for (const listener of disk.live) listener.end(); server.close(); ideSite.close(); });
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
 async function open(page, source) {
@@ -950,6 +960,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
       const address = standIn.labelOf(holo);
       disk.posted.length = 0;
+      disk.connected = 0;
       await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/&dev&edit`);
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       // &edit: the IDE opens shown, with no press.
@@ -968,6 +979,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // The IDE's save went to the disk, from this page's own origin, as { path, text } JSON; its settings did not.
       assert.deepEqual(disk.posted.map(({ path, text, type }) => ({ path, text, type })), [{ path: "src/App.lex.tex", text: "edited in the IDE", type: "application/json" }]);
       assert.ok(disk.posted.every(({ site }) => site === null || site === "same-origin"), JSON.stringify(disk.posted));
+      // Edited on disk while the IDE is open: the server tells a change, the workspace follows, and the IDE is told which file.
+      for (let i = 0; i < 200 && disk.connected === 0; i++) await page.waitForTimeout(100);
+      assert.ok(disk.connected > 0, "the holospace follows the server's live events");
+      disk.files = disk.files.map((file) => (file.path === "README.md" ? { ...file, text: `# edited on disk in ${name}` } : file));
+      for (const listener of disk.live) listener.write(LIVE_EVENT);
+      await frame.waitForFunction(() => window.result.events?.some((e) => e.event === "changed"), null, { timeout: 20_000 });
+      const changed = await frame.evaluate(() => window.result.events.filter((e) => e.event === "changed").map((e) => e.value));
+      assert.deepEqual(changed, [["README.md"]]);
     } finally { await browser.close(); }
   });
 
