@@ -43,6 +43,7 @@ const standIn = await (async () => {
       await call("workspace.writeFiles", [["src/App.lex.tex", enc.encode("edited in the IDE")]]);
       out.read = dec.decode(await call("workspace.readFile", "src/App.lex.tex"));
       out.listed = await call("workspace.readDirectory", "");
+      out.root = (await call("workspace.stat", "")).type;
       await call("storage.writeFile", "/prism-ide/settings.json", enc.encode("{}"));
       out.settings = dec.decode(await call("storage.readFile", "/prism-ide/settings.json"));
       out.refused = { grants: await codeOf(call("storage.readFile", "/grants")), store: await codeOf(call("store.getBlob", "x")), key: await codeOf(call("keys.sign", "x")) };
@@ -1003,6 +1004,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // Interface 8: what it saves is in the app's own workspace, through the channel; its own settings under /prism-ide/.
       assert.equal(result.read, "edited in the IDE");
       assert.deepEqual(result.listed, [["src", 2]], "a folder, as the editor's file-type bits");
+      assert.equal(result.root, 2, "the workspace's root is a folder, so the IDE's Explorer opens it");
       assert.equal(result.settings, "{}");
       // The IDE boundary (HK-09): the store, keys, grants and anything the protocol does not name are refused.
       assert.deepEqual(result.refused, { grants: "ide.refused", store: "ide.refused", key: "ide.refused" });
