@@ -13,11 +13,18 @@
 //   Open and run  holospace.open(bytes)                the launch verdict and, only when verified, dispatch, view or a session
 //                 holospace.run(opened)                a runner: one request in, its answers out, sessions kept by a journal
 //                 holospace.app({ address })           an app's own holospace: its identity, files, storage and grants
+//   Events        project.on(type, listener)           what each replace() decided, told once, in order: ready, replace,
+//                                                      kept, error (events.mjs)
+//                 space.on("server-ready", listener)   { space, url } once, when the first serve() starts its server
+//                 serveViewErrors(frame, onError)      a mounted View's own exceptions, rejections and console errors, typed
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
 //                                                      writable in one tab at a time; persist() and persisted()
 //                 holospace.storage(space)             a holospace's own storage: read and written with no grant
 //   Permission    holospace.permission(line)           one request line to the gate kernel, one word back
 //                 holospace.extensionGate(facts)       the same for an editor extension, from the editor's own facts
+//   Processes     space.commands                       an app's command table: name -> κ of a WASI 0.2 program
+//                 space.spawn(name, args, options)     that program as a process, every event the process kernel's
+//                 space.shell(options)                 the Prism shell on the app's workspace, each command the kernel's
 //   Serve         space.serve(componentBytes)          a holospace's HTTP server at /~/<space κ>/: a component that exports
 //                                                      wasi:http/incoming-handler, started or replaced (http.mjs)
 //                 holospace.request(url, init)         one request to /~/<space κ>/<path>, routed by the kernel (HK-13)
@@ -40,13 +47,18 @@ import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
 import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs";
-import { appStore, viewDocument, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName, VIEW_POLICY } from "./view.mjs";
+import { appStore, viewDocument, viewErrorOf, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
+import { SPACE_EVENTS, emitter } from "./events.mjs";
+import { liveProcesses, spawnProcess } from "./process.mjs";
+import { BUILTINS, createShell, parse as parseCommandLine } from "./prism-shell.mjs";
+import { jspiAvailable } from "./wasi.mjs";
 import { HTTP_LIMITS, SERVED, httpServers, previewDocument, servedAt, servedPath } from "./http.mjs";
 
 export {
   HTTP_LIMITS, SERVED, serveHttp, servedAt, servedPath,
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
-  LIBRARY_BUILD, RECEIPTS, asBytes, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
+  SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
+  BUILTINS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
@@ -57,6 +69,8 @@ const HERE = new URL("./", import.meta.url);
 const LOCK_NAME = "holospace-store";
 // Marks a file provider whose folder is kept in the store.
 const STORED = Symbol.for("holospace.stored");
+// A name in a holospace's command table.
+const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** The gate's fields, in the order its request line takes them, each with the words it admits. */
 export const PERMISSION_FIELDS = Object.freeze({
@@ -366,8 +380,21 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       };
       const folder = storeFolder(store, `${kind}-${hex.slice(0, 62 - kind.length)}`);
       const workspace = Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label, [STORED]: true });
+      const commands = await commandTable(repository, space.id);
+      const events = eventsOf(space.id);
+      let serverTold = false;
+      // A program of the table as a process. Its bytes are taken from the store by the κ the table names; they are
+      // verified when they hash to that κ (process.mjs), and the process kernel decides each of its events.
+      const spawn = async (name, args = [], { cwd = "", env = {}, terminal = null, ...more } = {}) => {
+        const label = commands.lookup(name);
+        const bytes = label === null ? null : await store.getBlob(label).catch(() => null);
+        return spawnProcess(bytes, { ...more, expected: label, name, args, cwd, env, terminal, workspace, decide: kernels.process.decide, imports: kernels.programImports.decide });
+      };
       return Object.freeze({
         id: space.id, arch: space.arch, ...named, space, workspace,
+        commands, spawn,
+        /** The Prism shell on this holospace's workspace: each command the command kernel's, each program run by spawn. */
+        shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable() } = {}) => createShell({ workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi }),
         storage: ownStorage(space),
         /** Where this holospace's HTTP server is: /~/<its κ>/. */
         url: servedAt(space.id),
@@ -377,7 +404,14 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
          * granted it (httpout for the network); `name` the app's name, which no request is routed by. Answers
          * { replaced: true, started, label, number, url } or { replaced: false, reason, why, label }.
          */
-        serve: (bytes, options) => http.server(space.id).replace(bytes, options),
+        serve: async (bytes, options) => {
+          const result = await http.server(space.id).replace(bytes, options);
+          // Told once, after the server is started: the first serve() whose build became the current one.
+          if (result.replaced && result.started && !serverTold) { serverTold = true; events.emit("server-ready", { space: space.id, url: result.url }); }
+          return result;
+        },
+        /** Events of this holospace (events.mjs): "server-ready" { space, url }; a project's also ready, replace, kept, error. */
+        on: events.on,
         /** What this holospace's server runs: { current, candidate, stale }. */
         serving: () => http.server(space.id).serving(),
         /** A request from this holospace: a path of its own server, or a /~/ URL (another's is refused). Gives a Response. */
@@ -392,6 +426,48 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   }
 
   /**
+   * A holospace's command table: each name a program runs by, and the κ (BLAKE3 label) of that program's bytes, kept
+   * in the store under the holospace's identity; the bytes are kept in the store under their label. A name always runs
+   * the bytes it names: they are taken by that label and verified against it when they are run.
+   *   lookup(name)        its κ, or null
+   *   bytes(κ)            the program's bytes from the store, or null
+   *   list()              { name: κ }
+   *   add(name, bytes)    keeps the bytes and names them; gives their κ
+   *   remove(name)
+   */
+  async function commandTable(repository, identity) {
+    const kept = await store.getTag(repository, "commands").then((label) => (label ? store.getObject(label) : null)).catch((error) => { if (error?.code === "store.busy") throw error; return null; });
+    const mine = kept?.config?.schema === "holospace/commands/1" && kept.config.identity === identity ? kept.config.commands : {};
+    const table = new Map(Object.entries(mine ?? {}).filter(([name, label]) => COMMAND_NAME.test(name) && /^blake3:[0-9a-f]{64}$/.test(label)));
+    const save = async () => {
+      const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.commands.v1+json", config: { schema: "holospace/commands/1", identity, commands: Object.fromEntries(table) } });
+      await store.setTag(repository, "commands", put.manifest);
+    };
+    const named = (name) => { if (typeof name !== "string" || !COMMAND_NAME.test(name) || BUILTINS.includes(name)) refuse("commands.name", `${JSON.stringify(name)} is not a name a program can have here: letters, digits, . _ and -, and not a builtin's`); return name; };
+    return Object.freeze({
+      lookup: (name) => table.get(name) ?? null,
+      bytes: (label) => store.getBlob(label),
+      list: () => Object.fromEntries(table),
+      async add(name, bytes) {
+        named(name);
+        if (!isBytes(bytes)) refuse("commands.bytes", "a program is bytes");
+        const { label } = await store.putBlob(bytes);
+        const before = table.get(name);
+        table.set(name, label);
+        try { await save(); } catch (error) { if (before === undefined) table.delete(name); else table.set(name, before); throw error; }
+        return label;
+      },
+      async remove(name) {
+        const before = table.get(name);
+        if (before === undefined) return false;
+        table.delete(name);
+        try { await save(); } catch (error) { table.set(name, before); throw error; }
+        return true;
+      },
+    });
+  }
+
+  /**
    * The running build of a holospace that has no published app of its own (a project's), for a page
    * that builds it. replace(holoBytes) judges the bytes here, with this library's own open(): the launch
    * verdict, then the proof record re-proved by Lean's kernel (openHolospace's reprove). Only a build
@@ -400,31 +476,61 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    *   { replaced: true, label, carried, judged, started }   (and reason "state.reset", why, when a session could not be carried)
    *   { replaced: false, reason, judged }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
    * step(request) asks the running build (container.none when nothing runs); running() says what runs.
+   * on(type, listener) tells what each replace() decided, once, after it is decided, in the order they were
+   * (events.mjs): "ready" { label } when the first build starts, "replace" { from, to, carried } when a build
+   * replaced the running one, "kept" { label, reason, why? } when the judgement refused it (holo.*, proof.*), and
+   * "error" { code, message, label } when a build that was taken could not be run, or judging it failed.
    */
+  // A holospace's events, one emitter per identity: its server's and, for a project, its builds'.
+  const emitters = new Map();
+  const eventsOf = (id) => {
+    if (!emitters.has(id)) emitters.set(id, emitter(["ready", "replace", "kept", "error", "server-ready"]));
+    return emitters.get(id);
+  };
+
   function builds(space) {
     let container = null;
     let queue = Promise.resolve();
+    const events = eventsOf(space.id);
+    // One event for one decision, made from its answer: nothing is told before the answer is there.
+    const told = (result, from, label) => {
+      if (result.replaced) return result.started ? events.emit("ready", { label: result.label }) : events.emit("replace", { from, to: result.label, carried: result.carried });
+      if (/^(holo|proof)\./.test(result.reason)) return events.emit("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });
+      return events.emit("error", { code: result.reason, message: result.why ?? result.reason, label });
+    };
     const replace = (holoBytes) => {
       const turn = queue.then(async () => {
         const bytes = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
-        const judgedApp = await open(bytes);
-        const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
-        if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
-        if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
-        try {
-          if (container === null) {
-            container = await contain({ bytes, opened: judgedApp, space });
-            return { replaced: true, started: true, label: container.label, carried: 0, judged };
-          }
-          const swapped = await container.replace(bytes, judgedApp);
-          return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
-        } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+        const label = labelOf(bytes);
+        const from = container?.label ?? null;
+        let result;
+        try { result = await decide(bytes); } catch (error) {
+          events.emit("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label });
+          throw error;
+        }
+        told(result, from, label);
+        return result;
       });
       queue = turn.catch(() => {});
       return turn;
     };
+    const decide = async (bytes) => {
+      const judgedApp = await open(bytes);
+      const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
+      if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
+      if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+      try {
+        if (container === null) {
+          container = await contain({ bytes, opened: judgedApp, space });
+          return { replaced: true, started: true, label: container.label, carried: 0, judged };
+        }
+        const swapped = await container.replace(bytes, judgedApp);
+        return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+      } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+    };
     return {
       replace,
+      on: events.on,
       async step(request) { if (container === null) refuse("container.none", "no build runs here yet: a build runs once it is proved here"); return container.step(request); },
       running: () => (container === null ? null : { label: container.label, stateful: container.stateful, phase: container.phase, limits: container.limits }),
     };

@@ -148,8 +148,14 @@ test("the library: a holospace serves at /~/<its κ>/, and another holospace's r
   const second = await holospace.app({ address: `blake3:${"2".repeat(64)}` });
   assert.notEqual(first.id, second.id);
   assert.equal(first.url, `${SERVED}${first.id}/`);
+  const told = [];
+  first.on("server-ready", (event) => told.push(event));
   assert.equal((await first.serve(one)).started, true);
+  assert.deepEqual(told.map((event) => ({ ...event })), [{ space: first.id, url: first.url, type: "server-ready" }], "server-ready is told once the server has started");
   assert.equal((await second.serve(one)).started, true);
+  assert.equal((await first.serve(two)).replaced, true);
+  assert.equal(told.length, 1, "a replace is not a second server-ready");
+  assert.equal((await first.serve(one)).replaced, true);
   const page = await text(await holospace.request(`${first.url}echo`, { method: "POST", body: "from the page" }));
   assert.equal(page.body, "POST /echo build one\nfrom the page");
   assert.equal((await first.request("/stream?n=1")).status, 200);
