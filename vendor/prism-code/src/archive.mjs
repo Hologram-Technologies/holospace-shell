@@ -156,7 +156,19 @@ function isLabel(bytes) {
  * Parse an archive. Structural errors throw; integrity results are returned in
  * `verification` so a caller can decide what an unverified archive is worth.
  */
+// The parses this module made (parseArchive, parseArchiveAsync). loadArchive takes a parse already made only when it is
+// one of these: an object that merely looks like one, or a copy of one, could say its checks passed without making them.
+const MADE = new WeakSet();
+/** Whether `value` is a parse parseArchive or parseArchiveAsync made, itself (not a copy). */
+export const isParsedArchive = (value) => value !== null && typeof value === 'object' && MADE.has(value);
+
 export function parseArchive(source, options = {}) {
+  const parsed = parseArchiveOnce(source, options);
+  MADE.add(parsed);
+  return parsed;
+}
+
+function parseArchiveOnce(source, options = {}) {
   const bytes = asBytes(source);
   if (isUorc(bytes)) return parseArchiveV5(bytes, options.snapshotSha256 ?? sha256HexSync);
   if (bytes.length < HEADER_LENGTH + FOOTER_LENGTH) fail('archive.bounds', 'archive shorter than header and footer');

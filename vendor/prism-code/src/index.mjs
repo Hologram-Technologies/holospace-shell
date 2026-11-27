@@ -7,7 +7,7 @@
  * `acceptance()` replays the modeled vectors. Nothing here compiles, proves or
  * produces an artifact; those stay in the SDK image.
  */
-import { parseArchive, resolveArchive, asBytes } from './archive.mjs';
+import { isParsedArchive, parseArchive, resolveArchive, asBytes } from './archive.mjs';
 import { attestationSection, readAttestations } from './attestations.mjs';
 import { decodeHoloview } from './view.mjs';
 import { compileGuest, checkRequest, instantiateGuest, runInstance, runAcceptance } from './core.mjs';
@@ -91,7 +91,7 @@ export {
   experimental_replay,
 } from './replay.mjs';
 export { CONTAINER_SCHEMA, memoryContainerStore } from './containers.mjs';
-export { parseArchive, parseArchiveAsync, resolveArchive, canonicalJson } from './archive.mjs';
+export { isParsedArchive, parseArchive, parseArchiveAsync, resolveArchive, canonicalJson } from './archive.mjs';
 export { decodeHoloview, encodeHoloview } from './view.mjs';
 export { compileGuest, runGuest, runAcceptance } from './core.mjs';
 export {
@@ -261,7 +261,7 @@ function worldWithinGrant(directory, grant) {
  */
 export async function loadArchive(source, options = {}) {
   // A parse already made of the bytes (parseArchive or parseArchiveAsync) is taken as it is, so they are not read twice.
-  const parsed = source && typeof source === 'object' && Array.isArray(source.sections) ? source : parseArchive(asBytes(source));
+  const parsed = isParsedArchive(source) ? source : parseArchive(asBytes(source));
   // An altered archive is refused before anything inside it is read, so damage is
   // named as damage, not as whichever document it happened to break.
   if (!parsed.verification.footer) refuseUnverified('integrity failure: the holo was altered: the footer is not the BLAKE3 of the body', options);

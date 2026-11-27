@@ -141,3 +141,14 @@ test("a request asked again is answered as the kernel answered it, with no new i
     assert.equal(made, 3);
   } finally { WebAssembly.Instance = Instance; }
 });
+
+test("loadArchive takes a parse already made only when the reader made it: a forged or copied one is read again from its bytes", async () => {
+  const { isParsedArchive, loadArchive, parseArchiveAsync } = await import("../vendor/prism-code/src/index.mjs");
+  const holo = await bytes("../kernels/holospace-kernel.holo");
+  const parsed = await parseArchiveAsync(holo);
+  assert.equal(isParsedArchive(parsed), true);
+  assert.equal(isParsedArchive({ ...parsed }), false, "a copy is not a parse the reader made");
+  // A copy that claims its checks passed is not taken as one: loadArchive reads it again, and an object is no holo.
+  const forged = { ...parsed, verification: { ...(parsed.verification ?? {}), footer: true } };
+  await assert.rejects(loadArchive(forged, { capabilities: null, capabilitySet: undefined, allowUnverified: false }));
+});
