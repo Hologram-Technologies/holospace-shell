@@ -9,14 +9,17 @@ import { dirname, join, relative, resolve } from "node:path";
 const root = fileURLToPath(new URL("./", import.meta.url));
 // What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
 // the page's own modules and the machine's worker are few and stay as they are.
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs"];
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs", "machine-pieces.mjs", "machine-net.mjs", "machine-v64-worker.mjs"];
 const TREES = ["kernels", "vendor/xterm"];
 // The page that opens one app in its own holospace (space.html). It imports the library as its own
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
 // answered only from a whole release. The store's worker is started by address, so it is named here.
-const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs"];
+const HOST_PAGE = ["space.html", "space.bundle.mjs", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
+// The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
+// immersive photos are fetched only when that theme is chosen, and are not kept ahead.
+const FRAME = "frame/published";
 
 /** Every module reachable from `entries` by an import of a relative address written out as text, static or dynamic. A file the site does not have (prism-code's Node-only parts) is left out. */
 async function closure(entries) {
@@ -44,15 +47,24 @@ async function walk(dir) {
 
 /** The paths kept, sorted. It reads no generated file, so it answers before the bundles are built. */
 export async function listed() {
-  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
+  const frame = existsSync(join(root, FRAME)) ? (await walk(join(root, FRAME))).filter((file) => !file.startsWith(`${FRAME}/backdrops/`)) : [];
+  return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...frame, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
 }
 
 export async function precache() {
   const files = await listed();
   const hash = createHash("sha256");
-  for (const file of files) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
+  // The SHA-256 of each file, by the name it is kept under: a later release copies from a held one
+  // every file whose bytes have not changed, and fetches only the rest.
+  const sums = {};
   // "./" is the page under the name a visitor navigates to.
-  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)] };
+  const name = (file) => (file === "index.html" ? "./" : `./${file}`);
+  for (const file of files) {
+    const bytes = await readFile(join(root, file));
+    hash.update(file).update("\0").update(bytes).update("\0");
+    sums[name(file)] = createHash("sha256").update(bytes).digest("hex");
+  }
+  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)], sums };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

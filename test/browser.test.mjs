@@ -3,8 +3,10 @@
 // taken from the global install (PLAYWRIGHT_MODULE overrides where).
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -14,47 +16,110 @@ const playwright = await import(pathToFileURL(moduleAt).href);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".gz": "application/gzip", ".holo": "application/octet-stream" };
 
-// A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label
-// the label of that listing. Its page does what an IDE inside a holospace does: it takes what it is
-// handed and uses only that.
+// A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label the label of that
+// listing. It is served from another origin (ideSite, below), as the IDE's own site serves it, and does what an IDE
+// inside a holospace does: it asks over holospace-ide/1 and records what it was answered.
+// The project on disk of a holospace served for editing (dev.mjs), as prism-code's serve() lists it at
+// /_hologram/workspace.json and takes a write of one file of it there: what was written, and from which site.
+// The server's live event for a change it served (prism-code serve(), /_hologram/live), as an event stream carries it.
+const LIVE_EVENT = 'event: holo\ndata: {"page":false}\n\n';
+const disk = { live: new Set(), connected: 0, files: [{ path: "README.md", text: "# a project" }, { path: "app/lexlean.toml", text: 'entrypoints = ["src/App.lex.tex"]' }, { path: "app/src/App.lex.tex", text: "on disk" }], posted: [] };
 const standIn = await (async () => {
   const { labelOf } = await import("../store.mjs");
   const enc = new TextEncoder();
   const main = `
-    const host = window.holospaceHost ?? window.parent.holospaceHost;
-    const out = (window.result = { keys: Object.keys(host).sort() });
+    const out = (window.result = {});
+    const reach = (get) => { try { get(); return "reached"; } catch { return "walled"; } };
     try {
+      // Walled: nothing of the page that frames it is reachable from here.
+      out.parent = { document: reach(() => window.parent.document.title), host: reach(() => window.parent.holospaceHost.space) };
+      parent.postMessage({ holospaceIde: "hello", protocol: "holospace-ide/1" }, "*");
+      const connect = await new Promise((done) => addEventListener("message", (event) => { if (event.source === parent && event.data?.holospaceIde === "connect") done(event); }));
+      const port = connect.ports[0];
+      const given = connect.data;
+      out.connect = { protocol: given.protocol, app: { address: given.app.address, name: given.app.name, from: given.app.from, bytes: given.app.holo?.length ?? null }, space: given.space, limits: given.limits, writable: given.store?.writable };
+      let next = 0;
+      const waiting = new Map();
+      port.onmessage = ({ data }) => { if (data?.event) { (out.events ??= []).push(data); return; } const waiter = waiting.get(data.id); if (!waiter) return; waiting.delete(data.id); if (data.ok) waiter.resolve(data.value); else waiter.reject(Object.assign(new Error(data.error.message), { code: data.error.code })); };
+      const call = (name, ...args) => new Promise((resolve, reject) => { const id = ++next; waiting.set(id, { resolve, reject }); port.postMessage({ id, call: name, args }); });
+      const codeOf = (promise) => promise.then(() => "answered", (error) => error.code);
       const enc = new TextEncoder();
-      await host.space.workspace.writeFiles({ "src/App.lex.tex": enc.encode("edited in the IDE") });
-      out.read = new TextDecoder().decode(await host.space.workspace.readFile("src/App.lex.tex"));
-      out.bench = (await host.files.workbench(host.space.workspace).readdir({ path: "/workspace" })).map(([name]) => name);
-      out.late = await (await fetch(new URL("./late.txt", import.meta.url))).text();
-      out.missing = (await fetch(new URL("./not-listed.txt", import.meta.url))).status;
-      out.replace = await host.replace(host.app.holo);
-      const altered = host.app.holo.slice(); altered[altered.length >> 1] ^= 1;
-      out.altered = await host.replace(altered);
-      out.app = { address: host.app.address, name: host.app.name, bytes: host.app.holo.length, from: host.app.from };
-      out.space = { id: host.space.id, address: host.space.address };
-      out.writable = host.store.writable;
-      out.more = [typeof host.h, typeof host.openHolospace, typeof host.kernels].join(",");
+      const dec = new TextDecoder();
+      await call("workspace.writeFiles", [["src/App.lex.tex", enc.encode("edited in the IDE")]]);
+      out.read = dec.decode(await call("workspace.readFile", "src/App.lex.tex"));
+      out.listed = await call("workspace.readDirectory", "");
+      out.root = (await call("workspace.stat", "")).type;
+      await call("storage.writeFile", "/prism-ide/settings.json", enc.encode("{}"));
+      out.settings = dec.decode(await call("storage.readFile", "/prism-ide/settings.json"));
+      out.refused = { grants: await codeOf(call("storage.readFile", "/grants")), store: await codeOf(call("store.getBlob", "x")), key: await codeOf(call("keys.sign", "x")) };
+      out.replace = await call("replace", given.app.holo);
+      const altered = given.app.holo.slice();
+      altered[altered.length >> 1] ^= 1;
+      out.altered = await call("replace", altered);
+      const tried = await call("run.open", given.app.holo);
+      out.tried = { verdict: tried.verdict, handle: typeof tried.handle };
     } catch (error) { out.error = String(error?.code ?? error?.message ?? error); }
-    out.done = true;`;
+    out.done = true;
+`;
   const files = new Map([
     ["edit/ide/index.html", enc.encode('<!doctype html><meta charset="utf-8"><title>A stand-in IDE</title><script type="module" src="./main.mjs"></script>')],
     ["edit/ide/main.mjs", enc.encode(main)],
-    ["edit/ide/late.txt", enc.encode("admitted when it was first asked for")],
   ]);
   const listing = enc.encode(JSON.stringify({ schema: "prism-ide/offline-site/1", commit: "0".repeat(40), files: Object.fromEntries([...files].map(([path, bytes]) => [path, { kappa: labelOf(bytes), bytes: bytes.length }])), parts: { workbench: ["edit/ide/index.html", "edit/ide/main.mjs"] } }));
   files.set("offline.json", listing);
   return { files, label: labelOf(listing), asked: [], labelOf };
 })();
 
+// Prism IDE itself, for the test of the whole edit loop. HOLOSPACE_IDE_SITE names a folder PrismPM's IDE tools wrote
+// (ide/tools/build-offline-site.mjs: its ide.json names its label), served here by path: an IDE before it is published.
+// Without it, it is the IDE this repository pins (ide.json), taken by its label from the store it is published in,
+// through this server, and kept on disk between runs: every file is still held to its label by the page.
+const realIde = await (async () => {
+  const site = process.env.HOLOSPACE_IDE_SITE;
+  if (site) return { label: JSON.parse(await readFile(join(site, "ide.json"), "utf8")).kappa, site, store: null };
+  const pinned = JSON.parse(await readFile(join(root, "ide.json"), "utf8"));
+  return { label: pinned.label, upstream: new URL(pinned.store, pinned.source).href, store: pinned.store, kept: join(tmpdir(), "holospace-real-ide") };
+})();
+async function realIdeFile(path) {
+  if (realIde.site) return readFile(resolve(realIde.site, path));
+  const hex = /^[0-9a-f]{64}$/.exec(path.slice(realIde.store.length))?.[0];
+  if (!path.startsWith(realIde.store) || !hex) throw new Error("not a file of the store");
+  const kept = join(realIde.kept, hex);
+  try { return await readFile(kept); } catch { /* not kept yet */ }
+  if (!realIdeFetches.has(hex)) realIdeFetches.set(hex, fetchRealIdeFile(hex, kept).finally(() => realIdeFetches.delete(hex)));
+  return realIdeFetches.get(hex);
+}
+// One fetch per file at a time. The store is GitHub Pages, which now and then answers a file it holds with an error (a
+// CI run saw a 404 for a file that answered 200 minutes later), so an answer that is not the file is asked again, a
+// few times, before the test is told. What is kept is still held to its label by the page, never trusted here.
+const realIdeFetches = new Map();
+async function fetchRealIdeFile(hex, kept) {
+  let last;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    if (attempt > 0) await new Promise((done) => setTimeout(done, 500 * 2 ** attempt));
+    try {
+      const response = await fetch(realIde.upstream + hex);
+      if (!response.ok) { last = `answered ${response.status}`; continue; }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await mkdir(realIde.kept, { recursive: true });
+      await writeFile(kept, bytes);
+      return bytes;
+    } catch (error) { last = String(error?.message ?? error); }
+  }
+  console.log(`# ${realIde.upstream}${hex}: ${last} after 5 tries`);
+  throw new Error(`${realIde.upstream}${hex} ${last}`);
+}
+
 // "Offline" is the server refusing every connection: a real network failure, the same in every engine.
 let down = false;
-// A later release: the same files under another version, as precache.json would say after a deploy.
+// A later release, as precache.json would say after a deploy: the same files under another version, but for the page, which is marked.
 let later = false;
 // What /ide.json answers: null is "no default", as a site with no ide.json.
 let ideDefault = null;
+// What /origin.json answers: null is "no domain", every holospace at the shell's one origin.
+let originSetting = null;
+// A Prism store as prism-code push writes one: objects at /store/<64 hex of their label>.
+const storeObjects = new Map();
 const server = createServer(async (request, response) => {
   if (down) return request.socket.destroy();
   try {
@@ -73,6 +138,33 @@ const server = createServer(async (request, response) => {
     }
     // The page's default IDE is answered from here, never from the repository's own ide.json: a test
     // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname === "/_hologram/live") {
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+      response.write(LIVE_EVENT);
+      disk.live.add(response);
+      disk.connected += 1;
+      request.on("close", () => disk.live.delete(response));
+      return;
+    }
+    if (pathname === "/_hologram/workspace.json") {
+      response.setHeader("content-type", "application/json");
+      if (request.method !== "POST") return response.end(JSON.stringify({ schema: "prism/template-workspace/1", model: "app", files: disk.files, skipped: [] }));
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      disk.posted.push({ ...JSON.parse(Buffer.concat(chunks).toString("utf8")), type: request.headers["content-type"], site: request.headers["sec-fetch-site"] ?? null });
+      return response.end(JSON.stringify({ written: true }));
+    }
+    if (pathname.startsWith("/store/")) {
+      const bytes = storeObjects.get(pathname.slice("/store/".length));
+      if (!bytes) { response.statusCode = 404; return response.end("not in the store"); }
+      response.setHeader("content-type", "application/octet-stream");
+      return response.end(bytes);
+    }
+    if (pathname === "/origin.json") {
+      if (originSetting === null) { response.statusCode = 404; return response.end("no domain"); }
+      response.setHeader("content-type", types[".json"]);
+      return response.end(JSON.stringify(originSetting));
+    }
     if (pathname === "/ide.json") {
       if (ideDefault === null) { response.statusCode = 404; return response.end("no default"); }
       response.setHeader("content-type", types[".json"]);
@@ -81,7 +173,17 @@ const server = createServer(async (request, response) => {
     if (pathname === "/precache.json" && later) {
       const manifest = JSON.parse(await readFile(join(root, "precache.json"), "utf8"));
       response.setHeader("content-type", types[".json"]);
-      return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later` }));
+      const { "./": _page, ...sums } = manifest.sums;
+      return response.end(JSON.stringify({ ...manifest, version: `${manifest.version}-later`, sums }));
+    }
+    if (pathname === "/index.html" && later) {
+      response.setHeader("content-type", types[".html"]);
+      return response.end(`${await readFile(join(root, "index.html"), "utf8")}<meta name="holospace-release" content="later">`);
+    }
+    if (pathname.startsWith("/real-ide/")) {
+      const path = pathname.slice("/real-ide/".length);
+      response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
+      return response.end(await realIdeFile(path));
     }
     if (pathname.startsWith("/stand-in-ide/")) {
       const path = pathname.slice("/stand-in-ide/".length);
@@ -109,15 +211,48 @@ const server = createServer(async (request, response) => {
     }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
+    // An app's published folder answers any origin, as GitHub Pages does (Access-Control-Allow-Origin: *): the IDE, on its
+    // own site, reads the app's model from where the app is published.
+    if (pathname.startsWith("/fixtures/")) response.setHeader("access-control-allow-origin", "*");
     response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
     response.end(await readFile(path));
   } catch { response.writeHead(404).end(); }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}/`;
+// The IDE's own site: another origin (another port), so the browser walls the IDE off from the holospace's page.
+// It serves a build as the site's service worker does, at /b/<label hex>/<path>: the stand-in IDE (/stand-in/), and
+// Prism IDE itself (/real/), whose listing and files are taken from its store by label (realIdeFile).
+const ideSite = createServer(async (request, response) => {
+  try {
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    const stand = /^\/stand-in\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
+    if (stand && stand[1] === standIn.label.slice(7) && standIn.files.has(stand[2])) {
+      standIn.asked.push(stand[2]);
+      response.setHeader("content-type", types[extname(stand[2])] ?? "application/octet-stream");
+      return response.end(standIn.files.get(stand[2]));
+    }
+    const real = /^\/real\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
+    if (real && realIde.store) {
+      const listing = JSON.parse(new TextDecoder().decode(await realIdeFile(realIde.store + real[1])));
+      const file = listing.files?.[real[2]];
+      if (file) {
+        response.setHeader("content-type", types[extname(real[2])] ?? "application/octet-stream");
+        return response.end(await realIdeFile(realIde.store + file.kappa.slice(7)));
+      }
+    }
+    response.writeHead(404).end();
+  } catch { response.writeHead(404).end(); }
+});
+// 127.0.0.2, not 127.0.0.1: another site, not only another origin, as the IDE's own site is in production
+// (uor-foundation.github.io against hologram-technologies.github.io; github.io is a public suffix). The browser then gives
+// the IDE a process of its own, with its own WebAssembly address space: sharing the apps' process, its Lean and LexLean
+// workers and an app's guest ran it out ("Cannot allocate Wasm memory for new instance", test 83).
+await new Promise((done) => ideSite.listen(0, "127.0.0.2", done));
+const ideUrl = `http://127.0.0.2:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
-test.after(() => server.close());
+test.after(() => { for (const listener of disk.live) listener.end(); server.close(); ideSite.close(); });
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
 async function open(page, source) {
@@ -139,7 +274,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.goto(url);
       await ready(page);
       const kernels = await page.evaluate(() => window.holospace.kernels);
-      assert.deepEqual(Object.keys(kernels.kernels).sort(), ["admission", "capabilityGate", "isolation", "launchVerdict", "lifecycle"]);
+      assert.deepEqual(Object.keys(kernels.kernels).sort(), ["admission", "capabilityGate", "command", "ideBoundary", "isolation", "launchVerdict", "lifecycle", "process", "programImports", "routing"]);
 
       const good = await open(page, "./fixtures/Calculator.holo");
       assert.equal(good.verdict, "verified");
@@ -192,9 +327,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 }
 
 // The View mount: a verified app's own page runs in a sandboxed frame, asks the
-// app through the shell, and can reach nothing else.
+// app through the shell, reaches the network as a web page does, keeps its own
+// store, and can reach nothing of the shell.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: a verified app is used through its own View, which is sealed off from the shell and the network`, async () => {
+  test(`${name}: a verified app is used through its own View, which is sealed off from the shell and keeps its own store`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -208,7 +344,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace.mounted === true);
       assert.equal(await page.getAttribute("#view", "sandbox"), "allow-scripts allow-forms");
       const view = page.frameLocator("#view");
-      await view.locator("#submit:not([disabled])").waitFor();
+      // The kernel's page is prism-code's template 2 page: a composer (#request, #send) and a thread of answers.
+      await view.locator("#send:not([disabled])").waitFor();
       // Typed key by key. The field is focused directly: in Firefox, Playwright's click and fill() do not reach
       // a field of a sandboxed frame that sits below the visible page, though a visitor's own typing does.
       const ask = async (request, answer) => {
@@ -216,28 +353,50 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await view.locator("#request").focus();
         await page.keyboard.press("ControlOrMeta+a");
         await page.keyboard.type(request);
-        await view.locator("#submit").click();
-        await view.locator("#result", { hasText: answer }).waitFor();
+        await view.locator("#send").click();
+        await view.locator("#thread li:not([data-pending])", { hasText: new RegExp(`^${answer}$`) }).waitFor();
       };
       await ask("gate network yes no yes yes yes node no", "relayed");
       await ask("lifecycle suspended 2 1 resume", "refused");
       assert.equal(await page.evaluate(() => window.holospace.intents), 2, "both answers came through the shell, from the verified app");
 
-      // From inside the frame: no network, no way to the shell, no storage of the shell's origin.
+      // From inside the frame: the network a web page has (an https host, answered here by the test), and no way to
+      // the shell: not its page, its caches, its service worker or its own site. Its storage is its own.
+      await page.route("https://view-network.test/**", (route) => route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: "pong" }));
       const frame = page.frames().find((f) => f !== page.mainFrame());
-      const inside = await frame.evaluate(async () => {
+      const inside = await frame.evaluate(async (shellSite) => {
         const attempt = async (run) => { try { await run(); return "reached"; } catch (error) { return "refused"; } };
+        localStorage.setItem("kept", "yes");
+        const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+        await holospace.store.set("device", key);
         return {
           origin: self.origin,
-          fetch: await attempt(() => fetch("https://example.org/")),
-          image: await new Promise((done) => { const i = new Image(); i.onload = () => done("reached"); i.onerror = () => done("refused"); i.src = location.origin === "null" ? "/shell.css" : "/shell.css"; }),
+          https: await fetch("https://view-network.test/ping").then((r) => r.text(), () => "refused"),
+          shellSite: await attempt(() => fetch(shellSite)),
+          image: await new Promise((done) => { const i = new Image(); i.onload = () => done("reached"); i.onerror = () => done("refused"); i.src = "/shell.css"; }),
           parent: await attempt(() => parent.document.title),
           caches: await attempt(() => caches.keys()),
-          storage: await attempt(() => localStorage.length),
           worker: await attempt(() => navigator.serviceWorker.register("/sw.js")),
         };
+      }, new URL("shell.css", url).href);
+      assert.deepEqual(inside, { origin: "null", https: "pong", shellSite: "refused", image: "refused", parent: "refused", caches: "refused", worker: "refused" });
+      assert.equal(await page.evaluate(() => localStorage.getItem("kept")), null, "the app's storage is not the shell's");
+
+      // Opened again, the app finds what it kept: its localStorage, and a key that never left the browser's keeping.
+      const again = await open(page, "./kernels/holospace-kernel.holo");
+      assert.equal(again.verdict, "verified");
+      await page.waitForFunction(() => window.holospace.mounted === true);
+      const kept = await page.frames().find((f) => f !== page.mainFrame()).evaluate(async () => {
+        const key = await holospace.store.get("device");
+        const data = new Uint8Array([1, 2, 3]);
+        const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, data);
+        return {
+          local: localStorage.getItem("kept"), named: localStorage.kept, listed: Object.keys(localStorage),
+          extractable: key.privateKey.extractable, signs: await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key.publicKey, signature, data),
+          keys: await holospace.store.keys(), entries: (await holospace.store.entries("dev")).map(([name]) => name),
+        };
       });
-      assert.deepEqual(inside, { origin: "null", fetch: "refused", image: "refused", parent: "refused", caches: "refused", storage: "refused", worker: "refused" });
+      assert.deepEqual(kept, { local: "yes", named: "yes", listed: ["kept"], extractable: false, signs: true, keys: ["device"], entries: ["device"] });
 
       // An altered app gets no View at all, and opening another app unmounts the previous one.
       const altered = await open(page, "./fixtures/altered.holo");
@@ -339,10 +498,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       }
       assert.match(await page.textContent("#verdict-line"), /claims no signer/);
 
-      // A holo that carries signed statements is blocked: nothing can judge them yet.
+      // A holo whose signed statements do not verify is blocked: these are placeholder bytes naming no key it was given.
       const signed = await open(page, "./fixtures/Calculator.v5.signed.holo");
-      assert.deepEqual([signed.verdict, signed.facts.signature, signed.error], ["blocked", "unjudged", "signature.unjudged"]);
-      assert.match(await page.textContent("#verdict-line"), /signed statement.*no reader can check/);
+      assert.deepEqual([signed.verdict, signed.facts.signature, signed.error], ["blocked", "invalid", "signature.key.unknown"]);
+      assert.match(await page.textContent("#verdict-line"), /signed statement.*does not verify \(signature\.key\.unknown\)/);
       assert.equal(await page.isVisible("#ask"), false);
 
       const game = await open(page, "./fixtures/game.holo");
@@ -405,6 +564,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // It is a real shell, already at its prompt.
       await type("echo hi-$((2+3)); KEEP=kept-$((4*4))");
       await screenHas("hi-5");
+      // Its console is drawn by xterm, loaded when the machine was opened and held to its pinned labels.
+      await page.waitForFunction(() => window.holospace.linux.xterm !== null, null, long);
+      assert.equal(await page.evaluate(() => window.holospace.linux.xterm), "6.0.0");
+      await page.waitForFunction(() => document.querySelector("#term .xterm-rows")?.textContent.includes("hi-5"), null, long);
 
       // Keys typed at the terminal itself reach the guest's tty one by one: it echoes each and edits the line.
       await page.click("#term");
@@ -594,6 +757,153 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await screenHas("back-holo-25");
       await screenHas("kept\n");
       console.log(`# ${name}: Holo Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// x86-64 Linux on v64: Alpine from its official ISO, booted here, in the same terminal, kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: x86-64 Linux boots on v64 to Alpine's root shell, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      // Firefox boots v64's Alpine in about six minutes on a desktop (measured 353 s), more on CI's runners.
+      const long = { timeout: name === "chromium" ? 600_000 : 1_200_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-v64");
+      await page.waitForFunction(() => window.holospace.linux.readyMs !== undefined, null, long);
+      const booted = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings, readyMs: window.holospace.linux.readyMs }));
+      assert.deepEqual([booted.space.arch, booted.space.phase], ["x86_64", "running"]);
+      assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "ISO, kernel and initramfs came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux ready in ${booted.readyMs} ms (fetch and check ${booted.timings.fetchMs}, emulator ${booted.timings.loadMs}, then the boot)`);
+
+      // It is Alpine on a 64-bit Linux kernel.
+      await type("uname -m; uname -r; cat /etc/alpine-release; echo done-$((2*21))");
+      await screenHas("done-42");
+      const screen = await page.evaluate(() => window.holospace.linux.screen);
+      assert.match(screen, /\nx86_64\n/);
+      assert.match(screen, /\n3\.24\.\d+\n/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // Suspended, kept, and back after a reload with what it had.
+      await type("KEEP=x64-$((5*5)); echo kept > /root/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${Math.round(kept.storedBytes / 1e6)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = booted.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /root/kept.txt");
+      await screenHas("back-x64-25");
+      await screenHas("kept\n");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Alpine Linux on Hologram's own x86-64 core: never booted here. It opens at its prompt from the
+// published snapshot, in the terminal the other machines use, and is kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: Alpine Linux on Hologram's x86-64 core opens at its prompt from its snapshot, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 600_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      const clicked = Date.now();
+      await page.click("#linux-x64");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const linux = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings }));
+      assert.deepEqual([linux.space.arch, linux.space.phase, linux.space.saved], ["x86_64", "running", 0]);
+      assert.deepEqual(linux.timings.trail.map((t) => t.answer), ["accept"], "the snapshot came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux at its prompt in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs}); the page saw it ${Date.now() - clicked} ms after the click`);
+
+      // It is a real 64-bit Alpine, already at its prompt, with its own package manager.
+      const typed = Date.now();
+      await type("uname -m; echo hi-$((2+3)); KEEP=kept-$((4*4))");
+      await screenHas("hi-5");
+      console.log(`# ${name}: x86-64 Linux answered its first command ${Date.now() - clicked} ms after the click, ${Date.now() - typed} ms after it was typed`);
+      assert.match(await page.evaluate(() => window.holospace.linux.screen), /\nx86_64\n/);
+      const asked = Date.now();
+      await type("echo alpine-$(cat /etc/alpine-release); apk --version");
+      await screenHas("alpine-3.24.4");
+      await screenHas("apk-tools ");
+      console.log(`# ${name}: Alpine ${"3.24.4"} answered with its release and apk's version in ${Date.now() - asked} ms`);
+      await type("echo quiet-$((3*3))");
+      await screenHas("quiet-9");
+      assert.doesNotMatch(await page.evaluate(() => window.holospace.linux.screen), /greatest stack depth/, "the kernel's notes stay off the terminal");
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // The shared workspace: a file the page writes is the file the guest reads.
+      await page.evaluate(() => window.holospace.linux.write("note.txt", "written by the page\n"));
+      await type("cat /workspace/note.txt");
+      await screenHas("written by the page");
+
+      // Suspended, kept, and back after a reload with what it had.
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${(kept.storedBytes / 1e6).toFixed(1)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = linux.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /workspace/note.txt");
+      await screenHas("back-kept-16");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
       assert.equal(await life("terminate"), "ended");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
@@ -808,9 +1118,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
-// Releases: a returning visit is answered from the release held, and a newer one is taken in the background.
+// Releases: a returning visit is answered from the release held, and a deploy is what the next load opens.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: a returning visit needs no network, and a newer release is kept beside the one in use until the next visit`, async () => {
+  test(`${name}: a returning visit opens on the release held, and a deploy is what the next load opens, with no hard reload`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await (await browser.newContext()).newPage();
@@ -830,22 +1140,25 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForTimeout(500);
       assert.equal(await page.isVisible("#release"), false);
 
-      // A later release appears. This visit still runs the one it started with, and is told.
+      // A later release is published. The next load opens on it: its page, not the one held before.
+      const marked = () => page.evaluate(() => document.querySelector('meta[name="holospace-release"]')?.content ?? null);
+      assert.equal(await marked(), null);
       later = true;
       await page.reload();
       await ready(page);
-      await page.waitForFunction(() => typeof window.holospace.release === "string", null, { timeout: 60_000 });
-      assert.equal(await page.isVisible("#release"), true);
-      assert.deepEqual(await releases(), [first[0], `${first[0]}-later`]);
+      assert.equal(await marked(), "later", "the load after a deploy opened the earlier release");
+      assert.ok((await releases()).includes(`${first[0]}-later`));
+      assert.equal(await page.isVisible("#release"), false);
       // Driven from the page's own script: after a reload answered by the service worker, Firefox under
       // this test tool does not always deliver a synthetic click.
       await page.evaluate(() => { window.holospace.opened = null; document.getElementById("source").value = "./fixtures/Calculator.holo"; document.getElementById("open").requestSubmit(); });
       await page.waitForFunction(() => window.holospace.opened !== null);
       assert.equal(await page.evaluate(() => window.holospace.opened.verdict), "verified");
 
-      // The next visit is the later release, and the earlier one is gone.
-      await page.evaluate(() => document.getElementById("release-reload").click());
-      await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.release === undefined);
+      // Once no page opened on it is left, the earlier release is gone.
+      await page.reload();
+      await ready(page);
+      assert.equal(await marked(), "later");
       await page.waitForFunction(async (expected) => { const held = (await caches.keys()).filter((key) => key.startsWith("holospace-shell-")); return held.length === 1 && held[0] === expected; }, `${first[0]}-later`);
       assert.equal(await page.isVisible("#release"), false);
 
@@ -855,6 +1168,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         await page.reload();
         await ready(page);
         assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
+        assert.equal(await marked(), "later", "with no network, the release held is the later one");
       } finally { down = false; later = false; }
       assert.deepEqual(errors, []);
     } finally { await browser.close(); later = false; down = false; }
@@ -891,7 +1205,44 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // Phase 3, interfaces 6 to 8: an app in its own holospace, and the IDE loaded into it by one label.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: an app's holospace opens it verified, and "Edit" loads the IDE by its label, hands it only this app's things, and refuses a changed byte`, async () => {
+  test(`${name}: served on this machine for editing (&dev&edit), the holospace opens with the IDE shown on the project from disk, and each save the IDE makes is written back to the disk`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
+      const address = standIn.labelOf(holo);
+      disk.posted.length = 0;
+      disk.connected = 0;
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/&dev&edit`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // &edit: the IDE opens shown, with no press.
+      await page.waitForFunction(() => window.holospace.ide?.label || window.holospace.ide?.error, null, { timeout: 60_000 });
+      const shown = await page.evaluate(() => ({ ide: window.holospace.ide, open: document.documentElement.classList.contains("ide-open"), source: window.holospace.source ?? null }));
+      assert.equal(shown.ide.error, undefined, JSON.stringify(shown.ide));
+      assert.equal(shown.open, true);
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().startsWith(`${ideUrl}stand-in/`)) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame");
+      await frame.waitForFunction(() => window.result?.done === true, null, { timeout: 60_000 });
+      const result = await frame.evaluate(() => JSON.parse(JSON.stringify(window.result)));
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      // The project from disk is the workspace the IDE opened: its tree, with the model in its own folder.
+      assert.deepEqual(result.listed.map(([n]) => n).sort(), ["README.md", "app", "src"]);
+      // The IDE's save went to the disk, from this page's own origin, as { path, text } JSON; its settings did not.
+      assert.deepEqual(disk.posted.map(({ path, text, type }) => ({ path, text, type })), [{ path: "src/App.lex.tex", text: "edited in the IDE", type: "application/json" }]);
+      assert.ok(disk.posted.every(({ site }) => site === null || site === "same-origin"), JSON.stringify(disk.posted));
+      // Edited on disk while the IDE is open: the server tells a change, the workspace follows, and the IDE is told which file.
+      for (let i = 0; i < 200 && disk.connected === 0; i++) await page.waitForTimeout(100);
+      assert.ok(disk.connected > 0, "the holospace follows the server's live events");
+      disk.files = disk.files.map((file) => (file.path === "README.md" ? { ...file, text: `# edited on disk in ${name}` } : file));
+      for (const listener of disk.live) listener.write(LIVE_EVENT);
+      await frame.waitForFunction(() => window.result.events?.some((e) => e.event === "changed"), null, { timeout: 20_000 });
+      const changed = await frame.evaluate(() => window.result.events.filter((e) => e.event === "changed").map((e) => e.value));
+      assert.deepEqual(changed, [["README.md"]]);
+    } finally { await browser.close(); }
+  });
+
+  test(`${name}: an app's holospace opens it verified, and "Edit" frames the IDE from its own site, walled off, answering only what the IDE boundary allows`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -899,7 +1250,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       page.on("pageerror", (error) => errors.push(String(error)));
       const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
       const address = standIn.labelOf(holo);
-      const link = `${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${url}stand-in-ide/`;
+      const link = `${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/`;
       const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       const framed = async () => {
         await page.waitForFunction(() => { try { return document.getElementById("ide").contentWindow.result?.done === true; } catch { return false; } }, null, { timeout: 60_000 });
@@ -909,61 +1260,90 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await ready();
       const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
       assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
+      // An app that answers each request alone runs as a container: its limits are the holospace's, and its own page answers through it.
+      const contained = await page.evaluate(async () => ({ container: window.holospace.container, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
+      assert.deepEqual(contained.container.limits, { memoryMaxBytes: 64 * 1024 * 1024, cpuTimePerEventMs: 2000, storageQuotaBytes: 64 * 1024 * 1024 });
+      assert.deepEqual([contained.container.recovered, contained.container.lost], [false, null]);
+      // How it runs is said inside "This holospace", not above the app; the app's page has no box of ours around it.
+      assert.equal(contained.status, "");
+      assert.match(contained.runState, /^It runs as a container/);
+      assert.equal(contained.frame, "0px");
       assert.match(opened.app.id, /^blake3:[0-9a-f]{64}$/);
 
-      // Edit: the IDE by its label.
+      // The frame every Prism app opens in (frame/): the template's bar over the app, saying its name, its address and
+      // the verdict, with the IDE control opening the IDE here, and other apps opening in this shell's holospaces.
+      const bar = await page.evaluate(() => {
+        const frame = document.querySelector("prism-frame");
+        const get = (name) => frame?.getAttribute(name) ?? null;
+        return { state: window.holospace.frame, verdict: get("verdict"), examples: get("examples"), fingerprint: get("fingerprint"), ide: get("ide"), open: get("open"), name: get("name"), control: frame ? !frame.shadowRoot.getElementById("ide").hidden : null, omnibox: frame?.shadowRoot.getElementById("omnibox")?.value ?? null };
+      });
+      assert.deepEqual(bar.state, { shown: true });
+      assert.deepEqual([bar.verdict, bar.fingerprint, bar.ide, bar.control, bar.name], ["good", address.slice(7), "here", true, opened.app.name]);
+      const [passed, total] = bar.examples.split("/").map(Number);
+      assert.ok(total > 0 && passed === total, `examples ${bar.examples}`);
+      assert.equal(bar.open, `${url}space.html?open={sha256}#app=sha256:{sha256}&holo={holo}`);
+      assert.match(bar.omnibox, /^holo:\/\/[a-z0-9-]+$/);
+
+      // Edit, from the frame's IDE control: the IDE by its label, framed from its own site; the link does not change.
       standIn.asked.length = 0;
-      const first = await page.evaluate(() => window.holospace.edit());
+      const before = await page.evaluate(() => location.href);
+      await page.evaluate(() => document.querySelector("prism-frame").shadowRoot.getElementById("ide").click());
+      await page.waitForFunction(() => window.holospace.ide !== null, null, { timeout: 60_000 });
+      const first = await page.evaluate(async () => { await new Promise((done) => { const t = setInterval(() => { if (window.holospace.ide?.label || window.holospace.ide?.error) { clearInterval(t); done(); } }, 50); }); return window.holospace.ide; });
+      assert.equal(await page.evaluate(() => location.href), before);
       assert.equal(first.error, undefined, JSON.stringify(first));
-      assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
-      assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);
-      const result = await framed();
+      assert.deepEqual([first.label, first.walled, first.origin, first.entry], [standIn.label, true, new URL(ideUrl).origin, `${ideUrl}stand-in/b/${standIn.label.slice(7)}/edit/ide/index.html#host=holospace-ide/1`]);
+      // The IDE takes the window under the bar, as vscode.dev does, with the running app beside it as its live preview
+      // (the window is wider than 900 px): the IDE from the left edge to the divider, the app from there to the right
+      // edge; the bar's control goes back to the app and opens it again.
+      const filled = await page.evaluate(() => { const b = document.getElementById("ide").getBoundingClientRect(); const m = document.getElementById("mount").getBoundingClientRect(); return { open: document.documentElement.classList.contains("ide-open"), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), app: [Math.round(m.left), Math.round(m.right)], view: [innerWidth, innerHeight] }; });
+      assert.deepEqual([filled.open, filled.bottom, filled.left], [true, filled.view[1], 0], JSON.stringify(filled));
+      // The app keeps the frame window's own right gutter (--prism-window-right), at most 16 px.
+      assert.ok(filled.view[0] - filled.app[1] >= 0 && filled.view[0] - filled.app[1] <= 16, JSON.stringify(filled));
+      assert.ok(Math.abs(filled.right - filled.app[0]) <= 1 && filled.app[0] > filled.view[0] / 2, `the app is the preview at the right: ${JSON.stringify(filled)}`);
+      const toggled = await page.evaluate(() => { const control = document.querySelector("prism-frame").shadowRoot.getElementById("ide"); control.click(); const back = document.documentElement.classList.contains("ide-open"); control.click(); return [back, document.documentElement.classList.contains("ide-open")]; });
+      assert.deepEqual(toggled, [false, true]);
+      // What the IDE was answered, read from its own frame (another origin: the page cannot read it, the test can).
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().startsWith(`${ideUrl}stand-in/`)) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame, from its own site");
+      await frame.waitForFunction(() => window.result?.done === true, null, { timeout: 60_000 });
+      const result = await frame.evaluate(() => JSON.parse(JSON.stringify(window.result)));
       assert.equal(result.error, undefined, JSON.stringify(result));
-      // It is handed this app's things by name, and nothing else of the library.
-      assert.deepEqual(result.keys, ["app", "files", "replace", "run", "space", "store", "view"]);
-      assert.equal(result.more, "undefined,undefined,undefined");
-      assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length, from: `${url}fixtures/evaluator-loan.holo` });
-      assert.deepEqual(result.space, { id: opened.app.id, address });
-      // Interface 8: what it saves is in the app's own workspace, through the provider it was handed.
+      // Walled: the page that frames it, and what that page holds, are out of its reach.
+      assert.deepEqual(result.parent, { document: "walled", host: "walled" });
+      // And the browser's own controls: sandboxed without top navigation (it cannot take this page away), and only the
+      // clipboard delegated of the features this page may use.
+      const walls = await page.evaluate(() => { const f = document.getElementById("ide"); return { sandbox: [...f.sandbox].sort(), allow: f.allow }; });
+      assert.deepEqual(walls, { sandbox: ["allow-downloads", "allow-forms", "allow-modals", "allow-popups", "allow-popups-to-escape-sandbox", "allow-same-origin", "allow-scripts"], allow: "clipboard-read; clipboard-write" });
+      // It is told this app and this holospace, with the app's bytes, and nothing else.
+      assert.deepEqual(result.connect.app, { address, name: opened.app.name, from: `${url}fixtures/evaluator-loan.holo`, bytes: holo.length });
+      assert.deepEqual([result.connect.protocol, result.connect.space], ["holospace-ide/1", { id: opened.app.id, address }]);
+      // Interface 8: what it saves is in the app's own workspace, through the channel; its own settings under /prism-ide/.
       assert.equal(result.read, "edited in the IDE");
-      assert.deepEqual(result.bench, ["src"]);
-      // A listed file the first load did not bring is admitted when asked for; one not listed does not exist.
-      assert.equal(result.late, "admitted when it was first asked for");
-      assert.equal(result.missing, 404);
-      assert.ok(!standIn.asked.includes("edit/ide/not-listed.txt"), "a path the listing does not name is never asked of the source");
-      // Interface 7: nothing replaces the running app on a page's word. The holospace judged the bytes itself.
-      assert.deepEqual(result.replace, { replaced: false, reason: "proof.unjudged", judged: { sealed: true, vectors: { passed: 27, total: 27 }, reproved: null, sources: null } });
-      assert.equal(result.altered.replaced, false);
+      assert.deepEqual(result.listed, [["src", 2]], "a folder, as the editor's file-type bits");
+      assert.equal(result.root, 2, "the workspace's root is a folder, so the IDE's Explorer opens it");
+      assert.equal(result.settings, "{}");
+      // The IDE boundary (HK-09): the store, keys, grants and anything the protocol does not name are refused.
+      assert.deepEqual(result.refused, { grants: "ide.refused", store: "ide.refused", key: "ide.refused" });
+      // Interface 7: nothing replaces the running app on the IDE's word. The holospace judged the bytes itself.
+      // The stand-in IDE hands back a holo v5, which carries no proof record: proved again here, it is refused, and nothing is replaced.
+      assert.deepEqual([result.replace.replaced, result.replace.reason, result.replace.judged.sealed, result.replace.judged.vectors, result.replace.judged.reproved.passed], [false, "proof.refused", true, { passed: 27, total: 27 }, false]);
+      assert.match(result.replace.why, /holo v6/);
+      assert.deepEqual([result.altered.replaced, result.altered.judged.sealed], [false, false]);
       assert.match(result.altered.reason, /^holo\./);
-      assert.equal(result.altered.judged.sealed, false);
+      assert.deepEqual(result.tried, { verdict: "verified", handle: "number" });
+      assert.ok(standIn.asked.includes("edit/ide/main.mjs"), "the IDE's files come from its own site");
 
-      // A return visit: the IDE's files come from this browser, and the source is not asked.
+      // Planted: an IDE served from this page's own origin. It would share the page's trust, so it is not opened.
+      await page.evaluate((hash) => { location.hash = hash; }, `app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${url}stand-in-ide/`);
       await page.reload();
       await ready();
-      standIn.asked.length = 0;
-      const again = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([again.error, again.fetched], [undefined, 0], JSON.stringify(again));
-      assert.equal((await framed()).read, "edited in the IDE");
-      assert.deepEqual(standIn.asked, []);
-
-      // Planted: one byte changed in the IDE's files as this browser keeps them. It is not opened.
-      await page.reload();
-      await ready();
-      await page.evaluate(async (key) => {
-        const cache = await caches.open("holospace-ide");
-        const bytes = new Uint8Array(await (await cache.match(key)).arrayBuffer());
-        bytes[10] ^= 1;
-        await cache.put(key, new Response(bytes, { headers: { "content-type": "text/javascript" } }));
-      }, `${url}ide/${standIn.label.slice(7)}/edit/ide/main.mjs`);
-      const refused = await page.evaluate(() => window.holospace.edit());
-      assert.equal(refused.error, "ide.altered", JSON.stringify(refused));
+      const shared = await page.evaluate(() => window.holospace.edit());
+      assert.equal(shared.error, "ide.shared", JSON.stringify(shared));
       assert.equal(await page.evaluate(() => document.getElementById("ide-mount").hidden), true);
-      // Asked again, the true file is fetched afresh and the IDE opens.
-      const afresh = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([afresh.error, afresh.fetched], [undefined, 1], JSON.stringify(afresh));
-      assert.equal((await framed()).done, true);
 
-      // A link that names no IDE gets the page's default, ide.json, and opens the same IDE by its label.
+      // A link that names no IDE gets the page's default, ide.json, and frames the same IDE from its site.
       // Set in the page and reloaded, not goto: the address differs only after the #, and Firefox under Playwright does not
       // report that as a navigation while the IDE's frame is open.
       await page.evaluate((hash) => { location.hash = hash; }, `app=${address}&holo=./fixtures/evaluator-loan.holo`);
@@ -972,14 +1352,18 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "no ide.json, no IDE offered");
       // The test's server answers /ide.json itself (the service worker fetches it, so a page.route would not reach it).
       try {
-      ideDefault = { label: standIn.label, source: `${url}stand-in-ide/`, commit: "0".repeat(40) };
+      ideDefault = { label: standIn.label, source: `${ideUrl}stand-in/`, commit: "0".repeat(40) };
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice?.from, window.holospace.ideChoice?.label, document.getElementById("edit").hidden]), ["ide.json", standIn.label, false]);
       const byDefault = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([byDefault.error, byDefault.label], [undefined, standIn.label], JSON.stringify(byDefault));
-      assert.equal((await framed()).done, true);
-      // The service worker keeps the file with the release it was fetched in: the default changes when the shell's release does.
+      assert.deepEqual([byDefault.error, byDefault.label, byDefault.walled], [undefined, standIn.label, true], JSON.stringify(byDefault));
+      // The page asks for ide.json fresh, and the service worker answers it from the site: a new pin is the next load's,
+      // within the same release of the shell, and a site that drops it offers none.
+      ideDefault = null;
+      await page.reload();
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "the pin the site dropped is still offered");
       // (A default that is not a label is no default: test/ide.test.mjs.)
       } finally { ideDefault = null; }
 
@@ -991,6 +1375,33 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, window.holospace.verdict]), ["app.altered", null, null]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// The frame's address bar opens another app in its own holospace by the name the Prism index gives it, its SHA-256.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app named by its SHA-256 opens in its holospace under its BLAKE3 label, and other bytes are refused`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/Calculator.v6.holo")));
+      const sha = createHash("sha256").update(holo).digest("hex");
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // As the frame's address bar opens it: the link it fills in (frame/mount.mjs).
+      await page.goto(`${url}space.html?open=${sha}#app=sha256:${sha}&holo=${encodeURIComponent(`${url}fixtures/Calculator.v6.holo`)}`);
+      await ready();
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, address: window.holospace.app?.address, hash: location.hash, frame: document.querySelector("prism-frame")?.getAttribute("verdict") }));
+      const label = standIn.labelOf(holo);
+      assert.deepEqual([opened.error, opened.verdict, opened.address, opened.frame], [null, "verified", label, "good"]);
+      assert.equal(new URLSearchParams(opened.hash.slice(1)).get("app"), label, "the link names the app by its BLAKE3 label");
+      // A SHA-256 name with another app's bytes: refused, nothing runs.
+      await page.goto(`${url}space.html?open=${"ab".repeat(32)}#app=sha256:${"ab".repeat(32)}&holo=${encodeURIComponent(`${url}fixtures/Calculator.v6.holo`)}`);
+      await ready();
+      assert.deepEqual(await page.evaluate(() => [window.holospace.error, window.holospace.app, document.querySelector("prism-frame")?.getAttribute("verdict")]), ["app.altered", null, "bad"]);
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
@@ -1162,7 +1573,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     const { labelOf } = await import("../store.mjs");
     const library = JSON.parse(await readFile(join(root, "library.json"), "utf8"));
     assert.equal(library.schema, "holospace/library/1");
-    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
+    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
     for (const file of library.files) {
       const bytes = new Uint8Array(await readFile(join(root, file.path)));
       assert.deepEqual([labelOf(bytes), bytes.length], [file.blake3, file.size], file.path);
@@ -1178,7 +1589,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.library !== undefined);
       const result = await page.evaluate(async () => {
         const enc = new TextEncoder();
-        const holospace = await window.library.openHolospace();
+        const holospace = (window.opened = await window.library.openHolospace());
         const files = holospace.workspace("carried");
         await files.writeFiles({ "src/A.lex.tex": enc.encode("a"), "lexlean.toml": enc.encode("t") });
         const provider = holospace.workbench(files);
@@ -1191,6 +1602,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // An editor extension's own storage, written with no grant and untrusted; and the planted undeclared request.
       assert.deepEqual(result.extension, { answer: "allow", place: "storage", line: "write yes no no yes no tab yes" });
       assert.equal(result.undeclared, "deny");
+      // An app that keeps a session runs as a container here too: its worker's one file is among the carried ones.
+      const session = await page.evaluate(async () => {
+        // The same library: a second one in this tab would only read, the first holding the store's lock.
+        const holospace = window.opened;
+        const bytes = new Uint8Array(await (await fetch("/fixtures/SessionProbe.holo")).arrayBuffer());
+        const opened = await holospace.open(bytes);
+        const app = await holospace.app({ address: window.library.labelOf(bytes) });
+        const container = await holospace.contain({ bytes, opened, space: app.space });
+        return { stateful: container.stateful, a: await container.step("ab"), b: await container.step("c") };
+      });
+      assert.deepEqual(session, { stateful: true, a: ["hex:00000001", "ab"], b: ["hex:00000002", "abc"] });
       // The store's worker came from the carried files too: nothing the page asked for was missing.
       assert.deepEqual(missing.filter((path) => path !== "/favicon.ico"), []);
       assert.deepEqual(errors, []);
@@ -1347,6 +1769,587 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const fromList = await page.evaluate(() => window.holospace.opened);
       assert.equal(fromList.verdict, "verified", registry.apps[0].name);
       assert.equal(fromList.admitted.checked, `sha256:${registry.apps[0].sha256}`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// A holo built here and at no address a page can fetch: the link names it, the person gives the file.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: with no address in the link, the page takes the app's file from the person, refuses another, and sizes the View to its page`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const file = join(root, "fixtures/evaluator-loan.holo");
+      const address = standIn.labelOf(new Uint8Array(await readFile(file)));
+      await page.goto(`${url}space.html#app=${address}`);
+      await page.waitForFunction(() => !document.getElementById("choose").hidden, null, { timeout: 60_000 });
+      // Another app's file is refused by name, and the page goes on waiting.
+      await page.setInputFiles("#pick", join(root, "fixtures/Calculator.holo"));
+      await page.waitForFunction(() => /not the app this link names/.test(document.getElementById("verdict").textContent), null, { timeout: 20_000 });
+      assert.equal(await page.evaluate(() => [window.holospace.ready, document.getElementById("choose").hidden].join()), "false,false");
+      // The app's own file opens it, judged as ever.
+      await page.setInputFiles("#pick", file);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const seen = await page.evaluate(() => ({ verdict: window.holospace.verdict, name: document.getElementById("name").textContent, title: document.title, chosen: document.getElementById("choose").hidden, about: document.getElementById("about").hidden, status: document.getElementById("verdict").textContent }));
+      assert.deepEqual([seen.verdict, seen.chosen, seen.about], ["verified", true, false]);
+      assert.equal(seen.name, seen.title);
+      assert.notEqual(seen.name, "A holospace");
+      assert.match(seen.status, /^Verified: \d+ of \d+ /);
+      // The View's page says its height, and the frame is given it. Waited for as the page says it: framed, the frame
+      // fills the window whatever height it is given, so its drawn height says nothing about the page's.
+      await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 240, null, { timeout: 20_000 });
+      const height = await page.evaluate(() => parseInt(document.getElementById("view").style.height, 10));
+      assert.ok(height > 240 && height < 4000, `the frame is ${height} px`);
+      // Framed, the app is the screen: its frame fills the frame's window, edge to edge under the bar.
+      const filled = await page.evaluate(() => ({ framed: document.documentElement.classList.contains("framed"), bottom: Math.round(document.getElementById("view").getBoundingClientRect().bottom), window: Math.round(innerHeight - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--prism-window-bottom")) || 0)) }));
+      if (filled.framed) assert.ok(Math.abs(filled.bottom - filled.window) <= 1, JSON.stringify(filled));
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// An app that keeps a session, on the host page: a container on the session engine, its worker loading
+// the package's reader, and its state rebuilt from its steps after a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app that keeps a session runs as a container on the page, and a reload takes up where it was`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/SessionProbe.holo"))));
+      const n = (count) => "hex:" + count.toString(16).padStart(8, "0");
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/SessionProbe.holo`);
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      await ready();
+      const first = await page.evaluate(async () => ({ error: window.holospace.error, container: window.holospace.container, a: await window.holospace.ask("ab"), b: await window.holospace.ask("c") }));
+      assert.equal(first.error, null);
+      assert.deepEqual([first.container.recovered, first.a, first.b], [false, [n(1), "ab"], [n(2), "abc"]]);
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)));
+      await page.reload();
+      await ready();
+      const again = await page.evaluate(async () => ({ container: window.holospace.container, c: await window.holospace.ask("d") }));
+      assert.deepEqual([again.container.recovered, again.container.lost, again.c], [true, null, [n(3), "abcd"]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// A machine-backed app: holo-linux's own code names Alpine by the label of its machine record (machine-app.mjs). The
+// holospace verifies the app, fetches every part of the machine by its label, resumes it, and answers the app's View
+// from it; a part whose bytes are not its label is refused. Needs machine/dist (npm run machine).
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app whose code names a machine runs it in its holospace, and its View is answered by Alpine`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
+      const opened = Date.now();
+      // holo-linux names a catalog of machines; #os=alpine opens its Alpine Linux without the picker.
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&os=alpine`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 120_000 });
+      const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine, os: window.holospace.os }));
+      assert.equal(state.error, null);
+      assert.equal(state.verdict, "verified");
+      assert.equal(state.os?.id, "alpine", "the link's #os picked the catalog's Alpine Linux");
+      // The machine that runs is the one the catalog names for it (released, so not necessarily this run's build).
+      assert.equal(state.machine?.name, state.os.machine, "the machine that runs is the one the catalog names");
+      assert.equal(state.machine.arch, "x86_64");
+      // By name: only the manifest and the hot pack before it runs; the rest arrives as it is reached.
+      assert.equal(state.machine.byName, true, "the machine was resumed by name");
+      console.log(`# ${name}: holo-linux verified and its Alpine running ${Date.now() - opened} ms after the page was opened (machine: fetch ${state.machine.fetchMs}, emulator ${state.machine.loadMs}, hot pack and resume ${state.machine.resumeMs}; hot pack ${(state.machine.hotBytes / 1e6).toFixed(1)} MB)`);
+
+      // The View's requests reach the machine: a command line in, what it printed out.
+      const asked = Date.now();
+      const release = await page.evaluate(() => window.holospace.ask("cat /etc/alpine-release; uname -m; echo sum=$((40+2))"));
+      assert.equal(release, "3.24.4\nx86_64\nsum=42");
+      console.log(`# ${name}: the app's first command answered by Alpine in ${Date.now() - asked} ms`);
+      const kept = await page.evaluate(async () => { await window.holospace.ask("echo kept-$((6*7)) > /root/kept.txt"); return window.holospace.ask("cat /root/kept.txt"); });
+      assert.equal(kept, "kept-42", "the machine keeps what an earlier command did");
+      const lazy = await page.evaluate(() => window.holospace.machineStatus());
+      console.log(`# ${name}: after the session: ${lazy.demanded} pieces fetched on demand (${(lazy.demandedBytes / 1e6).toFixed(1)} MB), ${(lazy.streamedBytes / 1e6).toFixed(1)} MB streamed, ${lazy.absent} RAM pages still absent`);
+
+      // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
+      const view = page.frameLocator("#view");
+      await view.locator("#request").fill("apk --version");
+      await view.locator("#submit").click();
+      await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
+
+      // The machine's console (window.holospace.terminal): keys written to it reach Alpine's tty, and what Alpine
+      // prints comes back as it is.
+      const console_ = await page.evaluate(async () => {
+        let seen = "";
+        const session = window.holospace.terminal((text) => { seen += text; });
+        await session.write("echo console-$((7*6))\r");
+        for (let i = 0; i < 400 && !/console-42\r?\n/.test(seen); i++) await new Promise((done) => setTimeout(done, 25));
+        session.close();
+        return { seen };
+      });
+      assert.match(console_.seen, /console-42\r?\n/, "a key written to the console is answered by Alpine's shell");
+
+      // The machine's network (machine-net.mjs): Alpine's own apk installs a package over it, from the
+      // machine's BLAKE3-named mirror, and the package runs.
+      const installed = Date.now();
+      const apk = await page.evaluate(async () => {
+        let seen = "";
+        const session = window.holospace.terminal((text) => { seen += text; });
+        await session.write("apk add htop >/dev/null 2>&1; echo apk-$?; htop --version | head -1\r");
+        for (let i = 0; i < 7200 && !/apk-\d+[\s\S]*htop[^\n]*\n|apk-[1-9]/.test(seen); i++) await new Promise((done) => setTimeout(done, 50));
+        session.close();
+        return { seen: seen.slice(-300), net: (await window.holospace.machineStatus()).net };
+      });
+      assert.match(apk.seen, /apk-0\r?\nhtop 3\.[^\n]*\n/, JSON.stringify(apk));
+      assert.ok(apk.net.fromMirror > 0, "the packages came from the mirror");
+      console.log(`# ${name}: apk add htop over the machine's network in ${Date.now() - installed} ms (${JSON.stringify(apk.net)})`);
+
+      // A part that is not its label is refused, and nothing runs: here the machine this shell built, from its own dist.
+      const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
+      const refused = await page.evaluate(async (name) => {
+        const { fetchMachine } = await import("./machine-app.mjs");
+        const from = new URL("./machine/dist/kappa/", location.href).href;
+        const fetchBytes = async (at) => { const bytes = new Uint8Array(await (await fetch(at)).arrayBuffer()); if (bytes.length > 1000) bytes[bytes.length >> 1] ^= 1; return bytes; };
+        try { await fetchMachine(name, { from, fetchBytes }); return null; } catch (error) { return error.code; }
+      }, built);
+      assert.equal(refused, "machine.altered");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: once another build replaces the app, the frame names that build, not the first`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const first = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const next = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${first}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const fingerprint = () => page.evaluate(() => document.querySelector("prism-frame").getAttribute("fingerprint"));
+      assert.equal(await fingerprint(), first.slice(7));
+      const answer = await page.evaluate(async () => { const r = await window.holospace.replace(new Uint8Array(await (await fetch("./fixtures/template.proof.holo")).arrayBuffer())); return [r.replaced, r.label, r.reason ?? null, r.why ?? null]; });
+      assert.deepEqual(answer.slice(0, 2), [true, next], JSON.stringify(answer));
+      assert.equal(await fingerprint(), next.slice(7));
+    } finally { await browser.close(); }
+  });
+}
+
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const result = await page.evaluate(async () => {
+        const bytesOf = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+        const started = performance.now();
+        const proved = await window.holospace.replace(await bytesOf("./fixtures/template.proof.holo"));
+        const ms = performance.now() - started;
+        const unproved = await window.holospace.replace(await bytesOf("./fixtures/loan.v6.holo"));
+        const altered = await bytesOf("./fixtures/template.proof.holo");
+        altered[altered.length >> 1] ^= 1;
+        const broken = await window.holospace.replace(altered);
+        return { proved: { replaced: proved.replaced, label: proved.label, theorems: proved.judged.reproved?.theorems?.map((t) => t.status) }, ms, unproved: [unproved.replaced, unproved.reason], broken: [broken.replaced, broken.reason], status: document.getElementById("container").textContent };
+      });
+      assert.deepEqual(result.proved, { replaced: true, label: address, theorems: ["proved", "proved"] }, JSON.stringify(result));
+      assert.deepEqual(result.unproved, [false, "proof.refused"]);
+      assert.equal(result.broken[0], false);
+      assert.match(result.status, /^Replaced by the build/);
+      console.log(`# ${name}: a build re-proved by Lean's kernel and swapped in, ${Math.round(result.ms)} ms including the kernel's first opening`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Preview diagnostics (Phase 1.5): the View's own exceptions, rejections and console errors reach the page as typed
+// view-error events, in order, heard from the View's frame alone; with exceptions only, console.error is not told.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: preview diagnostics: a View's exception, rejection and console error reach the page as three view-error events in order, and a forged one is not heard`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      const viewErrors = (target) => target.evaluate(() => window.holospace.events.filter((event) => event.type === "view-error"));
+      const viewOf = async (target) => (await target.$("#view")).contentFrame();
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
+      assert.deepEqual(await page.evaluate(() => window.holospace.events.map((event) => [event.type, event.label])), [["ready", address]]);
+      const view = await viewOf(page);
+      await view.evaluate(() => {
+        setTimeout(() => { throw new Error("thrown by the View"); }, 0);
+        setTimeout(() => { Promise.reject(new Error("rejected by the View")); }, 40);
+        setTimeout(() => { console.error("logged by the View", 42); }, 80);
+      });
+      await page.waitForFunction(() => window.holospace.events.filter((event) => event.type === "view-error").length >= 3, null, { timeout: 20_000 });
+      const told = await viewErrors(page);
+      assert.deepEqual(told.map((event) => event.kind), ["uncaught-exception", "unhandled-rejection", "console-error"], JSON.stringify(told));
+      // WebKit mutes every uncaught exception in a frame with an opaque origin to "Script error.", with no error object,
+      // whatever script threw it (the View's own inline and module scripts as well): the kind and the order are still
+      // told there, the text and stack are not. Rejections and console errors are told in full in every engine.
+      const muted = name === "webkit";
+      assert.deepEqual(told.map((event) => event.message), [muted ? "Script error." : "Error: thrown by the View", "Error: rejected by the View", "logged by the View 42"]);
+      assert.ok(told.every((event) => event.path === "index.html"), JSON.stringify(told.map((event) => event.path)));
+      assert.deepEqual(told.map((event) => typeof event.stack), [muted ? "undefined" : "string", "string", "undefined"], "a thrown or rejected error carries its stack");
+      // The page itself and another frame on it say they are the View: neither is heard.
+      await page.evaluate(() => new Promise((done) => {
+        const forged = { kind: "uncaught-exception", message: "forged", path: "index.html" };
+        window.postMessage({ holospaceViewError: { ...forged, message: "forged by the page" } }, "*");
+        const other = document.createElement("iframe");
+        other.setAttribute("sandbox", "allow-scripts");
+        addEventListener("message", (event) => { if (event.source === other.contentWindow && event.data?.forgedAll === true) done(); });
+        other.srcdoc = `<script>parent.postMessage({ holospaceViewError: ${JSON.stringify({ ...forged, message: "forged by another frame" })} }, "*"); parent.postMessage({ forgedAll: true }, "*");<\/script>`;
+        document.body.append(other);
+      }));
+      // One more from the View itself, after the forgeries: once it is heard, everything sent before it was weighed.
+      await view.evaluate(() => console.error("after the forgeries"));
+      await page.waitForFunction(() => window.holospace.events.filter((event) => event.type === "view-error").length >= 4, null, { timeout: 20_000 });
+      const all = await viewErrors(page);
+      assert.deepEqual(all.map((event) => event.message), [...told.map((event) => event.message), "after the forgeries"]);
+
+      // Exceptions only: the View's console.error is not told, its exceptions are.
+      const quiet = await browser.newPage();
+      await quiet.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo&view-errors=exceptions-only`);
+      await quiet.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
+      const quietView = await viewOf(quiet);
+      for (const round of [1, 2]) {
+        await quietView.evaluate((n) => { console.error(`not told ${n}`); setTimeout(() => { throw new Error(`told ${n}`); }, 0); }, round);
+        await quiet.waitForFunction((n) => window.holospace.events.filter((event) => event.type === "view-error").length >= n, round, { timeout: 20_000 });
+      }
+      assert.deepEqual((await viewErrors(quiet)).map((event) => [event.kind, event.message]), [1, 2].map((n) => ["uncaught-exception", muted ? "Script error." : `Error: told ${n}`]));
+    } finally { await browser.close(); }
+  });
+}
+
+// Preview events (Phase 1.5), as an embedding host hears them: ready, then one replace after a build proved here and
+// one kept, with its reason, for each build refused, in order and only after each is decided; and reload mounts the
+// View again from the build that runs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: preview events: a host is told ready, replace once after a proved build, kept with its reason after a refused one, and reload mounts the View again`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const proved = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+      const address = standIn.labelOf(proved);
+      const unproved = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const altered = proved.slice();
+      altered[altered.length >> 1] ^= 1;
+      // The host: a page of this origin that frames the holospace embedded and keeps what it is told, from that frame only.
+      await page.goto(`${url}other-page.html`);
+      await page.evaluate((src) => {
+        window.told = [];
+        const space = document.createElement("iframe");
+        space.id = "space";
+        space.style.cssText = "width: 900px; height: 700px";
+        addEventListener("message", (event) => { if (event.source === space.contentWindow && event.data?.holospaceEvent) window.told.push(event.data.holospaceEvent); });
+        space.src = src;
+        document.body.append(space);
+      }, `${url}space.html#app=${address}&holo=./fixtures/template.proof.holo&embed=1`);
+      await page.waitForFunction(() => window.told.some((event) => event.type === "ready"), null, { timeout: 60_000 }).catch(async (error) => {
+        // What the host was told and what the holospace says, so a timeout says where it stopped.
+        const at = await (await page.$("#space")).contentFrame();
+        const seen = await at.evaluate(() => ({ error: window.holospace?.error, verdict: document.getElementById("verdict")?.textContent })).catch(() => null);
+        throw Object.assign(error, { message: `${error.message}
+told: ${JSON.stringify(await page.evaluate(() => window.told))}
+holospace: ${JSON.stringify(seen)}` });
+      });
+      const space = await (await page.$("#space")).contentFrame();
+      await space.waitForFunction(() => window.holospace?.shown === true, null, { timeout: 60_000 });
+      const answers = await space.evaluate(async (alteredBytes) => {
+        const bytesOf = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+        const one = await window.holospace.replace(await bytesOf("./fixtures/template.proof.holo"));
+        const two = await window.holospace.replace(await bytesOf("./fixtures/loan.v6.holo"));
+        const three = await window.holospace.replace(new Uint8Array(alteredBytes));
+        return [one, two, three].map((answer) => [answer.replaced, answer.reason ?? null]);
+      }, [...altered]);
+      assert.deepEqual(answers, [[true, null], [false, "proof.refused"], [false, "holo.blocked"]]);
+      await page.waitForFunction(() => window.told.filter((event) => event.type !== "view-error").length >= 4, null, { timeout: 20_000 });
+      const decisions = (await page.evaluate(() => window.told)).filter((event) => event.type !== "view-error");
+      const said = decisions.map((event) => [event.type, event.label ?? null, event.from ?? null, event.to ?? null, event.reason ?? null]);
+      assert.deepEqual(said, [
+        ["ready", address, null, null, null],
+        ["replace", null, address, address, null],
+        ["kept", unproved, null, null, "proof.refused"],
+        ["kept", standIn.labelOf(altered), null, null, "holo.blocked"],
+      ], JSON.stringify(decisions));
+      // What the host is told is what the page told itself, in the same order.
+      assert.deepEqual(await space.evaluate(() => window.holospace.events.filter((event) => event.type !== "view-error")), decisions);
+
+      // Reload: the View is mounted again, a new page in the same frame, from the build that runs.
+      const view = await (await space.$("#view")).contentFrame();
+      await view.evaluate(() => { window.marked = true; });
+      assert.deepEqual(await space.evaluate(() => window.holospace.reload()), { label: address });
+      assert.equal(await view.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
+      // Asked by the host, from the framing window.
+      await view.evaluate(() => { window.marked = true; });
+      await page.evaluate(() => document.getElementById("space").contentWindow.postMessage({ holospaceHostReload: true }, "*"));
+      await view.waitForFunction(() => window.marked === undefined && document.body?.childElementCount > 0, null, { timeout: 20_000 });
+      // The remounted View's errors still reach the host.
+      await view.evaluate(() => console.error("after the reload"));
+      await page.waitForFunction(() => window.told.some((event) => event.type === "view-error" && event.message === "after the reload"), null, { timeout: 20_000 });
+      assert.equal((await page.evaluate(() => window.told)).filter((event) => event.type === "replace").length, 1, "replace was told once, for the one build that replaced the app");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Pull: an app bundle from a Prism store, by its label; the holo it names runs, its model goes into the workspace.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app bundle pulled from a store by its label opens verified with its model in the workspace, and an altered object is refused`, async () => {
+    const enc = new TextEncoder();
+    const put = (bytes) => { const label = standIn.labelOf(bytes); storeObjects.set(label.slice(7), bytes); return label; };
+    const holo = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+    const model = { "lexlean.toml": enc.encode('[package]\nname = "pulled"\n'), "src/Contract.lex.tex": enc.encode("\\begin{lexlean}{Contract}") };
+    const manifest = { schema: "prism/app-bundle/1", starter: null, entry: "src/Contract.lex.tex", model: Object.fromEntries(Object.entries(model).map(([path, bytes]) => [path, put(bytes)])), built: { kind: "holo", holo: put(holo), address: standIn.labelOf(holo), semanticId: null } };
+    const bundle = put(enc.encode(JSON.stringify(manifest)));
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      await page.goto(`${url}space.html#bundle=${bundle}&from=${url}store/`);
+      await ready();
+      const seen = await page.evaluate(async () => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app?.address, pulled: window.holospace.pulled }));
+      assert.deepEqual(seen, { error: null, verdict: "verified", app: standIn.labelOf(holo), pulled: { bundle, files: 2 } });
+      // Planted: one model file altered in the store. Nothing of the bundle is taken.
+      const fileLabel = manifest.model["src/Contract.lex.tex"].slice(7);
+      const kept = storeObjects.get(fileLabel);
+      storeObjects.set(fileLabel, enc.encode("something else"));
+      const fresh = await browser.newPage();
+      await fresh.goto(`${url}space.html#bundle=${bundle}&from=${url}store/`);
+      await fresh.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal(await fresh.evaluate(() => window.holospace.error), "bundle.altered");
+      storeObjects.set(fileLabel, kept);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// A holo link: holo://blake3:<hex>?from=<store>, resolved over the stores it names and, once learned, by the label alone.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: a holo link opens its app from the store it names, takes only the label's bytes, and the label alone opens it again`, async () => {
+    const holo = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+    const label = standIn.labelOf(holo);
+    storeObjects.set(label.slice(7), holo);
+    const browser = await playwright[name].launch();
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const seen = (p) => p.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app?.address, store: window.holospace.store }));
+      await page.goto(`${url}space.html#holo://${label}?from=${url}store/`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.deepEqual(await seen(page), { error: null, verdict: "verified", app: label, store: `${url}store/` });
+      // The store is learned: in this browser the label alone opens the app.
+      const again = await context.newPage();
+      await again.goto(`${url}space.html#holo://${label}`);
+      await again.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal((await seen(again)).verdict, "verified");
+      // Other bytes under the label are never taken, and a link of another form is refused by name.
+      storeObjects.set(label.slice(7), new TextEncoder().encode("other bytes"));
+      const forged = await (await browser.newContext()).newPage();
+      await forged.goto(`${url}space.html#holo://${label}?from=${url}store/`);
+      await forged.waitForFunction(() => !document.getElementById("choose").hidden, null, { timeout: 60_000 });
+      assert.match(await forged.evaluate(() => document.getElementById("verdict").textContent), /None of the 1 stores asked holds/);
+      const bad = await (await browser.newContext()).newPage();
+      await bad.goto(`${url}space.html#holo://sha256:${label.slice(7)}`);
+      await bad.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      assert.equal(await bad.evaluate(() => window.holospace.error), "holo.link");
+      assert.deepEqual(errors, []);
+    } finally {
+      storeObjects.set(label.slice(7), holo);
+      await browser.close();
+    }
+  });
+}
+
+// One origin per holospace, on a local stand-in for the owner's domain: every name under "localhost" is this
+// machine, as a wildcard domain's subdomains are one host. The browser then keeps each holospace's storage apart.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: with a domain set, a holospace opens at its app's own origin, refuses another app there, and keeps its storage from other holospaces`, async () => {
+    const { hostOf } = await import("../origin.mjs");
+    const loan = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+    const calculator = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/Calculator.v5.holo"))));
+    const port = new URL(url).port;
+    originSetting = { domain: "localhost" };
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const ready = (target) => target.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // From the shell's own origin, the page goes to the app's.
+      await page.goto(`http://localhost:${port}/space.html#app=${loan}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForURL((at) => at.hostname === hostOf(loan, "localhost"), { timeout: 30_000 });
+      await ready(page);
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, origin: window.holospace.origin }));
+      assert.deepEqual(opened, { error: null, verdict: "verified", origin: `http://${hostOf(loan, "localhost")}:${port}` });
+      await page.evaluate(() => localStorage.setItem("mine", "the loan app's"));
+      // Planted: another app's link at this holospace's origin. Refused; nothing of it opens here.
+      const other = await browser.newPage();
+      await other.goto(`http://${hostOf(loan, "localhost")}:${port}/space.html#app=${calculator}&holo=./fixtures/Calculator.v5.holo`);
+      await ready(other);
+      assert.deepEqual(await other.evaluate(() => [window.holospace.error, window.holospace.verdict]), ["app.origin", null]);
+      // Another app's holospace is another origin: what the first keeps is not there.
+      const second = await browser.newPage();
+      await second.goto(`http://localhost:${port}/space.html#app=${calculator}&holo=./fixtures/Calculator.v5.holo`);
+      await second.waitForURL((at) => at.hostname === hostOf(calculator, "localhost"), { timeout: 30_000 });
+      await ready(second);
+      assert.deepEqual(await second.evaluate(() => [window.holospace.verdict, localStorage.getItem("mine"), location.origin === window.holospace.origin]), ["verified", null, true]);
+      assert.deepEqual(errors, []);
+    } finally { originSetting = null; await browser.close(); }
+  });
+}
+
+// The frame's theme. The frame marks the page's <html>; an app's page is sealed off and cannot see that, so it is told
+// (view.mjs, serveTheme), and it says back which theme it shows.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app's page is told the frame's theme, and immersive's photo shows only behind a page that takes it`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await (await browser.newContext({ colorScheme: "light" })).newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo"))));
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true && document.documentElement.classList.contains("framed"), null, { timeout: 60_000 });
+      // The frame's own marks, set as the frame sets them.
+      const mark = (theme) => page.evaluate((to) => { const marks = document.documentElement.classList; marks.toggle("dark", to !== "light"); marks.toggle("immersive", to === "immersive"); }, theme);
+      const seen = () => page.evaluate(() => ({ themed: document.getElementById("view").dataset.themed ?? null, mount: getComputedStyle(document.getElementById("mount")).backgroundColor, ground: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme }));
+      const clear = "rgba(0, 0, 0, 0)";
+      // The page under the frame follows the frame, whatever the system prefers (here: light).
+      await mark("dark");
+      assert.deepEqual([(await seen()).ground, (await seen()).scheme], ["rgb(21, 19, 18)", "dark"]);
+      await mark("light");
+      assert.deepEqual([(await seen()).ground, (await seen()).scheme], ["rgb(243, 243, 238)", "light"]);
+      // A page that takes no theme says nothing, and keeps the ground it was given under immersive.
+      await mark("immersive");
+      await page.waitForTimeout(300);
+      const plain = await seen();
+      assert.equal(plain.themed, null);
+      assert.notEqual(plain.mount, clear);
+      // A page that takes the theme marks its own root, as a page of prism-code's design system does.
+      await page.evaluate(async () => {
+        const { viewDocument } = await import("./view.mjs");
+        const taking = "<!doctype html><html><head><script>addEventListener('message', (event) => { const theme = event.data && event.data.holospaceTheme; if (typeof theme !== 'string') return; const marks = document.documentElement.classList; marks.toggle('light', theme === 'light'); marks.toggle('dark', theme !== 'light'); marks.toggle('immersive', theme === 'immersive'); });</script></head><body>a page that takes the theme</body></html>";
+        document.getElementById("view").srcdoc = viewDocument({ entry: "index.html", files: { "index.html": taking } });
+      });
+      const shows = (theme) => page.waitForFunction((want) => document.getElementById("view").dataset.themed === want, theme, { timeout: 20_000 });
+      // Told as it loads, with no change of theme to prompt it; immersive's photo is let through behind it.
+      await shows("immersive");
+      assert.equal((await seen()).mount, clear);
+      const inside = () => page.frames().find((frame) => frame.url().startsWith("about:srcdoc")).evaluate(() => document.documentElement.className);
+      assert.equal(await inside(), "dark immersive");
+      // And on every change.
+      await mark("light");
+      await shows("light");
+      assert.equal(await inside(), "light");
+      assert.notEqual((await seen()).mount, clear);
+      await mark("dark");
+      await shows("dark");
+      assert.equal(await inside(), "dark");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Opening an app seen before: labels by the pinned WebAssembly hasher, and a verdict receipt sealed with a key
+// this origin keeps in IndexedDB, used on the next page and refused when the store's copy is changed.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: the library hashes with WebAssembly, and a verdict receipt sealed in IndexedDB stands in for an app's vectors on the next page`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const visit = async () => {
+        await page.goto(`${url}other-page.html`);
+        await page.waitForFunction(() => window.library !== undefined);
+        return page.evaluate(async () => {
+          const h = await window.library.openHolospace({ receipt: true });
+          const bytes = new Uint8Array(await (await fetch("./fixtures/loan.v6.holo")).arrayBuffer());
+          const opened = await h.open(bytes, { receipt: true });
+          const step = await h.run(opened).step(new TextDecoder().decode(opened.vectors[0].request));
+          return { hashing: h.hashing(), build: h.build, verdict: opened.verdict, receipt: opened.receipt, from: opened.replayedFrom, step, want: new TextDecoder().decode(opened.vectors[0].response), durable: h.store.durable };
+        });
+      };
+      const first = await visit();
+      assert.equal(first.hashing, "wasm");
+      assert.match(first.build, /^blake3:[0-9a-f]{64}$/);
+      assert.deepEqual([first.verdict, first.receipt, first.from, first.step], ["verified", "written", "vectors", [first.want]]);
+      const second = await visit();
+      // A store that keeps nothing across a page (WebKit under this tool, with no service worker) has no receipt to find.
+      if (!second.durable || (name === "webkit" && second.receipt === "written")) console.log(`# ${name}: the receipt was not there on the next page: ${second.receipt}`);
+      else assert.deepEqual([second.verdict, second.receipt, second.from, second.step], ["verified", "used", "receipt", [first.want]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+
+  // The whole loop, with Prism IDE itself: an app built before Lean's toolchain moved (fixtures/old-toolchain, the
+  // template's own app as published, a v4 holo with its model beside it) is opened, LexLean says its toolchain is not
+  // the one it pins, the IDE moves it there, its theorem is proved in the tab, a rule is edited, the build is proved
+  // again by the holospace, which starts it as the app's container, and the running app answers by the edited rule.
+  test(`${name}: an app made before the toolchain moved is edited in Prism IDE, proved, built and run in its holospace`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await (await browser.newContext()).newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const holo = await readFile(join(root, "fixtures/old-toolchain/app.holo"));
+      const sha256 = createHash("sha256").update(holo).digest("hex");
+      const ide = `&ide=${realIde.label}&source=${ideUrl}real/`;
+      await page.goto(`${url}space.html#app=sha256:${sha256}&holo=./fixtures/old-toolchain/app.holo${ide}`);
+      await page.waitForFunction(() => window.holospace?.ready === true || window.holospace?.error, null, { timeout: 120000 });
+      assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
+      const ask = () => page.evaluate(async () => (await window.holospace.ask("x")).map((b) => (typeof b === "string" ? b : new TextDecoder().decode(b))).join(""));
+      assert.equal(await ask(), "invalid request");
+
+      const opened = await page.evaluate(() => window.holospace.edit());
+      assert.equal(opened.label, realIde.label, JSON.stringify(opened));
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().includes("/edit/ide/")) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame");
+      await frame.waitForFunction(() => window.prismModel?.ready === true, null, { timeout: 240000 });
+
+      // LexLean refuses the old toolchain on lexlean.toml, which the Explorer then lists, and the move is offered.
+      const first = await frame.evaluate(() => ({ codes: window.prismModel.last.diagnostics.map((d) => d.code), to: window.prismModel.toolchain?.to ?? null, shown: window.prismModel.shown ?? [], offered: document.getElementById("moveToolchain")?.hidden === false }));
+      assert.deepEqual(first, { codes: ["LLC0101"], to: "leanprover/lean4:v4.32.2", shown: ["lexlean.toml"], offered: true });
+      assert.deepEqual(await frame.evaluate(() => window.prismModel.moveToolchain()), ["lean-toolchain", "lexlean.lock", "lexlean.toml"]);
+      await frame.waitForFunction(() => window.prismModel.last?.success === true && window.prismModel.proof?.total > 0 && window.prismModel.proof.proved === window.prismModel.proof.total, null, { timeout: 300000 });
+
+      // The edit: the answer to a request that is not 384 bytes, and the examples that say it.
+      await frame.evaluate(() => {
+        const m = window.prismModel;
+        m.setText(m.text().replaceAll('(prim utf8_encode "invalid request" : Bytes)', '(prim utf8_encode "bad request" : Bytes)').replaceAll("response := 0x696e76616c69642072657175657374}", "response := 0x6261642072657175657374}"));
+      });
+      // The app is asked once after each build the holospace takes, not on a timer: every request is a fresh instance
+      // of the guest, and asking every half second until the build landed kept hundreds of instances' memory waiting
+      // for collection, which ran Chromium out of WebAssembly memory on CI.
+      const deadline = Date.now() + 300000;
+      for (let seen = 0; ; ) {
+        const timeout = deadline - Date.now();
+        assert.ok(timeout > 0, `the running app never answered by the edited rule: ${JSON.stringify(await page.evaluate(() => window.holospace.replaced))}`);
+        await page.waitForFunction((count) => window.holospace.replaced.length > count, seen, { timeout });
+        seen = await page.evaluate(() => window.holospace.replaced.length);
+        if ((await ask()) === "bad request") break;
+      }
+      const replaced = await page.evaluate(() => window.holospace.replaced.map((r) => ({ replaced: r.replaced, started: r.started === true, proved: r.judged?.reproved?.passed === true })));
+      assert.ok(replaced.every((r) => r.replaced && r.proved), JSON.stringify(replaced));
+      assert.deepEqual(replaced.filter((r) => r.started).length, 1, "one container is started, and later builds replace inside it");
+      assert.equal(await page.evaluate(() => window.holospace.container?.started), "replace");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

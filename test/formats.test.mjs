@@ -67,20 +67,25 @@ test("bytes of no known kind are unknown, and blocked", async () => {
   }
 });
 
-test("a holo that carries signed statements is blocked, because no reader can judge them; the same app unsigned runs", async () => {
+// Calculator.v5.signed.holo is prism-code's own test input: two statements whose "signatures" are placeholder bytes,
+// naming a key "placeholder". They are judged now (signatures.mjs, test/signatures.test.mjs), and refused.
+test("a holo whose signed statements do not verify is blocked; the same app unsigned runs", async () => {
   const signed = await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels);
   assert.ok(signed.attestations > 0);
   // Everything else about it holds: only the signature keeps it from running.
-  assert.deepEqual(signed.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "unjudged" });
-  assert.deepEqual([signed.verdict, signed.error, signed.dispatch, signed.view], ["blocked", "signature.unjudged", null, null]);
+  assert.deepEqual(signed.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "invalid" });
+  assert.deepEqual([signed.verdict, signed.error, signed.dispatch, signed.view], ["blocked", "signature.key.unknown", null, null]);
+  assert.deepEqual(signed.signatures.map((s) => [s.outcome, s.code]), [["invalid", "signature.key.unknown"], ["invalid", "signature.key.unknown"]]);
   const plain = await openApp(await bytes("../fixtures/Calculator.v5.holo"), kernels);
   assert.deepEqual([plain.attestations, plain.facts.signature, plain.verdict], [0, "absent", "verified"]);
 });
 
-test("the body never reports a signature as valid", async () => {
-  for (const fixture of ["../fixtures/Calculator.holo", "../fixtures/capability-gate.holo", "../fixtures/Calculator.v5.holo", "../fixtures/PaymentApproval.v5.holo", "../fixtures/Calculator.v5.signed.holo"]) {
-    assert.match((await openApp(await bytes(fixture), kernels)).facts.signature, /^(absent|unjudged)$/, fixture);
+test("a holo with no signed statement has no signature to judge, and one whose statements do not verify is not valid", async () => {
+  for (const fixture of ["../fixtures/Calculator.holo", "../fixtures/capability-gate.holo", "../fixtures/Calculator.v5.holo", "../fixtures/PaymentApproval.v5.holo"]) {
+    assert.equal((await openApp(await bytes(fixture), kernels)).facts.signature, "absent", fixture);
   }
+  assert.equal((await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels)).facts.signature, "invalid");
+  // Bytes that are no holo say nothing about any signature.
   assert.equal((await openApp(enc.encode("not a holo"), kernels)).facts.signature, "unjudged");
 });
 
@@ -157,4 +162,23 @@ test("a v5 container relabelled by hand, its manifest not a v6 manifest, is not 
   const opened = await openApp(made, kernels);
   assert.notEqual(opened.verdict, "verified");
   assert.equal(opened.dispatch, null);
+});
+
+// A holo with its proof record (prismpm#853): the canonical template as the IDE's site published it at
+// prismpm cfdfac22. It carries its snapshot, its sources and one unsigned kernel-proof statement.
+test("a holo carrying its proof record opens verified: three more objects, and an unsigned record that is not a signature", async () => {
+  const holo = await bytes("../fixtures/template.proof.holo");
+  const { labelOf } = await import("../store.mjs");
+  assert.equal(labelOf(holo), "blake3:e775ec187a948708664edf88202264b014ff747bf42d6c53dc003a225910c595");
+  const opened = await openApp(holo, kernels);
+  assert.deepEqual([opened.verdict, opened.kind, opened.error, opened.attestations], ["verified", "prism-v6", null, 1]);
+  assert.deepEqual(opened.facts, { seal: "intact", members: "match", provenance: "consistent", vectors: "passed", signature: "absent" });
+  assert.deepEqual(opened.replay, { total: 9, passed: 9 });
+  // A statement that carries signature bytes is judged, and these placeholder bytes block.
+  const signed = await openApp(await bytes("../fixtures/Calculator.v5.signed.holo"), kernels);
+  assert.deepEqual([signed.verdict, signed.facts.signature], ["blocked", "invalid"]);
+  // One changed byte and it is not that app.
+  const altered = holo.slice();
+  altered[holo.length >> 1] ^= 1;
+  assert.notEqual((await openApp(altered, kernels)).verdict, "verified");
 });

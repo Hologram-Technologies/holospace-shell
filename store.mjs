@@ -12,7 +12,7 @@
 // The browser's storage is durable but not trusted: it can be cleared, evicted or edited. Every blob
 // read is hashed again and the admission kernel is asked what to do with it; bytes that no longer
 // match their label are discarded, never returned. A missing item is an ordinary answer.
-import { blake3Hex } from "./vendor/prism-code/src/blake3.mjs";
+import { blake3Hex } from "./hash.mjs";
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const enc = new TextEncoder();

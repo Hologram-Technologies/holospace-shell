@@ -48,7 +48,7 @@
   </section>
   <section id="mount" hidden>
     <h2 id="view-title">The app's own View</h2>
-    <iframe id="view" sandbox="allow-scripts allow-forms" title="The opened app" referrerpolicy="no-referrer"></iframe>
+    <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The opened app" referrerpolicy="no-referrer"></iframe>
   </section>
   <form id="ask" hidden>
     <label for="request">Raw request</label>
@@ -58,11 +58,11 @@
   </form>
   <section id="linux">
     <h2>Linux</h2>
-    <p>A riscv64 Linux machine. Boot Holo Linux to start Debian in this tab and watch the kernel come up, or open the small published machine, resumed at its prompt.</p>
-    <p><button id="linux-boot" type="button" disabled>Boot Holo Linux</button> <button id="linux-open" type="button" disabled>Open the small machine</button></p>
+    <p>A riscv64 Linux machine. Boot Holo Linux to start Debian in this tab and watch the kernel come up, or open the small published machine, resumed at its prompt. Or boot x86-64 Linux: Alpine from its official ISO, on v64, which compiles the guest's code to WebAssembly. Or open Alpine Linux on Hologram's own x86-64 core: Alpine's official root filesystem, resumed at its prompt from a published snapshot.</p>
+    <p><button id="linux-boot" type="button" disabled>Boot Holo Linux</button> <button id="linux-open" type="button" disabled>Open the small machine</button> <button id="linux-v64" type="button" disabled>Boot x86-64 Linux (v64)</button> <button id="linux-x64" type="button" disabled>Open Alpine Linux</button></p>
     <p id="linux-state" data-state="wait"></p>
     <div id="linux-running" hidden>
-      <div id="term"></div>
+      <div id="term" aria-live="off" tabindex="0"></div>
       <form id="term-form">
         <label for="term-in">Type a command</label>
         <input id="term-in" autocomplete="off" autocapitalize="off" spellcheck="false">

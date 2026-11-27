@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { blake3Hex } from "../vendor/prism-code/src/blake3.mjs";
+import { buildX64 } from "./build-x64.mjs";
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -57,6 +58,42 @@ function fromTar(tar, want) {
     at += 512 + Math.ceil(size / 512) * 512;
   }
   throw new Error(`${want} is not in the layer`);
+}
+// One file from an ISO 9660 image, by path, read through its Joliet names (the names as written,
+// where the plain ISO 9660 names are shortened). Sectors are 2048 bytes.
+function fromIso(iso, path) {
+  const SECTOR = 2048;
+  let root = null;
+  for (let sector = 16; sector < 32; sector++) {
+    const at = sector * SECTOR;
+    const type = iso[at];
+    if (type === 255) break;
+    // A supplementary descriptor whose escape sequence is one of Joliet's three.
+    if (type === 2 && iso.toString("latin1", at + 1, at + 6) === "CD001" && /^%\/[@CE]/.test(iso.toString("latin1", at + 88, at + 91))) root = at + 156;
+  }
+  if (root === null) throw new Error("the ISO has no Joliet names");
+  let extent = iso.readUInt32LE(root + 2);
+  let length = iso.readUInt32LE(root + 10);
+  const parts = path.split("/");
+  for (const [i, part] of parts.entries()) {
+    let found = null;
+    for (let at = extent * SECTOR; at < extent * SECTOR + length; ) {
+      const size = iso[at];
+      // A record never crosses a sector; a zero length means the rest of this sector is empty.
+      if (size === 0) { at = (Math.floor(at / SECTOR) + 1) * SECTOR; continue; }
+      const nameLength = iso[at + 32];
+      const raw = iso.subarray(at + 33, at + 33 + nameLength);
+      let name = "";
+      for (let k = 0; k + 1 < raw.length; k += 2) name += String.fromCharCode((raw[k] << 8) | raw[k + 1]);
+      name = name.replace(/;\d+$/, "");
+      const isDir = (iso[at + 25] & 2) !== 0;
+      if (name === part && isDir === (i < parts.length - 1)) { found = { extent: iso.readUInt32LE(at + 2), length: iso.readUInt32LE(at + 10) }; break; }
+      at += size;
+    }
+    if (!found) throw new Error(`${path} is not in the ISO`);
+    ({ extent, length } = found);
+  }
+  return iso.subarray(extent * SECTOR, extent * SECTOR + length);
 }
 // A tar of one file, owned by root, with no time: the same file always gives the same bytes.
 function oneFileTar(name, mode, body) {
@@ -134,5 +171,30 @@ manifest.holoLinux = {
   tool: await named("busybox-layer.tar.gz", toolLayer),
   disk_bytes: base.holoLinux.disk_bytes,
 };
+// x86-64 Linux on v64: Alpine's ISO, pinned, and its kernel and initramfs taken out of it.
+{
+  const { source, iso: pin, kernel, initrd } = base.v64.alpine;
+  let iso = await readFile(at("./cache/alpine.iso")).catch(() => null);
+  if (!iso || sha256(iso) !== pin.sha256) {
+    const response = await fetch(source + pin.path, { signal: AbortSignal.timeout(600_000) });
+    if (!response.ok) throw new Error(`${source + pin.path} answered ${response.status}`);
+    iso = Buffer.from(await response.arrayBuffer());
+    if (sha256(iso) !== pin.sha256) throw new Error(`the Alpine ISO is ${sha256(iso)}, not the pinned ${pin.sha256}`);
+    await writeFile(at("./cache/alpine.iso"), iso);
+  }
+  const taken = {};
+  for (const [part, { path, sha256: want }] of Object.entries({ kernel, initrd })) {
+    taken[part] = fromIso(iso, path);
+    if (sha256(taken[part]) !== want) throw new Error(`${path} in the ISO is ${sha256(taken[part])}, not the pinned ${want}`);
+  }
+  manifest.v64 = {
+    iso: await named("alpine.iso", iso),
+    kernel: await named("alpine-vmlinuz-virt", taken.kernel),
+    initrd: await named("alpine-initramfs-virt", taken.initrd),
+  };
+}
+// x86-64 Linux on Hologram's own core: booted once here, resumed by every visitor.
+manifest.x64 = await buildX64(base, { pinning });
+if (pinning) await writeFile(at("./base.json"), JSON.stringify(base, null, 2) + "\n");
 await writeFile(at("./dist/machine.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(`machine/dist: snapshot.gz ${packed.length} bytes, ${manifest.snapshot.name}`);

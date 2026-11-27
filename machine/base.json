@@ -34,5 +34,985 @@
       "sha256": "8f95f671a596bcbd88e115f388c71df95d2552fb558aed4bebe0234eacca2c0d"
     },
     "disk_bytes": 268435456
+  },
+  "v64": {
+    "comment": "x86-64 Linux on v64, an x86-64 PC emulator that compiles guest code to WebAssembly (https://github.com/speedyHKjournalist/v64). The emulator is vendored in vendor/v64 (see VENDOR.md there) and used only when each file has the SHA-256 recorded here. The guest is Alpine Linux 3.24 x86_64 from its official ISO, unmodified: the ISO is fetched from Alpine's mirror and used only with this SHA-256, and its kernel and initramfs are taken out of it, each checked again.",
+    "arch": "x86_64",
+    "files": {
+      "libv86.mjs": {
+        "path": "vendor/v64/libv86.mjs",
+        "sha256": "1fa7f3f0cb7a4e48389eee14f369a5235436904dc758b521c800eef772088310"
+      },
+      "v86.wasm": {
+        "path": "vendor/v64/v86.wasm",
+        "sha256": "a556e71297a805452aee1aba1f1aeb74e2c489d466dd371116f8bb8c16317372"
+      },
+      "v86-bochs-vga.js": {
+        "path": "vendor/v64/v86-bochs-vga.js",
+        "sha256": "ce8415006ca38dc53bd807323fc01fcfc47e9d3c31b7aad3934636e4408d1984"
+      },
+      "seabios.bin": {
+        "path": "vendor/v64/seabios.bin",
+        "sha256": "73e3f359102e3a9982c35fce98eb7cd08f18303ac7f1ba6ebfbe6cdc1c244d98"
+      },
+      "vgabios.bin": {
+        "path": "vendor/v64/vgabios.bin",
+        "sha256": "a4bc0d80cc3ca028c73dafa8fee396b8d054ce87ebd8abfbd31b06b437607880"
+      }
+    },
+    "alpine": {
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/",
+      "iso": {
+        "path": "alpine-virt-3.24.0-x86_64.iso",
+        "sha256": "6cd1a38ae05cf96a5d0cbb2ddd6c630834babfeca1ecc5d1f05ec0b06b886102"
+      },
+      "kernel": {
+        "path": "boot/vmlinuz-virt",
+        "sha256": "1e6bf9027720c75c3ed0d79171f21b5791ee40ca9795d07c7c6e04dc5ea2ae90"
+      },
+      "initrd": {
+        "path": "boot/initramfs-virt",
+        "sha256": "e7f4d0ab8a434f70317392610303c2dfac59bd66c4452a8b80024d83beac3802"
+      }
+    },
+    "memory_bytes": 536870912,
+    "cmdline": "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage"
+  },
+  "x64": {
+    "comment": "Real Alpine Linux 3.24.4 (x86-64) on Hologram's own x86-64 core, booted the way Alpine boots on a computer: its own kernel and initramfs from its official virt ISO, the ISO itself as the boot disk, Alpine's init installing its base packages and starting OpenRC. machine/build-x64.mjs boots it once, logs in as root, mounts the shared workspace with Alpine's own mount, and snapshots the shell prompt; what a visitor opens is a resume from that snapshot. The ISO is used only with the SHA-256 Alpine publishes for it. The emulator is Hologram's holospaces build with the x86-64 core's x87 unit and initramfs boot (Hologram-Technologies/hologram, branch feat/x64-alpine-boot); until the site at source publishes it, machine/build-x64.mjs takes it from the folder HOLOGRAM_PKG names, and uses it only with the SHA-256 here.",
+    "source": "https://hologram-technologies.github.io/holospaces/",
+    "arch": "x86_64",
+    "files": {
+      "emulator.mjs": {
+        "path": "pkg/holospaces_web.js",
+        "sha256": "ce189121953e8902d21a84ad5cca371516bac9b02983fa78f055c5d772dbeed8",
+        "url": "https://ipfs.filebase.io/ipfs/bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne/7ac6b1df685ac0fdadec64a2f2301dd883156614b905347aaa1d3cefa0f8b49b"
+      },
+      "emulator.wasm": {
+        "path": "pkg/holospaces_web_bg.wasm",
+        "sha256": "2fe789e5cbb8712c00f95e19c95c9c866a73adbe70bcf7fa4f7f989c4ee1ba72",
+        "url": "https://ipfs.filebase.io/ipfs/bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne/9ba32d2fa2c80eac2838bc11fefb9b5b4c998018129ccc90a4b9dfc8e2181fca"
+      },
+      "alpine.iso": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
+        "sha256": "157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f"
+      }
+    },
+    "snapshot": {
+      "sha256": "fca2a6e0cfcb1ccae7b708b3c98dea020504a4396cabeae3b1c974dd334d40f7",
+      "bytes": 179513649,
+      "instructions": 8680000000
+    },
+    "cmdline": "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk,isofs quiet console=ttyS0 virtio_mmio.device=0x200@0xd0000000:11 virtio_mmio.device=0x200@0xd0000200:10 virtio_mmio.device=0x200@0xd0000400:12 random.trust_cpu=on init_on_free=1",
+    "mirror": {
+      "comment": "The apk mirror the machine's network serves from (machine/mirror-x64.mjs): Alpine's signed indexes for these repositories, pinned by SHA-256, and every package the listed ones need, each published under its BLAKE3 label. Only the configured repositories are in /etc/apk/repositories: apk parses every configured index on every run, and community's (22,710 packages) is four times main's, so it is added for one command by apk-community (apk-community add vim). What the mirror lacks is fetched through the router extension when the holospace names one.",
+      "base": "https://dl-cdn.alpinelinux.org/alpine/v3.24",
+      "repos": [
+        "main",
+        "community"
+      ],
+      "arch": "x86_64",
+      "packages": [
+        "bash",
+        "curl",
+        "git",
+        "openssh-client",
+        "nano",
+        "htop",
+        "less",
+        "tmux",
+        "tree",
+        "file",
+        "jq",
+        "ca-certificates",
+        "python3",
+        "py3-pip",
+        "nodejs",
+        "build-base",
+        "vim",
+        "npm"
+      ],
+      "index": {
+        "main": "6c21f1df071571b7893b33045cb708814a614ffa120f428bdc2b282bf0b17a1c",
+        "community": "a8af4d1c22366b4053509e3b5f60fcc1253a86e02d967b69a56933782c694eed"
+      },
+      "configured": [
+        "main"
+      ],
+      "list": "blake3:6b809b39bb16ad73d9c71ad14728be50549feec8973ed6553a3006763badda85",
+      "from": "https://ipfs.filebase.io/ipfs/bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne/"
+    }
+  },
+  "x64desktop": {
+    "comment": "The x64 machine with a screen: the same Alpine, booted by machine/build-x64.mjs --desktop with 1 GiB of RAM, a bochs-display (1024x768) and a virtio keyboard and tablet. Xfce is installed from the mirror (these packages are added to x64.mirror.packages for it), Xorg is configured for modesetting on the bochs DRM device with the evdev keyboard and tablet, startxfce4 runs on vt1, and the snapshot is taken once the desktop has covered the screen and run settle more instructions. Everything else (the emulator, the ISO, the mirror's indexes, the cmdline) is x64's.",
+    "ram": 1073741824,
+    "width": 1024,
+    "height": 768,
+    "packages": [
+      "xorg-server",
+      "xf86-input-evdev",
+      "xinit",
+      "xfwm4",
+      "xfce4-panel",
+      "xfce4-session",
+      "xfdesktop",
+      "xfce4-settings",
+      "thunar",
+      "xfce4-terminal",
+      "dbus-x11",
+      "font-dejavu",
+      "adwaita-icon-theme"
+    ],
+    "xorg": [
+      "Section \"ServerFlags\"",
+      " Option \"AutoAddDevices\" \"false\"",
+      " Option \"AutoAddGPU\" \"false\"",
+      "EndSection",
+      "Section \"Module\"",
+      " Disable \"glx\"",
+      "EndSection",
+      "Section \"Device\"",
+      " Identifier \"screen0\"",
+      " Driver \"modesetting\"",
+      " Option \"kmsdev\" \"/dev/dri/card0\"",
+      " Option \"AccelMethod\" \"none\"",
+      "EndSection",
+      "Section \"InputDevice\"",
+      " Identifier \"kbd\"",
+      " Driver \"evdev\"",
+      " Option \"Device\" \"/dev/input/event0\"",
+      "EndSection",
+      "Section \"InputDevice\"",
+      " Identifier \"tablet\"",
+      " Driver \"evdev\"",
+      " Option \"Device\" \"/dev/input/event1\"",
+      "EndSection",
+      "Section \"ServerLayout\"",
+      " Identifier \"holospace\"",
+      " Screen \"screen\"",
+      " InputDevice \"kbd\" \"CoreKeyboard\"",
+      " InputDevice \"tablet\" \"CorePointer\"",
+      "EndSection",
+      "Section \"Screen\"",
+      " Identifier \"screen\"",
+      " Device \"screen0\"",
+      "EndSection"
+    ],
+    "start": "startx /usr/bin/startxfce4 -- :0 vt1",
+    "settle": 10000000000,
+    "snapshot": {
+      "sha256": "52917ce77333fd9e0f7af0b55a11b9e15543e9861ae8ccce4a4c31831207c7ab",
+      "bytes": 707594542,
+      "instructions": 91488000000
+    },
+    "mirrorList": "blake3:759e2d6284e8444a31f907ddb1073a2918fc269d96eef27b5266a76dcd7531eb"
+  },
+  "catalog": [
+    {
+      "id": "alpine",
+      "name": "Alpine Linux",
+      "line": "A 64-bit Linux at its shell prompt: apk, Python, Node, git and build tools a command away.",
+      "from": "x64",
+      "source": [
+        "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable"
+      ],
+      "license": "Various (Linux kernel: GPL-2.0-only)"
+    },
+    {
+      "id": "alpine-desktop",
+      "name": "Alpine Linux desktop",
+      "line": "The same Alpine with the Xfce desktop: windows, a panel, a terminal, a file manager.",
+      "from": "x64desktop",
+      "source": [
+        "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable"
+      ],
+      "license": "Various (Linux kernel: GPL-2.0-only)"
+    },
+    {
+      "id": "freedos",
+      "name": "FreeDOS",
+      "line": "FreeDOS 1.x, the free DOS",
+      "from": "pc-freedos",
+      "source": [
+        "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/kernel/2040/ke2040s.zip",
+        "https://github.com/FDOS/freecom/releases/tag/com082pl3"
+      ],
+      "license": "GPL-2.0-or-later"
+    },
+    {
+      "id": "elks",
+      "name": "ELKS",
+      "line": "Linux for 8086 PCs",
+      "from": "pc-elks",
+      "source": [
+        "https://github.com/ghaerr/elks/releases/tag/v0.7.0"
+      ],
+      "license": "GPL-2.0-only"
+    },
+    {
+      "id": "mikeos",
+      "name": "MikeOS",
+      "line": "A hobby OS in assembly",
+      "from": "pc-mikeos",
+      "source": [
+        "https://mikeos.sourceforge.net/mikeos-4.7.0.zip"
+      ],
+      "license": "BSD-3-Clause"
+    },
+    {
+      "id": "linux26",
+      "name": "Linux 2.6",
+      "line": "32-bit Linux 2.6 at a shell",
+      "from": "pc-linux26",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v2.6/longterm/v2.6.34/linux-2.6.34.14.tar.xz",
+        "https://busybox.net/downloads/busybox-1.21.1.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
+    },
+    {
+      "id": "linux3",
+      "name": "Linux 3",
+      "line": "32-bit Linux 3 at a shell",
+      "from": "pc-linux3",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.18.tar.xz",
+        "https://busybox.net/downloads/busybox-1.24.1.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
+    },
+    {
+      "id": "floppybird",
+      "name": "Floppy Bird",
+      "line": "A boot-floppy game",
+      "from": "pc-floppybird",
+      "source": [
+        "https://github.com/icebreaker/floppybird"
+      ],
+      "license": "MIT"
+    },
+    {
+      "id": "msdos4",
+      "name": "MS-DOS 4",
+      "line": "Microsoft MS-DOS 4.00, open-sourced under the MIT license",
+      "from": "pc-msdos4",
+      "source": [
+        "https://github.com/microsoft/MS-DOS/tree/main/v4.0"
+      ],
+      "license": "MIT"
+    },
+    {
+      "id": "pcmos",
+      "name": "PC-MOS/386",
+      "line": "A multi-user DOS from 1987, now under the GPL",
+      "from": "pc-pcmos",
+      "source": [
+        "https://github.com/roelandjansen/pcmos386v501"
+      ],
+      "license": "GPL-3.0"
+    },
+    {
+      "id": "linux4",
+      "name": "Linux 4",
+      "line": "A small 32-bit Linux 4 system with a shell",
+      "from": "pc-linux4",
+      "source": [
+        "https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.16.13.tar.xz",
+        "https://busybox.net/downloads/busybox-1.28.4.tar.bz2"
+      ],
+      "license": "GPL-2.0-only"
+    },
+    {
+      "id": "bootbasic",
+      "name": "bootBASIC",
+      "line": "BASIC in a 512-byte boot sector",
+      "from": "pc-bootbasic",
+      "source": [
+        "https://github.com/nanochess/bootBASIC"
+      ],
+      "license": "BSD-2-Clause"
+    },
+    {
+      "id": "bootos",
+      "name": "bootOS",
+      "line": "A whole operating system in a 512-byte boot sector",
+      "from": "pc-bootos",
+      "source": [
+        "https://github.com/nanochess/bootOS"
+      ],
+      "license": "BSD-2-Clause"
+    },
+    {
+      "id": "bootchess",
+      "name": "BootChess",
+      "line": "Chess in a 512-byte boot sector",
+      "from": "pc-bootchess",
+      "source": [
+        "https://github.com/Alex-PaulinePoudade/Chess"
+      ],
+      "license": "WTFPL"
+    },
+    {
+      "id": "sectorforth",
+      "name": "sectorforth",
+      "line": "A Forth in a 512-byte boot sector; the screen starts blank: type key emit, then any key",
+      "from": "pc-sectorforth",
+      "source": [
+        "https://github.com/cesarblum/sectorforth"
+      ],
+      "license": "MIT"
+    },
+    {
+      "id": "sectorlisp",
+      "name": "SectorLISP",
+      "line": "LISP in a 512-byte boot sector; the screen starts blank: type (QUOTE A)",
+      "from": "pc-sectorlisp",
+      "source": [
+        "https://github.com/jart/sectorlisp"
+      ],
+      "license": "ISC"
+    },
+    {
+      "id": "newos",
+      "name": "NewOS",
+      "line": "Travis Geiselbrecht's NewOS kernel at its shell",
+      "from": "pc-newos",
+      "source": [
+        "https://github.com/travisg/newos"
+      ],
+      "license": "BSD-3-Clause"
+    },
+    {
+      "id": "dino",
+      "name": "Dino",
+      "line": "The offline dinosaur runner in a boot sector; Space to jump",
+      "from": "pc-dino",
+      "source": [
+        "https://github.com/franeklubi/dino"
+      ],
+      "license": "MIT"
+    },
+    {
+      "id": "bootlogo",
+      "name": "bootLogo",
+      "line": "Logo turtle graphics in a 512-byte boot sector",
+      "from": "pc-bootlogo",
+      "source": [
+        "https://github.com/nanochess/bootLogo"
+      ],
+      "license": "BSD-2-Clause"
+    },
+    {
+      "id": "mcp",
+      "name": "MCP",
+      "line": "A DOS-like hobby system at its prompt",
+      "from": "pc-mcp",
+      "source": [
+        "https://github.com/ybuzoku/MCP"
+      ],
+      "license": "BSD-3-Clause"
+    },
+    {
+      "id": "nopeos",
+      "name": "NOPE OS",
+      "line": "Tiny BASIC on a bare kernel",
+      "from": "pc-nopeos",
+      "source": [
+        "https://github.com/d99kris/nopeos/releases/tag/v0.1"
+      ],
+      "license": "GPL-2.0"
+    },
+    {
+      "id": "boneos",
+      "name": "BoneOS",
+      "line": "A small Unix-like hobby OS at a root shell",
+      "from": "pc-boneos",
+      "source": [
+        "https://github.com/Bone-Project/BoneOS/releases/tag/v0.0.3"
+      ],
+      "license": "GPL-3.0"
+    },
+    {
+      "id": "chip4504",
+      "name": "CHIP4504",
+      "line": "A CHIP-8 game machine booted from a floppy",
+      "from": "pc-chip4504",
+      "source": [
+        "https://github.com/RelativisticMechanic/chip4504"
+      ],
+      "license": "BSD-2-Clause"
+    }
+  ],
+  "pc": {
+    "comment": "Legacy PCs on Hologram x86 core (its real and 32-bit protected modes, with the host answering the BIOS). The emulator is pinned like x64s; the fonts are read from the VGA BIOS of the Hologram app shelf; each disk image comes from the shelf as its SHA-256 pieces and is used only with the SHA-256 here. Each machine boots by its steps to its first usable screen; its snapshot is the same bytes on every build, and the build refuses any other. Its check is typed at it resumed by name, and it is published only if it answers.",
+    "shelf": "https://raw.githubusercontent.com/Hologram-Technologies/hologram-apps/921dbc0",
+    "epoch": 1795651200,
+    "files": {
+      "emulator.mjs": {
+        "path": "pkg/holospaces_web.js",
+        "sha256": "60ccdc9f5807fe9e631b3ebd95615ede2c4690f22609bc676834ef61ef2b8a95"
+      },
+      "emulator.wasm": {
+        "path": "pkg/holospaces_web_bg.wasm",
+        "sha256": "76373a88964f4f4ac7ec1b3b9406fa578b4060a35666bb2d994ee060796a94f2"
+      },
+      "vgabios.bin": {
+        "url": "https://raw.githubusercontent.com/Hologram-Technologies/hologram-apps/921dbc0/apps/freedos/vendor/v86/bochs-vgabios.bin",
+        "sha256": "8a1caca6760b2997f399403844e2a22b651ec48715f88f709d094f7ae46dd004"
+      }
+    },
+    "machines": [
+      {
+        "id": "freedos",
+        "app": "freedos",
+        "file": "freedos722.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 737280,
+        "sha256": "6c7b3c62823d538e20797fecae6dc55d2572455791a573a7de2cdba0b583f6be",
+        "name": "FreeDOS",
+        "line": "FreeDOS 1.x, the free DOS",
+        "boot": [
+          {
+            "until": "A:\\>",
+            "within": 20000
+          }
+        ],
+        "check": {
+          "keys": "ver\r",
+          "expect": "FreeCom version"
+        },
+        "snapshot": {
+          "sha256": "30113fa2b2f183f24ce743f0246cd273fea13eb1a72416d172706f131402ac4b",
+          "bytes": 397276
+        }
+      },
+      {
+        "id": "elks",
+        "app": "elks",
+        "file": "elks-hd32-fat.img",
+        "drive": "hard",
+        "ram": 32,
+        "bytes": 32514048,
+        "sha256": "9793dc3b1c8c5edfa9672dcfa3c899d1842e817f4c99f9f2be0855decb700c08",
+        "name": "ELKS",
+        "line": "Linux for 8086 PCs",
+        "boot": [
+          {
+            "until": "login:",
+            "within": 20000
+          }
+        ],
+        "check": {
+          "keys": "root\r"
+        },
+        "snapshot": {
+          "sha256": "066be2e04866f9ca3a30bf41a8af2e0e449e69d4bd59a24ce08402045f9b4477",
+          "bytes": 471148
+        }
+      },
+      {
+        "id": "mikeos",
+        "app": "mikeos",
+        "file": "mikeos.iso",
+        "drive": "cdrom",
+        "ram": 32,
+        "bytes": 3311616,
+        "sha256": "85b780a949100d4665cf22d25f272672087b8208e1a7db005244c9169760df94",
+        "name": "MikeOS",
+        "line": "A hobby OS in assembly",
+        "boot": [
+          {
+            "until": "MikeOS",
+            "within": 15000
+          }
+        ],
+        "check": {
+          "keys": "{enter}"
+        },
+        "snapshot": {
+          "sha256": "d075079ef2c273d63f1552b3d3395487486ef2657a02618d2a449598429d2ee7",
+          "bytes": 167461
+        }
+      },
+      {
+        "id": "linux26",
+        "app": "linux26",
+        "file": "linux.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 6547456,
+        "sha256": "ff21a908573cdf2cf0cd00fe30eab8646b2f64874afbb34ff6de5a915eaebcdf",
+        "name": "Linux 2.6",
+        "line": "32-bit Linux 2.6 at a shell",
+        "boot": [
+          {
+            "until": "/root%",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "echo $((6*7))\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "0130c5d06b0abe6d19ea3cb56904db8f5ed5919e6674df2203a89b641ee3cfa1",
+          "bytes": 26650574
+        }
+      },
+      {
+        "id": "linux3",
+        "app": "linux3",
+        "file": "linux3.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 8638464,
+        "sha256": "2094c93d095a5c356b17420a9372610ff74d50c46dbdde8265699d8f3940cc20",
+        "name": "Linux 3",
+        "line": "32-bit Linux 3 at a shell",
+        "boot": [
+          {
+            "until": "~%",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "echo $((6*7))\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "f8c76b6178a853011af13a5cde641ba830fdd9fc563582367708da72ee477291",
+          "bytes": 19074759
+        }
+      },
+      {
+        "id": "floppybird",
+        "app": "floppybird",
+        "file": "floppybird.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "5db1b469e25e9eda7b8c0f666d6b655bab083c85618a9453ee72f1201cca840f",
+        "name": "Floppy Bird",
+        "line": "A boot-floppy game",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{space}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "76ce1e8d30de6b30c7e94e4239b6e48cd80f5505b23abce2fdddec3df0cf3003",
+          "bytes": 470700
+        }
+      },
+      {
+        "id": "msdos4",
+        "app": "msdos4",
+        "file": "msdos4.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "b5b2664c21ba7f2b4557564376c0cc47a7ae0c9c6bf0703de4660529f4f1e0b2",
+        "name": "MS-DOS 4",
+        "line": "Microsoft MS-DOS 4.00, open-sourced under the MIT license",
+        "boot": [
+          {
+            "until": "Enter new date",
+            "within": 60000
+          },
+          {
+            "keys": "\r"
+          },
+          {
+            "until": "Enter new time",
+            "within": 5000
+          },
+          {
+            "keys": "\r"
+          },
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "ver\r",
+          "expect": "Version 4"
+        },
+        "snapshot": {
+          "sha256": "cb8728cf113dc414905b604e6106e60d2ba15ce13a71767a5c65941ca5ac488d",
+          "bytes": 257740
+        }
+      },
+      {
+        "id": "pcmos",
+        "app": "pcmos",
+        "file": "PCMOS386-9-user-patched.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "363f6ee37a17f2f44a6e0cbc8b58b64e17eb66e072b6d1b15c333fee62af2e15",
+        "name": "PC-MOS/386",
+        "line": "A multi-user DOS from 1987, now under the GPL",
+        "boot": [
+          {
+            "until": "New date is",
+            "within": 90000
+          },
+          {
+            "keys": "\r"
+          },
+          {
+            "until": "New time is",
+            "within": 5000
+          },
+          {
+            "keys": "\r"
+          },
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "ver\r",
+          "expect": "PC-MOS Version"
+        },
+        "snapshot": {
+          "sha256": "9aab219edb85a7c88b888ef6e7bc8e83e529736b6649643f3368a8636b9685c3",
+          "bytes": 565540
+        }
+      },
+      {
+        "id": "linux4",
+        "app": "linux4",
+        "file": "linux4.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 7731200,
+        "sha256": "a8ea434ab3b177c55f01275dcc1d35f52cfbee9bd44a32e74765c975b58bcc73",
+        "name": "Linux 4",
+        "line": "A small 32-bit Linux 4 system with a shell",
+        "boot": [
+          {
+            "until": "~%",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "echo $((6*7))\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "e01a953b4d2bc367669d7154b32f61f0335a59f67de1eff09fb80727727cb000",
+          "bytes": 43054410
+        }
+      },
+      {
+        "id": "bootbasic",
+        "app": "bootbasic",
+        "file": "bootbasic.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "64fcff7e2cdfcd3e2cd383a77dfec47fb6d0b3f62a004137dd3a07620b787027",
+        "name": "bootBASIC",
+        "line": "BASIC in a 512-byte boot sector",
+        "boot": [
+          {
+            "until": ">",
+            "within": 10000
+          }
+        ],
+        "check": {
+          "keys": "print 6*7\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "a951c019d8d2a862dba441afb34aec09af6e4c11ae449ecae89951c28eec3360",
+          "bytes": 163348
+        }
+      },
+      {
+        "id": "bootos",
+        "app": "bootos",
+        "file": "bootos-all.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 368640,
+        "sha256": "20927188a96cca1cc41bd43a24186cd6fb3e68a4f82fdaf7c2e59c9bfd874653",
+        "name": "bootOS",
+        "line": "A whole operating system in a 512-byte boot sector",
+        "boot": [
+          {
+            "until": "$",
+            "within": 10000
+          }
+        ],
+        "check": {
+          "keys": "dir\r"
+        },
+        "snapshot": {
+          "sha256": "584b36bc6f1ef502766b84ac0a1bf1a900f2d1faa53e5e0c173ff14f074abe9f",
+          "bytes": 130516
+        }
+      },
+      {
+        "id": "bootchess",
+        "app": "bootchess",
+        "file": "bootchess.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "04cd453801433b51e8684814977b30dfc0367315706ce792438601eaf1da88a1",
+        "name": "BootChess",
+        "line": "Chess in a 512-byte boot sector",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{down}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "c4071c7efeb3c0736422f7b84a2a2ec705ce3ba5c6b80902c0401e6b125f798c",
+          "bytes": 237038
+        }
+      },
+      {
+        "id": "sectorforth",
+        "app": "sectorforth",
+        "file": "sectorforth.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "d3eb189451081566f1074db787c4df47e279a93e681d8064be6ba70dadd10332",
+        "name": "sectorforth",
+        "line": "A Forth in a 512-byte boot sector; the screen starts blank: type key emit, then any key",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "a"
+        },
+        "snapshot": {
+          "sha256": "fcfa90f1fcf51959b61d34503150be3b42adb3e3e09cf27412f3606a7ccf8562",
+          "bytes": 134620
+        }
+      },
+      {
+        "id": "sectorlisp",
+        "app": "sectorlisp",
+        "file": "sectorlisp-friendly.bin",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "2b71dffae9900f3aa280ad6eb3bb2752dffb589a8d9a5463515683d03e7021d8",
+        "name": "SectorLISP",
+        "line": "LISP in a 512-byte boot sector; the screen starts blank: type (QUOTE A)",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "a"
+        },
+        "snapshot": {
+          "sha256": "5f06a1049136ce9147de46c5e3bac4202af46f547b1ff5cb345686a054adfa63",
+          "bytes": 134620
+        }
+      },
+      {
+        "id": "newos",
+        "app": "newos",
+        "file": "newos-flp.img",
+        "drive": "floppy",
+        "ram": 128,
+        "bytes": 1474560,
+        "sha256": "05f693fd70db438dc0fe2a59dd82292ffa2872d6d240b1d4ab679f8a9e768423",
+        "name": "NewOS",
+        "line": "Travis Geiselbrecht's NewOS kernel at its shell",
+        "boot": [
+          {
+            "until": "Welcome to the NewOS shell",
+            "within": 60000
+          },
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "ls\r"
+        },
+        "snapshot": {
+          "sha256": "89afd299b4544e387ce707ca38af1dbfe9cff73e32ec7c0dd5e2f58b97413966",
+          "bytes": 9190273
+        }
+      },
+      {
+        "id": "dino",
+        "app": "dino",
+        "file": "bootdino.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "16181cacc35919c8c7a9e6f71320c06f2ea13a8a0a9319fb67f1a106e97c890a",
+        "name": "Dino",
+        "line": "The offline dinosaur runner in a boot sector; Space to jump",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "{space}",
+          "hold": 300
+        },
+        "snapshot": {
+          "sha256": "448d37a08a00ae35a8627bcf872fc61bd2d933b5befea07ef36dea585f6d808d",
+          "bytes": 396828
+        }
+      },
+      {
+        "id": "bootlogo",
+        "app": "bootlogo",
+        "file": "bootlogo.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "62855369efbde2d724e9f8488d0d7cb41bc62f5bcc53385f18d79d9a3dcebaf0",
+        "name": "bootLogo",
+        "line": "Logo turtle graphics in a 512-byte boot sector",
+        "boot": [
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "a"
+        },
+        "snapshot": {
+          "sha256": "a6f4f1de3bd82ef1cfb92236384055310dbe5a331de089d51597320e86b82621",
+          "bytes": 118204
+        }
+      },
+      {
+        "id": "mcp",
+        "app": "mcp",
+        "file": "mcp2.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 512,
+        "sha256": "32232171a3a2bd08f852fbbab870f16d6f38ac3564c6d991bc19a06129bcc9b6",
+        "name": "MCP",
+        "line": "A DOS-like hobby system at its prompt",
+        "boot": [
+          {
+            "until": ">",
+            "within": 20000
+          }
+        ],
+        "check": {
+          "keys": "a"
+        },
+        "snapshot": {
+          "sha256": "a7cac32810ef63f588f7ce0550beb1b2e2ffa85e5f60957111fc7942cc516d70",
+          "bytes": 130516
+        }
+      },
+      {
+        "id": "nopeos",
+        "app": "nopeos",
+        "file": "nopeos-0.1.iso",
+        "drive": "cdrom",
+        "ram": 32,
+        "bytes": 532480,
+        "sha256": "3ee51d7aac3f7f8bf925fc3bb38cb9bc5063f07154329c270a809dceffa5e3a9",
+        "name": "NOPE OS",
+        "line": "Tiny BASIC on a bare kernel",
+        "boot": [
+          {
+            "until": "READY.",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "PRINT 6*7\r",
+          "expect": "42"
+        },
+        "snapshot": {
+          "sha256": "a4c4cca10a0e54dd2044e5bcaac8d6c55e365fa3f02f6117512bb287915bbd4e",
+          "bytes": 380869
+        }
+      },
+      {
+        "id": "boneos",
+        "app": "boneos",
+        "file": "BoneOS.iso",
+        "drive": "cdrom",
+        "ram": 128,
+        "bytes": 11429888,
+        "sha256": "ab2824676a4dbdee1fff02118c024093f163097abb408c6718b2a9c16d4bd8c1",
+        "name": "BoneOS",
+        "line": "A small Unix-like hobby OS at a root shell",
+        "boot": [
+          {
+            "until": "GNU GRUB",
+            "within": 90000
+          },
+          {
+            "keys": "\r"
+          },
+          {
+            "until": "$",
+            "within": 60000
+          }
+        ],
+        "check": {
+          "keys": "ls\r"
+        },
+        "snapshot": {
+          "sha256": "7efd12ba33154c7078aa75048830622a4e27fecb97c13247c4292f035f72d713",
+          "bytes": 2391829
+        }
+      },
+      {
+        "id": "chip4504",
+        "app": "chip4504",
+        "file": "chip4504.img",
+        "drive": "floppy",
+        "ram": 32,
+        "bytes": 1474560,
+        "sha256": "34e127c98ff4dd2450aaad5f47ecaf7783331922c92ed6d0130c7710e852269a",
+        "name": "CHIP4504",
+        "line": "A CHIP-8 game machine booted from a floppy",
+        "boot": [
+          {
+            "until": "Press any key",
+            "within": 20000
+          },
+          {
+            "keys": " "
+          },
+          {
+            "wait": 3000
+          }
+        ],
+        "check": {
+          "keys": "\r"
+        },
+        "snapshot": {
+          "sha256": "ba16a7ad94727ef4525d611e536d3b42d9dfc002ebbbf1da1ab802c04676c7e7",
+          "bytes": 159244
+        }
+      }
+    ]
   }
 }
