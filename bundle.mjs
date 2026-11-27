@@ -21,6 +21,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { labelOf } from "./store.mjs";
 import { fetchJco } from "./wasi/fetch-jco.mjs";
+import { fetchXterm } from "./terminal/fetch-xterm.mjs";
 
 const ESBUILD = "esbuild@0.25.10";
 const NODE_ONLY = ["node:*", "./node.mjs", "./images-namespace.mjs", "./check.mjs", "./attest.mjs", "./verify-closure.mjs"];
@@ -72,6 +73,9 @@ for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["space.mjs", "
 await fetchJco();
 await esbuild.build(options("wasi-worker.mjs", "wasi-worker.bundle.mjs", { WASI_JCO_ENTRY: JSON.stringify("./wasi-jco.bundle.mjs") }));
 await esbuild.build(options("wasi-jco.mjs", "wasi-jco.bundle.mjs"));
+// The terminal's xterm.js, fetched and held to its pins (terminal/xterm-pin.mjs) into terminal/xterm/. It is in no
+// bundle: terminal.mjs loads it when a terminal is first opened, and checks each file against its label again.
+await fetchXterm();
 
 /** The files a site copies to carry the library, in the folder it gives openHolospace as `base`. */
 const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"];

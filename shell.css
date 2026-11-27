@@ -170,6 +170,8 @@ output { display: block; min-height: 1.5rem; font-family: var(--font-mono); font
 #life { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 select { padding: 0.4rem 0.6rem; }
 #term { height: 18rem; overflow: auto; margin: 0; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--term-background); color: var(--term-foreground); font: 14px/1.4 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Drawn by xterm (terminal.mjs), which lays out and scrolls its own rows. */
+#term[data-xterm] { overflow: hidden; white-space: normal; padding: 0.5rem; }
 #linux-life { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 #registry-list li { margin: 0.35rem 0; }
 #registry-list button { text-align: left; }

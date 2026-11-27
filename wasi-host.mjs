@@ -126,9 +126,10 @@ export class Exit extends Error {
  *   change(op)         each change to the tree, after it is applied here
  *   refused(path)      each path refused as outside the workspace
  *   jspi               a call that must wait answers with a promise (the program is suspended), instead of refusing
+ *   cwd                the program's initial directory, a workspace path ("" its root), as wasi:cli/environment says it
  * Gives { imports, input(bytes), end() }.
  */
-export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: true }, tree = null, output = () => {}, change = () => {}, refused = () => {}, jspi = false } = {}) {
+export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: true }, tree = null, output = () => {}, change = () => {}, refused = () => {}, jspi = false, cwd = "" } = {}) {
   // wasi:io
   class IoError {
     constructor(message, code = undefined) { this.message = message; this.code = code; }
@@ -408,7 +409,7 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
   const preopens = tree === null ? [] : [[new Descriptor("", READ_WRITE), PREOPEN]];
 
   const imports = {
-    "wasi:cli/environment": { getEnvironment: () => env.map(([name, value]) => [name, value]), getArguments: () => [...args], initialCwd: () => (tree === null ? undefined : PREOPEN) },
+    "wasi:cli/environment": { getEnvironment: () => env.map(([name, value]) => [name, value]), getArguments: () => [...args], initialCwd: () => (tree === null ? undefined : `${PREOPEN}${cwd}`) },
     "wasi:cli/exit": { exit: (status) => { throw new Exit(status?.tag === "err" ? 1 : 0); }, exitWithCode: (code) => { throw new Exit(code & 0xff); } },
     "wasi:cli/stdin": { getStdin: () => stdinStream },
     "wasi:cli/stdout": { getStdout: () => stdoutStream },
