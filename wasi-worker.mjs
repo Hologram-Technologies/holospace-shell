@@ -18,7 +18,8 @@ const port = await (async () => {
 })();
 
 // A failure with no code of its own (a trap, an error in the glue) ended the program as a trap.
-const failure = (error) => ({ code: typeof error?.code === "string" ? error.code : "engine.trap", message: String(error?.message ?? error) });
+// One the engine could not give memory for (a RangeError: a memory it could not reserve or grow) ended it for memory.
+const failure = (error) => ({ code: typeof error?.code === "string" ? error.code : error instanceof RangeError ? "engine.memory" : "engine.trap", message: String(error?.message ?? error) });
 
 // The program's own glue is an ES module made from its bytes; it is imported from memory.
 async function importText(text) {
@@ -30,12 +31,12 @@ async function importText(text) {
 }
 
 let host = null;
-async function run({ program, linked, args, env, stdin, files, jspi }) {
+async function run({ program, linked, args, env, stdin, files, jspi, cwd = "" }) {
   // Only what the kernel linked is offered; a program that imports anything else is not instantiated.
   const offered = new Set(linked);
   const changes = [];
   host = wasiHost({
-    args, env, stdin, jspi,
+    args, env, stdin, jspi, cwd,
     tree: files === null ? null : treeOf(files),
     output: (fd, bytes) => port.post({ output: fd, bytes }, [bytes.buffer]),
     change: (op) => port.post({ change: op }),
