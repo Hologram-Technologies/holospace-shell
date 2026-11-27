@@ -262,10 +262,30 @@ function loadConsole() {
   return xtermLoading;
 }
 const plain = () => { $("term").textContent = screen; $("term").scrollTop = $("term").scrollHeight; };
+// Printing wakes whoever waits on it (window.holospace.linux.printed), and a machine that boots is ready
+// once its prompt shows.
+let printWaiters = [];
+let bootingSince = null;
+let booting = { prompt: /root@holo:\S*# $/, name: "Holo Linux" };
+const BOOTS = { holo: { prompt: /root@holo:\S*# $/, name: "Holo Linux" }, v64: { prompt: /localhost:~# $/, name: "x86-64 Linux" } };
+// A carriage return alone means "back to the start of this line": the guest's line editor redraws the
+// line after one. It is held until the next piece shows which it was, since a wrapped line sends one
+// before its line feed.
+let returned = false;
+// The machine buttons open the console and bring it into view: xterm draws nothing while it is off screen.
+const terminal = () => loadConsole();
+function showTerminal() {
+  $("term").scrollIntoView({ block: "nearest" });
+  xterm?.focus();
+}
 function print(text) {
   if (xterm) xterm.write(text);
   else pending = (pending + text).slice(-40000);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
+    if (part === "") continue;
+    if (part === "\r") { returned = true; continue; }
+    if (returned && part !== "\n" && part !== "\r\n" && part !== "\u0007") screen = screen.slice(0, screen.lastIndexOf("\n") + 1);
+    returned = false;
     if (part === "\r\n" || part === "\n") screen += "\n";
     else if (part === "\u0008") { if (screen.length && !screen.endsWith("\n")) screen = screen.slice(0, -1); }
     else if (part !== "\r" && part !== "\u0007") screen += part;
@@ -273,6 +293,13 @@ function print(text) {
   if (screen.length > 40000) screen = screen.slice(-30000);
   if (!xterm && (xtermLoading === null || xtermFailed)) plain();
   window.holospace.linux.screen = screen;
+  for (const done of printWaiters.splice(0)) done();
+  if (bootingSince !== null && booting.prompt.test(screen.slice(-80))) {
+    const readyMs = Math.round(performance.now() - bootingSince);
+    bootingSince = null;
+    window.holospace.linux.readyMs = readyMs;
+    say("linux-state", `running, ${booting.name} ready in ${(readyMs / 1000).toFixed(1)} s`, "good");
+  }
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
@@ -282,14 +309,21 @@ function showLinux(holospace, note = "") {
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
   $("term-in").disabled = !running;
-  $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
+  $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
+  // What a key does, without a keyboard: for a test that times the way back.
+  type: (text) => machineCall("input", { text }),
+  printed: () => new Promise((done) => printWaiters.push(done)) };
 
-// Start the machine's worker and give it and the shell's worker the two ends of one channel.
-async function startMachineWorker() {
-  machine = new Worker(scriptURL("./machine-worker.mjs"), { type: "module" });
+// Start the machine's worker and give it and the shell's worker the two ends of one channel. The
+// x86-64 machine has a worker of its own, which takes the same requests.
+let machineKindSeen = null;
+// The prompt the open machine waits at, printed when it is resumed: a resumed machine does not draw it again.
+let machinePrompt = "holospace:/workspace# ";
+async function startMachineWorker(kind = "riscv64") {
+  machine = new Worker(scriptURL(kind === "v64" ? "./machine-v64-worker.mjs" : "./machine-worker.mjs"), { type: "module" });
   machine.onmessage = ({ data }) => {
     if (data.kind === "output") return print(data.text);
     if (data.kind === "halted") return say("linux-answer", "The machine powered off.");
@@ -317,19 +351,113 @@ $("linux-open").addEventListener("click", async () => {
   try {
     const started = performance.now();
     await startMachineWorker();
+    machineKindSeen = "riscv64";
     const opened = await call("machine-open");
     if (opened.answer !== "started") {
       stopMachineWorker();
       return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
     }
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
-    print("holospace:/workspace# ");
     showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
-    $("term-in").focus();
+    await terminal();
+    print("holospace:/workspace# ");
+    showTerminal();
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
-    $("linux-open").disabled = false;
+    $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
+  }
+});
+
+// Holo Linux: booted here, its kernel's messages shown as it comes up.
+$("linux-boot").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching Linux and Debian by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    $("linux-running").hidden = false;
+    await terminal();
+    await startMachineWorker();
+    machineKindSeen = "riscv64";
+    booting = BOOTS.holo;
+    bootingSince = started;
+    const booted = await call("machine-boot");
+    if (booted.answer !== "started") {
+      bootingSince = null;
+      stopMachineWorker();
+      return showLinux(booted.holospace, booted.answer ? `: start was ${booted.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: booted.fetchMs, checkMs: booted.checkMs, loadMs: booted.loadMs, assembleMs: booted.assembleMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
+    if (bootingSince !== null) showLinux(booted.holospace, ", booting");
+    else showLinux(booted.holospace, `, Holo Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
+    showTerminal();
+  } catch (error) {
+    bootingSince = null;
+    stopMachineWorker();
+    say("linux-state", `Could not boot Holo Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
+  }
+});
+
+// x86-64 Linux on Hologram's own core: resumed from its published snapshot, at its prompt. It runs in
+// the same worker the riscv64 machine does; the worker is told which machine the snapshot is of.
+$("linux-x64").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching the Alpine snapshot by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    // The terminal is loaded while the snapshot is fetched, so neither waits for the other.
+    const drawn = terminal();
+    await startMachineWorker("x64");
+    machineKindSeen = "x64";
+    const opened = await call("machine-open-x64");
+    if (opened.answer !== "started") {
+      stopMachineWorker();
+      return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
+    }
+    await drawn;
+    machinePrompt = opened.prompt ?? "holospace:/workspace# ";
+    print(machinePrompt);
+    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
+    showLinux(opened.holospace, `, Alpine Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
+    showTerminal();
+  } catch (error) {
+    stopMachineWorker();
+    say("linux-state", `Could not open Alpine Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = false;
+  }
+});
+
+// x86-64 Linux on v64: Alpine booted here from its official ISO, logged in as root on its console.
+$("linux-v64").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching v64 and Alpine by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    $("linux-running").hidden = false;
+    await terminal();
+    await startMachineWorker("v64");
+    machineKindSeen = "v64";
+    booting = BOOTS.v64;
+    bootingSince = started;
+    const booted = await call("machine-boot-v64");
+    if (booted.answer !== "started") {
+      bootingSince = null;
+      stopMachineWorker();
+      return showLinux(booted.holospace, booted.answer ? `: start was ${booted.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: booted.fetchMs, loadMs: booted.loadMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
+    if (bootingSince !== null) showLinux(booted.holospace, ", booting");
+    else showLinux(booted.holospace, `, x86-64 Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
+    showTerminal();
+  } catch (error) {
+    bootingSince = null;
+    stopMachineWorker();
+    say("linux-state", `Could not boot x86-64 Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   }
 });
 
@@ -349,7 +477,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
     try {
       const started = performance.now();
       // After a reload there is no machine worker yet; a resume needs one to run in.
-      if (action === "resume" && machine === null) await startMachineWorker();
+      if (action === "resume" && machine === null) { await terminal(); await startMachineWorker(machineKindSeen ?? "riscv64"); }
       const life = await call("machine-life", { action });
       let note = "";
       if (life.kept) {
@@ -357,7 +485,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
         note = `, ${Math.round(life.kept.storedBytes / 1e5) / 10} MB new of ${Math.round(life.kept.bytes / 1e6)} MB, ${life.kept.durable ? "stored" : "in memory"} in ${Math.round(performance.now() - started)} ms`;
       }
       if (life.answer === "resumed") {
-        if (!screen) print("holospace:/workspace# ");
+        if (!screen) print(machinePrompt);
         note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
       }
       // A suspended machine holds no memory. Its state is in the store, and the emulator's WebAssembly memory
@@ -367,7 +495,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
       if (life.answer === "paused") stopMachineWorker();
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
-      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = false; }
+      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false; }
     } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
   });
 }
@@ -377,8 +505,10 @@ try {
   window.holospace.store = window.holospace.kernels.store;
   $("registry-load").disabled = false;
   // A machine suspended before a reload is still there: show it, ready to resume.
-  const seen = (await call("machine-state")).holospace;
-  if (seen.phase === "provisioned") $("linux-open").disabled = false;
+  const state = await call("machine-state");
+  const seen = state.holospace;
+  machineKindSeen = state.kind;
+  if (seen.phase === "provisioned") $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");

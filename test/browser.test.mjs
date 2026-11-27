@@ -524,6 +524,24 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   });
 }
 
+// How long one key takes to come back as an echo: 20 keys at random moments, each sent as the terminal
+// sends a key. Logged, not asserted: it depends on the machine. Runs in the page.
+const echoTimes = async () => {
+  const times = [];
+  for (let i = 0; i < 20; i++) {
+    await new Promise((done) => setTimeout(done, 40 + 40 * Math.random()));
+    const before = window.holospace.linux.screen.length;
+    const started = performance.now();
+    window.holospace.linux.type("k");
+    while (window.holospace.linux.screen.length === before) await window.holospace.linux.printed();
+    times.push(performance.now() - started);
+  }
+  // Ctrl-U: the typed keys are taken back off the line.
+  await window.holospace.linux.type(String.fromCharCode(21));
+  times.sort((x, y) => x - y);
+  return { median: times[10], p90: times[18] };
+};
+
 // The Linux machine: resumed from the published snapshot, never booted here, with a life the kernel decides.
 // Needs machine/dist, which `npm run machine` builds.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
@@ -559,6 +577,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace.linux.xterm !== null, null, long);
       assert.equal(await page.evaluate(() => window.holospace.linux.xterm), "6.0.0");
       await page.waitForFunction(() => document.querySelector("#term .xterm-rows")?.textContent.includes("hi-5"), null, long);
+
+      // Keys typed at the terminal itself reach the guest's tty one by one: it echoes each and edits the line.
+      await page.click("#term");
+      await page.keyboard.type("echo raw-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("raw-42\n");
+      assert.ok(!(await page.evaluate(() => window.holospace.linux.screen)).includes("raw-42x"), "the guest took the backspace");
+      // How long one key takes to come back as an echo. Logged, not asserted: it depends on the machine.
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
 
       // The shared workspace, both ways.
       await page.evaluate(() => window.holospace.linux.write("note.txt", "from the page\n"));
@@ -666,6 +695,225 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([space.id, space.phase, space.saved], [appId, "suspended", 1]);
       assert.equal(await click("#life", "life-answer", "resume"), "resumed");
       await page.waitForFunction(() => window.holospace.space.journal === 2);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Holo Linux: the same kernel booted here on Holo Linux's Debian root, in a real terminal, kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: Holo Linux boots in the tab to Debian's bash, answers in a terminal, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 420_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-boot");
+      // The kernel's own messages are shown as it boots, then Holo Linux's bash prompt.
+      await screenHas("Run /init as init process");
+      await page.waitForFunction(() => window.holospace.linux.readyMs !== undefined, null, long);
+      const booted = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings, readyMs: window.holospace.linux.readyMs }));
+      assert.deepEqual([booted.space.arch, booted.space.phase], ["riscv64", "running"]);
+      assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "kernel, root and layer came in by name, through admission");
+      console.log(`# ${name}: Holo Linux ready in ${booted.readyMs} ms (fetch ${booted.timings.fetchMs}, check ${booted.timings.checkMs}, emulator ${booted.timings.loadMs}, disk ${booted.timings.assembleMs}, then the boot)`);
+      // xterm.js draws on the next frames, so the drawn prompt is waited for.
+      await page.waitForFunction(() => document.getElementById("term").textContent.includes("root@holo"), null, { timeout: 30_000 });
+
+      // It is Debian's bash on Linux 6.6.
+      await type("echo sh=$0; cat /etc/debian_version; uname -sr; echo done-$((2*21))");
+      await screenHas("done-42");
+      const screen = await page.evaluate(() => window.holospace.linux.screen);
+      assert.match(screen, /sh=-?bash/);
+      assert.match(screen, /\n13\.\d+\n/);
+      assert.match(screen, /Linux 6\.6\.0/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: Holo Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // Suspended, kept, and back after a reload with what it had.
+      await type("KEEP=holo-$((5*5)); echo kept > /root/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: Holo Linux suspend kept ${Math.round(kept.storedBytes / 1e6)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = booted.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.phase], [id, "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /root/kept.txt");
+      await screenHas("back-holo-25");
+      await screenHas("kept\n");
+      console.log(`# ${name}: Holo Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// x86-64 Linux on v64: Alpine from its official ISO, booted here, in the same terminal, kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: x86-64 Linux boots on v64 to Alpine's root shell, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      // Firefox boots v64's Alpine in about six minutes on a desktop (measured 353 s), more on CI's runners.
+      const long = { timeout: name === "chromium" ? 600_000 : 1_200_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      await page.click("#linux-v64");
+      await page.waitForFunction(() => window.holospace.linux.readyMs !== undefined, null, long);
+      const booted = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings, readyMs: window.holospace.linux.readyMs }));
+      assert.deepEqual([booted.space.arch, booted.space.phase], ["x86_64", "running"]);
+      assert.deepEqual(booted.timings.trail.map((t) => t.answer), ["accept", "accept", "accept"], "ISO, kernel and initramfs came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux ready in ${booted.readyMs} ms (fetch and check ${booted.timings.fetchMs}, emulator ${booted.timings.loadMs}, then the boot)`);
+
+      // It is Alpine on a 64-bit Linux kernel.
+      await type("uname -m; uname -r; cat /etc/alpine-release; echo done-$((2*21))");
+      await screenHas("done-42");
+      const screen = await page.evaluate(() => window.holospace.linux.screen);
+      assert.match(screen, /\nx86_64\n/);
+      assert.match(screen, /\n3\.24\.\d+\n/);
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // Suspended, kept, and back after a reload with what it had.
+      await type("KEEP=x64-$((5*5)); echo kept > /root/kept.txt; echo set-$((1+2))");
+      await screenHas("set-3");
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${Math.round(kept.storedBytes / 1e6)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = booted.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /root/kept.txt");
+      await screenHas("back-x64-25");
+      await screenHas("kept\n");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Alpine Linux on Hologram's own x86-64 core: never booted here. It opens at its prompt from the
+// published snapshot, in the terminal the other machines use, and is kept across a reload.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: Alpine Linux on Hologram's x86-64 core opens at its prompt from its snapshot, answers, and comes back after a reload`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      await page.goto(url);
+      await ready(page);
+      const long = { timeout: 600_000 };
+      const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
+      const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
+      const life = async (action) => {
+        await page.evaluate(() => { document.getElementById("linux-answer").textContent = ""; });
+        await page.click(`#linux-life button[data-action="${action}"]`);
+        await page.waitForFunction(() => /^(\w+: |refused)/.test(document.getElementById("linux-answer").textContent), null, long);
+        return (await page.textContent("#linux-answer")).split(": ")[1];
+      };
+
+      const clicked = Date.now();
+      await page.click("#linux-x64");
+      await page.waitForFunction(() => window.holospace.linux.timings !== null, null, long);
+      const linux = await page.evaluate(() => ({ space: window.holospace.linux.space, timings: window.holospace.linux.timings }));
+      assert.deepEqual([linux.space.arch, linux.space.phase, linux.space.saved], ["x86_64", "running", 0]);
+      assert.deepEqual(linux.timings.trail.map((t) => t.answer), ["accept"], "the snapshot came in by name, through admission");
+      console.log(`# ${name}: x86-64 Linux at its prompt in ${linux.timings.totalMs} ms (fetch ${linux.timings.fetchMs}, unpack and check ${linux.timings.checkMs}, emulator ${linux.timings.loadMs}, resume ${linux.timings.resumeMs}); the page saw it ${Date.now() - clicked} ms after the click`);
+
+      // It is a real 64-bit Alpine, already at its prompt, with its own package manager.
+      const typed = Date.now();
+      await type("uname -m; echo hi-$((2+3)); KEEP=kept-$((4*4))");
+      await screenHas("hi-5");
+      console.log(`# ${name}: x86-64 Linux answered its first command ${Date.now() - clicked} ms after the click, ${Date.now() - typed} ms after it was typed`);
+      assert.match(await page.evaluate(() => window.holospace.linux.screen), /\nx86_64\n/);
+      const asked = Date.now();
+      await type("echo alpine-$(cat /etc/alpine-release); apk --version");
+      await screenHas("alpine-3.24.4");
+      await screenHas("apk-tools ");
+      console.log(`# ${name}: Alpine ${"3.24.4"} answered with its release and apk's version in ${Date.now() - asked} ms`);
+      await type("echo quiet-$((3*3))");
+      await screenHas("quiet-9");
+      assert.doesNotMatch(await page.evaluate(() => window.holospace.linux.screen), /greatest stack depth/, "the kernel's notes stay off the terminal");
+
+      // Keys typed at the terminal reach the guest's tty one by one.
+      await page.click("#term");
+      await page.keyboard.type("echo key-$((6*7))x");
+      await page.keyboard.press("Backspace");
+      await page.keyboard.press("Enter");
+      await screenHas("key-42\n");
+      const echo = await page.evaluate(echoTimes);
+      console.log(`# ${name}: x86-64 Linux: a key comes back as an echo in ${echo.median.toFixed(1)} ms (median), ${echo.p90.toFixed(1)} ms (90th percentile)`);
+
+      // The shared workspace: a file the page writes is the file the guest reads.
+      await page.evaluate(() => window.holospace.linux.write("note.txt", "written by the page\n"));
+      await type("cat /workspace/note.txt");
+      await screenHas("written by the page");
+
+      // Suspended, kept, and back after a reload with what it had.
+      assert.equal(await life("suspend"), "paused");
+      const kept = await page.evaluate(() => window.holospace.linux.kept);
+      console.log(`# ${name}: x86-64 Linux suspend kept ${(kept.storedBytes / 1e6).toFixed(1)} MB new of ${Math.round(kept.bytes / 1e6)} MB in ${kept.ms} ms`);
+      const id = linux.space.id;
+      await page.reload();
+      await ready(page);
+      await page.waitForFunction(() => window.holospace.linux.space !== null, null, long);
+      const seen = await page.evaluate(() => window.holospace.linux.space);
+      assert.deepEqual([seen.id, seen.arch, seen.phase], [id, "x86_64", "suspended"]);
+      const resumed = Date.now();
+      assert.equal(await life("resume"), "resumed");
+      await type("echo back-$KEEP; cat /workspace/note.txt");
+      await screenHas("back-kept-16");
+      console.log(`# ${name}: x86-64 Linux resumed after a reload and answered in ${Date.now() - resumed} ms`);
+      assert.equal(await life("terminate"), "ended");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
@@ -1596,6 +1844,89 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await ready();
       const again = await page.evaluate(async () => ({ container: window.holospace.container, c: await window.holospace.ask("d") }));
       assert.deepEqual([again.container.recovered, again.container.lost, again.c], [true, null, [n(3), "abcd"]]);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// A machine-backed app: holo-linux's own code names Alpine by the label of its machine record (machine-app.mjs). The
+// holospace verifies the app, fetches every part of the machine by its label, resumes it, and answers the app's View
+// from it; a part whose bytes are not its label is refused. Needs machine/dist (npm run machine).
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: an app whose code names a machine runs it in its holospace, and its View is answered by Alpine`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/holo-linux.holo"))));
+      const opened = Date.now();
+      // holo-linux names a catalog of machines; #os=alpine opens its Alpine Linux without the picker.
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/holo-linux.holo&os=alpine`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 120_000 });
+      const state = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, machine: window.holospace.machine, os: window.holospace.os }));
+      assert.equal(state.error, null);
+      assert.equal(state.verdict, "verified");
+      assert.equal(state.os?.id, "alpine", "the link's #os picked the catalog's Alpine Linux");
+      // The machine that runs is the one the catalog names for it (released, so not necessarily this run's build).
+      assert.equal(state.machine?.name, state.os.machine, "the machine that runs is the one the catalog names");
+      assert.equal(state.machine.arch, "x86_64");
+      // By name: only the manifest and the hot pack before it runs; the rest arrives as it is reached.
+      assert.equal(state.machine.byName, true, "the machine was resumed by name");
+      console.log(`# ${name}: holo-linux verified and its Alpine running ${Date.now() - opened} ms after the page was opened (machine: fetch ${state.machine.fetchMs}, emulator ${state.machine.loadMs}, hot pack and resume ${state.machine.resumeMs}; hot pack ${(state.machine.hotBytes / 1e6).toFixed(1)} MB)`);
+
+      // The View's requests reach the machine: a command line in, what it printed out.
+      const asked = Date.now();
+      const release = await page.evaluate(() => window.holospace.ask("cat /etc/alpine-release; uname -m; echo sum=$((40+2))"));
+      assert.equal(release, "3.24.4\nx86_64\nsum=42");
+      console.log(`# ${name}: the app's first command answered by Alpine in ${Date.now() - asked} ms`);
+      const kept = await page.evaluate(async () => { await window.holospace.ask("echo kept-$((6*7)) > /root/kept.txt"); return window.holospace.ask("cat /root/kept.txt"); });
+      assert.equal(kept, "kept-42", "the machine keeps what an earlier command did");
+      const lazy = await page.evaluate(() => window.holospace.machineStatus());
+      console.log(`# ${name}: after the session: ${lazy.demanded} pieces fetched on demand (${(lazy.demandedBytes / 1e6).toFixed(1)} MB), ${(lazy.streamedBytes / 1e6).toFixed(1)} MB streamed, ${lazy.absent} RAM pages still absent`);
+
+      // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
+      const view = page.frameLocator("#view");
+      await view.locator("#request").fill("apk --version");
+      await view.locator("#submit").click();
+      await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
+
+      // The machine's console (window.holospace.terminal): keys written to it reach Alpine's tty, and what Alpine
+      // prints comes back as it is.
+      const console_ = await page.evaluate(async () => {
+        let seen = "";
+        const session = window.holospace.terminal((text) => { seen += text; });
+        await session.write("echo console-$((7*6))\r");
+        for (let i = 0; i < 400 && !/console-42\r?\n/.test(seen); i++) await new Promise((done) => setTimeout(done, 25));
+        session.close();
+        return { seen };
+      });
+      assert.match(console_.seen, /console-42\r?\n/, "a key written to the console is answered by Alpine's shell");
+
+      // The machine's network (machine-net.mjs): Alpine's own apk installs a package over it, from the
+      // machine's BLAKE3-named mirror, and the package runs.
+      const installed = Date.now();
+      const apk = await page.evaluate(async () => {
+        let seen = "";
+        const session = window.holospace.terminal((text) => { seen += text; });
+        await session.write("apk add htop >/dev/null 2>&1; echo apk-$?; htop --version | head -1\r");
+        for (let i = 0; i < 7200 && !/apk-\d+[\s\S]*htop[^\n]*\n|apk-[1-9]/.test(seen); i++) await new Promise((done) => setTimeout(done, 50));
+        session.close();
+        return { seen: seen.slice(-300), net: (await window.holospace.machineStatus()).net };
+      });
+      assert.match(apk.seen, /apk-0\r?\nhtop 3\.[^\n]*\n/, JSON.stringify(apk));
+      assert.ok(apk.net.fromMirror > 0, "the packages came from the mirror");
+      console.log(`# ${name}: apk add htop over the machine's network in ${Date.now() - installed} ms (${JSON.stringify(apk.net)})`);
+
+      // A part that is not its label is refused, and nothing runs: here the machine this shell built, from its own dist.
+      const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
+      const refused = await page.evaluate(async (name) => {
+        const { fetchMachine } = await import("./machine-app.mjs");
+        const from = new URL("./machine/dist/kappa/", location.href).href;
+        const fetchBytes = async (at) => { const bytes = new Uint8Array(await (await fetch(at)).arrayBuffer()); if (bytes.length > 1000) bytes[bytes.length >> 1] ^= 1; return bytes; };
+        try { await fetchMachine(name, { from, fetchBytes }); return null; } catch (error) { return error.code; }
+      }, built);
+      assert.equal(refused, "machine.altered");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
