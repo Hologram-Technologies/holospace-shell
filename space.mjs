@@ -3,6 +3,7 @@
 //   space.html#app=blake3:<label>&holo=<address of the published holo>&ide=blake3:<label>&source=<where the IDE is published>[&store=kappa/]
 //   space.html#app=blake3:<label>&from=<store>        (a Prism store: an https address, or github:<owner>/<repo>)
 //   space.html#holo://blake3:<label>[?from=<store>]    (a holo link, as prism-code push prints it)
+//   …&edit   opens with the IDE shown;   …&dev   on this machine's loopback only: the IDE edits the project on disk (dev.mjs)
 //
 // With no address for the app's bytes, they are asked of the stores the link names, then those this browser learned,
 // then those the page names beside it (stores.json), as Hologram's KappaSync asks (stores.mjs): the first bytes that
@@ -17,6 +18,7 @@
 // a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
+import { devMode, mirroredWorkspace, readProject } from "./dev.mjs";
 import { STORE_LOCK, appStore, emitter, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
@@ -485,7 +487,16 @@ async function begin() {
       $("ide-state").dataset.state = "wait";
       // The app's source, for an app whose holo carries none: read once from the repository it is published
       // from, into its workspace, where the IDE opens it. Files the person already has there are kept.
-      if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
+      // Served on this machine for editing (dev.mjs): the project on disk is the app's source, read again each time
+      // the IDE opens, so the IDE shows the files as they are now; its writes go back to the disk.
+      const dev = devMode(asked);
+      if (dev && state.app) {
+        say("ide-state", "Reading the project from disk…");
+        const project = await readProject();
+        await space.workspace.writeFiles([...project.files]);
+        if (project.entry !== null) await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry: project.entry, files: [...project.files.keys()].sort() })));
+        state.source = { disk: true, files: project.files.size, entry: project.entry };
+      } else if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
         say("ide-state", "Reading the app's source…");
         try {
           const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -524,7 +535,7 @@ async function begin() {
       stopIde?.();
       stopIde = serveIde({
         frame, ideOrigin, kernels: h.kernels, build,
-        space: { workspace: space.workspace, storage: space.storage },
+        space: { workspace: dev ? mirroredWorkspace(space.workspace) : space.workspace, storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
       });
@@ -542,6 +553,8 @@ async function begin() {
     return state.ide;
   };
   edit.addEventListener("click", () => { window.holospace.edit(); });
+  // `&edit` in the link: the page opens with the IDE shown (`prism-code edit`).
+  if (chosen !== null && asked.has("edit")) window.holospace.edit();
   // The frame's IDE control opens the same IDE, here, in this app's holospace.
   if (chosen !== null) {
     frame.setAttribute("ide", "here");
