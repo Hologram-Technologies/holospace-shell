@@ -2,8 +2,10 @@
 //
 // It decides nothing about what runs. Before anything of a line runs, each command in it is put to the kernel's
 // command word (HK-12, route `command`): `<found> <verified> <path>`,
-//   found     builtin (one of BUILTINS), table (the holospace's command table names a program for it), none
-//   verified  for a program: its bytes hash to the κ the table names for it (BLAKE3); a builtin is the shell's own
+//   found     builtin (one of BUILTINS), table (the holospace's command table names a program for it, or the name
+//             is one of prism-code's that the toolchain runs, check and build), none
+//   verified  for a program: its bytes hash to the κ the table names for it (BLAKE3); for check and build, the
+//             toolchain's listing hashes to the κ the shell pins for it (toolchain-pin.mjs); a builtin is the shell's own
 //   path      inside, or outside when any path the command names (its arguments that are paths, its redirections,
 //             from any directory the line could be in when it runs) is not in the workspace
 // and acts on the answer: builtin runs the builtin, run starts the program as a process (process.mjs: its every
@@ -14,11 +16,16 @@
 // read, so an assignment takes effect from the next line), NAME=value (alone, it sets the shell's variable; before
 // a command, that command's), pipes |, redirections > >> < (to and from files in the workspace), && || ;, and #
 // comments. A pipeline runs one command after another, each given the whole output of the one before.
-// The builtins: cd ls cat cp mv rm mkdir echo env pwd exit.
+// The builtins: cd ls cat cp mv rm mkdir echo env pwd exit, and prism-code's test verify run, which judge and run a
+// holo with the holospace's own open path and replace(). check and build are prism-code's own build (toolchain.mjs).
 const refuse = (code, message, more = {}) => { throw Object.assign(new Error(message), { code, ...more }); };
 const enc = new TextEncoder();
 
-export const BUILTINS = Object.freeze(["cd", "ls", "cat", "cp", "mv", "rm", "mkdir", "echo", "env", "pwd", "exit"]);
+export const BUILTINS = Object.freeze(["cd", "ls", "cat", "cp", "mv", "rm", "mkdir", "echo", "env", "pwd", "exit", "test", "verify", "run"]);
+/** prism-code's names that run its toolchain as a program (toolchain.mjs), each resolved to the toolchain's κ. */
+export const TOOLCHAIN_COMMANDS = Object.freeze(["check", "build"]);
+/** prism-code's commands the shell runs: `check && build && run` on a project in the workspace. */
+export const PRISM_COMMANDS = Object.freeze(["check", "build", "test", "verify", "run"]);
 /** The status a line ends with when it is refused, a name is not found, or a process ends without a code. */
 export const STATUS = Object.freeze({ refused: 126, notfound: 127, killed: 130, time: 124, memory: 137, trap: 134 });
 
@@ -145,11 +152,13 @@ const shown = (at) => `/${at}`;
 
 // The paths a command names: its redirections, and for a builtin its arguments that are paths; for a program, every
 // argument that could be one (it has a /, or is . or ..), since what it does with them is its own.
-const PATH_BUILTINS = new Set(["cd", "ls", "cat", "cp", "mv", "rm", "mkdir"]);
+const PATH_BUILTINS = new Set(["cd", "ls", "cat", "cp", "mv", "rm", "mkdir", "test", "verify", "run"]);
 function pathsOf(command) {
   const [name, ...args] = command.argv;
   const paths = command.redirects.map((r) => r.path);
   if (name === undefined) return paths;
+  // prism-code's commands take a project folder or a holo: each argument that is not a flag is a path.
+  if (TOOLCHAIN_COMMANDS.includes(name)) return [...paths, ...args.filter((arg) => !(arg.startsWith("-") && arg.length > 1))];
   if (BUILTINS.includes(name)) {
     if (PATH_BUILTINS.has(name)) paths.push(...args.filter((arg) => !(arg.startsWith("-") && arg.length > 1)).filter((arg) => !(name === "cat" && arg === "-")));
     if (name === "cd" && args.length === 0) paths.push("/");
@@ -168,10 +177,15 @@ function pathsOf(command) {
  *   labelOf     BLAKE3 labels, as the store takes them
  *   env, cwd    where it starts ("/" the workspace's root)
  *   jspi        whether a program can be given input as it is typed (WebAssembly JSPI); elsewhere it is given none
+ *   prism       prism-code's commands, each optional:
+ *                 lookup(name) -> κ of the toolchain for check and build, or null; bytes(κ) -> its listing's bytes
+ *                 spawn(name, args, options) -> check or build as a process (holospace.mjs, toolchain.mjs)
+ *                 open(holoBytes, { prove }) -> the holospace's judgement (holospace.mjs open): test and verify
+ *                 replace(holoBytes) -> the holospace's replace(): run
  * Gives { run(line, io) -> { status, refused, answers }, cwd, env, status, ended, input(bytes), endInput(),
  * interrupt(), resize(cols, rows), running }. `io` is { out(bytes), err(bytes) }, where a line's output goes.
  */
-export function createShell({ workspace, decide, commands, spawn, labelOf, env = {}, cwd = "/", jspi = false, terminal = null } = {}) {
+export function createShell({ workspace, decide, commands, spawn, labelOf, env = {}, cwd = "/", jspi = false, terminal = null, prism = {} } = {}) {
   if (typeof decide !== "function") refuse("shell.decide", "the shell needs the kernel's command word, decide(line)");
   const state = { cwd: shown(resolvePath("/", cwd) ?? ""), env: { HOME: "/", ...env }, status: 0, ended: false, foreground: null, size: terminal };
   state.env.PWD = state.cwd;
@@ -185,15 +199,24 @@ export function createShell({ workspace, decide, commands, spawn, labelOf, env =
     let verified = "no";
     let label = null;
     let bytes = null;
+    let toolchain = false;
     if (name === undefined || BUILTINS.includes(name)) { found = "builtin"; verified = "yes"; }
-    else if ((label = commands?.lookup(name) ?? null) !== null) {
+    else if (TOOLCHAIN_COMMANDS.includes(name)) {
+      // prism-code's own: the toolchain's κ, never a name of the holospace's table (which cannot hold these names).
+      if ((label = prism.lookup?.(name) ?? null) !== null) {
+        found = "table";
+        toolchain = true;
+        bytes = await Promise.resolve().then(() => prism.bytes(label)).catch(() => null);
+        verified = bytes instanceof Uint8Array && labelOf(bytes) === label ? "yes" : "no";
+      }
+    } else if ((label = commands?.lookup(name) ?? null) !== null) {
       found = "table";
       bytes = await commands.bytes(label).catch(() => null);
       verified = bytes !== null && labelOf(bytes) === label ? "yes" : "no";
     }
     const line = `${found} ${verified} ${inside ? "inside" : "outside"}`;
     const answer = String(await decide(line)).trim();
-    return { name: name ?? "", line, answer, label };
+    return { name: name ?? "", line, answer, label, toolchain };
   }
 
   async function run(line, io = {}) {
@@ -275,11 +298,11 @@ export function createShell({ workspace, decide, commands, spawn, labelOf, env =
     const env = { ...state.env, ...Object.fromEntries(command.assigns) };
     if (command.argv.length === 0) { Object.assign(state.env, Object.fromEntries(command.assigns)); return 0; }
     const [name, ...args] = command.argv;
-    if (said.answer === "notfound") { err(`prism-shell: ${name}: not found: no builtin and no program in this holospace's command table has that name (shell.notfound)\n`); return STATUS.notfound; }
+    if (said.answer === "notfound") { err(`prism-shell: ${name}: not found: ${TOOLCHAIN_COMMANDS.includes(name) ? "this shell was given no toolchain to run prism-code's" : "no builtin and no program in this holospace's command table has that name"} (shell.notfound)\n`); return STATUS.notfound; }
     if (said.answer === "builtin") return builtin(name, args, { stdin, out, err, env });
     // run: a program from the table, as a process.
     const interactive = terminal && jspi;
-    const child = await spawn(name, args, { cwd: state.cwd.slice(1), env, stdin: interactive ? null : stdin, open: interactive, separate: true, terminal: state.size });
+    const child = await (said.toolchain ? prism.spawn : spawn)(name, args, { cwd: state.cwd.slice(1), env, stdin: interactive ? null : stdin, open: interactive, separate: true, terminal: state.size });
     state.foreground = child;
     try {
       const pump = async (stream, take) => { for (const reader = stream.getReader(); ;) { const { done, value } = await reader.read(); if (done) break; take(value); } };
@@ -398,12 +421,61 @@ export function createShell({ workspace, decide, commands, spawn, labelOf, env =
           }
           return status;
         }
+        case "test": case "verify": case "run": return await judged(name, args, { say, fail });
         default: return fail("is not a builtin", 2);
       }
     } catch (error) {
       if (error?.code === "shell.usage") return fail(error.message, 2);
       throw error;
     }
+  }
+
+  // prism-code's test, verify and run, on a holo in the workspace: the one `build` wrote under the directory the
+  // shell is in (.prism/build), or the one named. Each is judged by the holospace's own open path; nothing is taken
+  // from the toolchain that built it.
+  async function judged(name, args, { say, fail }) {
+    if (args.some((arg) => arg.startsWith("-") && arg.length > 1) || args.length > 1) return fail(`usage: ${name} [<app.holo>]`, 2);
+    let target;
+    if (args.length === 1) target = at(args[0]);
+    else {
+      const folder = resolvePath(state.cwd, ".prism/build");
+      const held = await workspace.readDirectory(folder).catch(() => []);
+      const holos = held.filter((entry) => !entry.dir && entry.name.endsWith(".holo")).map((entry) => `${folder}/${entry.name}`);
+      if (holos.length !== 1) return fail(holos.length === 0 ? `no holo was named and /${folder} holds none: build writes one` : `no holo was named and /${folder} holds ${holos.length}: name one`, 2);
+      [target] = holos;
+    }
+    let bytes;
+    try { bytes = await workspace.readFile(target); } catch (error) { return fail(`/${target}: ${error?.code === "fs.absent" ? "no such file" : error?.message ?? error}`, 2); }
+    const label = labelOf(bytes);
+    if (name === "run") {
+      if (typeof prism.replace !== "function") return fail("this holospace runs no builds of its own: a project's holospace, or a holospace's page, runs one", 2);
+      const result = await prism.replace(bytes);
+      if (!result?.replaced) {
+        say(`/${target}: not run: ${result?.reason ?? "refused"}${result?.why ? ` (${result.why})` : ""}. What runs is unchanged.\n`);
+        return 1;
+      }
+      const how = result.started ? ", started" : `, in place of the build before${result.carried ? `, ${result.carried} steps carried` : ""}`;
+      say(`/${target}: ${result.label} runs now, judged and proved here${how}${result.reason === "state.reset" ? ` (${result.why})` : ""}.\n`);
+      return 0;
+    }
+    if (typeof prism.open !== "function") return fail("this shell has no holospace to judge a holo with", 2);
+    if (name === "test") {
+      const opened = await prism.open(bytes, { prove: false });
+      const replay = opened.replay;
+      if (!replay) { say(`/${target}: ${label}: its acceptance vectors were not replayed (${opened.facts?.vectors ?? "skipped"}): its bytes do not hold together\n`); return 1; }
+      const failed = Array.isArray(replay.failed) ? replay.failed.length : Number(replay.failed ?? replay.total - replay.passed);
+      say(`/${target}: ${label}: ${replay.passed} of ${replay.total} acceptance vectors pass${failed ? `, ${failed} fail` : ""}\n`);
+      return opened.facts?.vectors === "passed" && failed === 0 ? 0 : 1;
+    }
+    // verify: every fact the launch verdict rests on, the verdict, and the proof record re-proved by Lean's kernel here.
+    const opened = await prism.open(bytes);
+    const facts = opened.facts ?? {};
+    const replay = opened.replay ? `${opened.replay.passed}/${opened.replay.total}` : "not replayed";
+    const reproved = opened.reproved
+      ? (opened.reproved.passed ? `proved, ${opened.reproved.theorems?.length ?? 0} theorems` : `not proved: ${opened.reproved.reason ?? "refused"}`)
+      : "not re-proved: this holospace has no Lean kernel to prove with";
+    say(`/${target}: ${label}\n  seal ${facts.seal}, members ${facts.members}, provenance ${facts.provenance}, vectors ${facts.vectors} (${replay}), signature ${facts.signature}\n  verdict ${opened.verdict}\n  reproved ${reproved}\n`);
+    return opened.verdict === "verified" && opened.proved === true ? 0 : 1;
   }
 
   return Object.freeze({

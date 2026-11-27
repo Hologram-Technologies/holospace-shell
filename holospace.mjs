@@ -24,7 +24,10 @@
 //                 holospace.extensionGate(facts)       the same for an editor extension, from the editor's own facts
 //   Processes     space.commands                       an app's command table: name -> κ of a WASI 0.2 program
 //                 space.spawn(name, args, options)     that program as a process, every event the process kernel's
-//                 space.shell(options)                 the Prism shell on the app's workspace, each command the kernel's
+//                 space.shell(options)                 the Prism shell on the app's workspace, each command the kernel's;
+//                                                      with { toolchain }, prism-code's check and build (toolchain.mjs),
+//                                                      and test, verify and run on the holospace's own open path
+//                 holospace.toolchain(options)         the pinned toolchain the shell's check and build run, loaded on first use
 //   Serve         space.serve(componentBytes)          a holospace's HTTP server at /~/<space κ>/: a component that exports
 //                                                      wasi:http/incoming-handler, started or replaced (http.mjs)
 //                 holospace.request(url, init)         one request to /~/<space κ>/<path>, routed by the kernel (HK-13)
@@ -50,7 +53,8 @@ import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs"
 import { appStore, mountView, viewDocument, viewErrorOf, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
 import { SPACE_EVENTS, emitter } from "./events.mjs";
 import { liveProcesses, spawnProcess } from "./process.mjs";
-import { BUILTINS, createShell, parse as parseCommandLine } from "./prism-shell.mjs";
+import { BUILTINS, PRISM_COMMANDS, TOOLCHAIN_COMMANDS, createShell, parse as parseCommandLine } from "./prism-shell.mjs";
+import { TOOLCHAIN } from "./toolchain-pin.mjs";
 import { jspiAvailable } from "./wasi.mjs";
 import { HTTP_LIMITS, SERVED, httpServers, previewDocument, servedAt, servedPath } from "./http.mjs";
 
@@ -58,7 +62,7 @@ export {
   HTTP_LIMITS, SERVED, serveHttp, servedAt, servedPath,
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
   SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
-  BUILTINS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
+  BUILTINS, PRISM_COMMANDS, TOOLCHAIN, TOOLCHAIN_COMMANDS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
@@ -361,7 +365,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    * user's standing answers, all kept under its identity. `kind` names its files' folder; `named` is what
    * the answer says it was named by.
    */
-  async function holospaceOf(definition, kind, named, { arch, capabilities, trusted }) {
+  async function holospaceOf(definition, kind, named, { arch, capabilities, trusted, replaceOf = null }) {
       const space = await host.provision(definition, arch, { capabilities, scopes: {}, trusted });
       const hex = space.id.slice(space.id.indexOf(":") + 1);
       const repository = `holospace/${hex}`;
@@ -397,8 +401,29 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       return Object.freeze({
         id: space.id, arch: space.arch, ...named, space, workspace,
         commands, spawn,
-        /** The Prism shell on this holospace's workspace: each command the command kernel's, each program run by spawn. */
-        shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable() } = {}) => createShell({ workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi }),
+        /**
+         * The Prism shell on this holospace's workspace: each command the command kernel's, each program run by spawn.
+         * `toolchain` (holospace.toolchain()) gives it prism-code's check and build, each run as a process of the
+         * toolchain's κ; test and verify judge a holo with this library's open(); run hands one to `replace` (a
+         * project's own replace() by default), which judges it again before it runs.
+         */
+        shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable(), toolchain = null, replace = replaceOf?.() ?? null } = {}) => createShell({
+          workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi,
+          prism: {
+            open: (holoBytes, options) => open(new Uint8Array(holoBytes), options),
+            replace,
+            ...(toolchain ? {
+              lookup: (name) => (TOOLCHAIN_COMMANDS.includes(name) ? toolchain.label : null),
+              bytes: (label) => (label === toolchain.label ? toolchain.listingBytes() : null),
+              // check or build as a process: the toolchain's listing is the program the process kernel is told of, held to its κ.
+              spawn: async (name, args = [], { cwd: at = "", env: given = {}, terminal: size = null, ...more } = {}) => {
+                const label = TOOLCHAIN_COMMANDS.includes(name) ? toolchain.label : null;
+                const bytes = label === null ? null : await toolchain.listingBytes().catch(() => null);
+                return spawnProcess(bytes, { ...more, stdin: null, open: false, expected: label, name, args, cwd: at, env: given, terminal: size, workspace, decide: kernels.process.decide, imports: kernels.programImports.decide, runner: await toolchain.runner(name), timeoutMs: toolchain.timeoutMs });
+              },
+            } : {}),
+          },
+        }),
         storage: ownStorage(space),
         /** Where this holospace's HTTP server is: /~/<its κ>/. */
         url: servedAt(space.id),
@@ -447,7 +472,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       const put = await store.putObject(new Uint8Array(), { artifactType: "application/vnd.holospace.commands.v1+json", config: { schema: "holospace/commands/1", identity, commands: Object.fromEntries(table) } });
       await store.setTag(repository, "commands", put.manifest);
     };
-    const named = (name) => { if (typeof name !== "string" || !COMMAND_NAME.test(name) || BUILTINS.includes(name)) refuse("commands.name", `${JSON.stringify(name)} is not a name a program can have here: letters, digits, . _ and -, and not a builtin's`); return name; };
+    const named = (name) => { if (typeof name !== "string" || !COMMAND_NAME.test(name) || BUILTINS.includes(name) || PRISM_COMMANDS.includes(name)) refuse("commands.name", `${JSON.stringify(name)} is not a name a program can have here: letters, digits, . _ and -, and not a builtin's or prism-code's`); return name; };
     return Object.freeze({
       lookup: (name) => table.get(name) ?? null,
       bytes: (label) => store.getBlob(label),
@@ -787,9 +812,11 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(marker[1]); } catch { refuse("project.id", `${PROJECT_FILE} is not text`); }
       const id = projectIdOf(text);
       if (id === null) refuse("project.id", `${PROJECT_FILE} does not hold exactly one line id = "<64 lowercase hex>"; run \`npx prism-code@latest init\` in the folder to report it`);
-      const held = await holospaceOf({ project: id }, "proj", { project: id }, { arch, capabilities, trusted });
+      let built = null;
+      const held = await holospaceOf({ project: id }, "proj", { project: id }, { arch, capabilities, trusted, replaceOf: () => built.replace });
       await held.workspace.writeFiles(entries.map(([path, bytes]) => [path.replace(/^\/+/, ""), bytes]));
-      return Object.freeze({ ...held, ...builds(held.space) });
+      built = builds(held.space);
+      return Object.freeze({ ...held, ...built });
     },
     /**
      * A holospace's own storage: a folder kept in the store under its identity, behind the gate. The
@@ -822,6 +849,26 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     },
     /** One request line to the gate kernel: allow, relayed, ask, deny, or invalid for a line it does not admit. */
     permission: (line) => kernels.capabilityGate.decide(typeof line === "string" ? line : permissionLine(line)),
+    /**
+     * The toolchain the shell's check and build run (toolchain.mjs): the one this release pins (toolchain-pin.mjs),
+     * its files admitted by label into this store, Lean's kernel the one at kernelBase. Nothing of it is loaded until
+     * a command needs it. `fetchBytes` is how its source is asked, `host` what runs a job (a worker per job here).
+     */
+    toolchain({ pin = TOOLCHAIN, fetchBytes: fetchToolchain, kernelFetch, host, timeoutMs } = {}) {
+      let opened = null;
+      const load = () => (opened ??= import(/* @vite-ignore */ new URL("./toolchain.mjs", import.meta.url).href).then(async (module) => module.openToolchain({
+        pin, store, fetchBytes: fetchToolchain, host: (await host) ?? module.workerHost(),
+        kernel: kernelPins(kernelBase ?? new URL("./lean-kernel/", base)),
+        ...(kernelFetch ? { kernelFetch } : fetchBytes ? { kernelFetch: async (url) => new Response(await get(url)) } : {}),
+      })).catch((error) => { opened = null; throw error; }));
+      return Object.freeze({
+        label: pin.label,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        listingBytes: async () => (await load()).listingBytes(),
+        runner: async (name) => (await load()).runner(name),
+        opened: load,
+      });
+    },
     /** Fetch bytes by `blake3:` or `sha256:` name from sources; admission decides what happens to each response. */
     fetchByName: (name, sources, { stage = "import" } = {}) => fetchByName(name, sources, kernels, { stage, fetchBytes: get }),
     sha256,

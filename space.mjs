@@ -294,7 +294,9 @@ async function begin() {
   state.pulled = pulled ? { bundle: asked.get("bundle"), files: pulled.files.size } : null;
   say("identity", space.id);
   $("about").hidden = false;
-  terminalFor(space);
+  // The shell's check and build run the toolchain this release pins, loaded on first use; run hands a build to this
+  // page's replace(), which judges it as it judges the IDE's.
+  terminalFor(space, { toolchain: h.toolchain(), replace: (holoBytes) => replace(holoBytes) });
 
   // The running app runs as a container in this holospace: in a worker of its own, under the holospace's
   // limits, every move the lifecycle kernel's, each step saved after its answer and taken up again on the
@@ -598,7 +600,7 @@ async function begin() {
  * is a process whose events the process kernel decides (holospace.mjs: commands, spawn, shell). The control shows and
  * hides it; window.holospace.terminal opens it and reads it.
  */
-function terminalFor(space) {
+function terminalFor(space, { toolchain = null, replace = null } = {}) {
   const control = $("terminal-open");
   const panel = $("terminal");
   control.hidden = false;
@@ -625,7 +627,7 @@ function terminalFor(space) {
       }
     }
     if (session === null) {
-      const shell = space.shell();
+      const shell = space.shell({ toolchain, replace });
       session = made.module.shellSession(made.term, shell);
       status.shell = shell;
       session.ended.then(() => { session = null; });
