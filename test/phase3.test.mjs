@@ -297,3 +297,27 @@ test("an app's own storage is held to a quota: a write past it is refused whole,
   const reader = await h.app({ address: labelOf(enc.encode("reader")), capabilities: ["read"] });
   await assert.rejects(h.storage(reader.space, { quota: 1 }).writeFile("x", new Uint8Array(5)), refuses("fs.denied", "deny"));
 });
+
+// Locks by name, as navigator.locks keeps them: one holder per name.
+function namedLocks() {
+  const held = new Set();
+  return { request(name, options, callback) {
+    if (!held.has(name)) { held.add(name); callback({ name }); return new Promise(() => {}); }
+    return Promise.resolve(options.ifAvailable ? callback(null) : new Promise(() => {}));
+  } };
+}
+
+test("pages that each open a different app take locks named for it, so each writes; two pages of one app take turns", async () => {
+  const map = new Map();
+  const locks = namedLocks();
+  const chess = await open(map, { locks, lock: "holospace-store:app-a" });
+  const game = await open(map, { locks, lock: "holospace-store:app-b" });
+  const again = await open(map, { locks, lock: "holospace-store:app-a" });
+  assert.equal(chess.store.writable, true);
+  assert.equal(game.store.writable, true, "a page running another app is not held up by this one");
+  assert.equal(again.store.writable, false, "a second page of the same app still waits its turn");
+  // Both write into the one store, each into its own app's space, and each reads the other's bytes.
+  await (await chess.app({ address: A })).workspace.writeFile("a.txt", enc.encode("chess"));
+  await (await game.app({ address: B })).workspace.writeFile("b.txt", enc.encode("game"));
+  assert.equal(dec.decode(await (await game.app({ address: A })).workspace.readFile("a.txt")), "chess");
+});

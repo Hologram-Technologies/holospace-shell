@@ -99,3 +99,29 @@ test("bytes that differ from the requested name are never returned, whatever the
     }
   }
 });
+
+// A browser replays an app's vectors in a worker that is ended afterwards (hologram.mjs, replayInWorker), so the
+// instance every vector makes is given back at once. The worker's count must be the one a replay here gives.
+test("a replay in a worker of its own gives the counts a replay here gives, and a replay that fails blocks the app", async () => {
+  const { replayInWorker } = await import("../hologram.mjs");
+  for (const holo of ["../fixtures/Calculator.holo", "../fixtures/Calculator.v6.holo", "../fixtures/capability-gate.holo"]) {
+    const holoBytes = await bytes(holo);
+    const here = await inspect(holoBytes, { replayer: null });
+    const there = await inspect(holoBytes, { replayer: replayInWorker });
+    assert.deepEqual([there.facts.vectors, there.replay], [here.facts.vectors, here.replay], holo);
+    assert.ok(here.replay.total > 0, `${holo} carries vectors`);
+  }
+  // A replayer that finds a failing vector, or that cannot run, leaves the vectors fact "failed", and the kernel blocks.
+  const calculator = await bytes("../fixtures/Calculator.holo");
+  for (const replayer of [async () => ({ total: 22, passed: 21, failed: 1 }), async () => { throw Object.assign(new Error("gone"), { code: "engine.trap" }); }]) {
+    const opened = await openApp(calculator, kernels, { replayer });
+    assert.deepEqual([opened.facts.vectors, opened.verdict, opened.dispatch], ["failed", "blocked", null]);
+  }
+});
+
+test("a replay whose worker cannot start is made on this thread, not taken as a failed vector", async () => {
+  const calculator = await bytes("../fixtures/Calculator.holo");
+  const here = await inspect(calculator, { replayer: null });
+  const unstarted = await inspect(calculator, { replayer: async () => { throw Object.assign(new Error("no worker"), { code: "engine.setup" }); } });
+  assert.deepEqual([unstarted.facts.vectors, unstarted.replay], [here.facts.vectors, here.replay]);
+});

@@ -13,6 +13,11 @@ export const SPECS = {
   launchVerdict: "./specs/launch-verdict.json",
   admission: "./specs/admission.json",
   capabilityGate: "./specs/capability-gate.json",
+  ideBoundary: "./specs/ide-boundary.json",
+  programImports: "./specs/program-imports.json",
+  process: "./specs/process.json",
+  command: "./specs/command.json",
+  routing: "./specs/routing.json",
 };
 
 export const pinned = await json("../kernels/kernel.json");

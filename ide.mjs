@@ -152,6 +152,9 @@ export function chooseIde(link, fallback) {
   if (fallback === null || typeof fallback !== "object" || !LABEL.test(fallback.label ?? "")) return null;
   let source;
   try { source = new URL(fallback.source); } catch { return null; }
-  if (source.protocol !== "https:" && source.hostname !== "localhost" && source.hostname !== "127.0.0.1") return null;
+  // https, or this machine's own loopback, which the browser treats as a secure context: localhost, *.localhost,
+  // any of 127.0.0.0/8, or [::1].
+  const loopback = source.hostname === "localhost" || source.hostname.endsWith(".localhost") || /^127(\.\d{1,3}){3}$/.test(source.hostname) || source.hostname === "[::1]";
+  if (source.protocol !== "https:" && !loopback) return null;
   return { label: fallback.label, source: source.href, byLabel: folder(fallback.store), from: "ide.json", commit: typeof fallback.commit === "string" ? fallback.commit : null };
 }
