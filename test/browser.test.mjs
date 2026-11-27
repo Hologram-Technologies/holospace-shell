@@ -19,6 +19,9 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 // A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label the label of that
 // listing. It is served from another origin (ideSite, below), as the IDE's own site serves it, and does what an IDE
 // inside a holospace does: it asks over holospace-ide/1 and records what it was answered.
+// The project on disk of a holospace served for editing (dev.mjs), as prism-code's serve() lists it at
+// /_hologram/workspace.json and takes a write of one file of it there: what was written, and from which site.
+const disk = { files: [{ path: "README.md", text: "# a project" }, { path: "app/lexlean.toml", text: 'entrypoints = ["src/App.lex.tex"]' }, { path: "app/src/App.lex.tex", text: "on disk" }], posted: [] };
 const standIn = await (async () => {
   const { labelOf } = await import("../store.mjs");
   const enc = new TextEncoder();
@@ -43,6 +46,7 @@ const standIn = await (async () => {
       await call("workspace.writeFiles", [["src/App.lex.tex", enc.encode("edited in the IDE")]]);
       out.read = dec.decode(await call("workspace.readFile", "src/App.lex.tex"));
       out.listed = await call("workspace.readDirectory", "");
+      out.root = (await call("workspace.stat", "")).type;
       await call("storage.writeFile", "/prism-ide/settings.json", enc.encode("{}"));
       out.settings = dec.decode(await call("storage.readFile", "/prism-ide/settings.json"));
       out.refused = { grants: await codeOf(call("storage.readFile", "/grants")), store: await codeOf(call("store.getBlob", "x")), key: await codeOf(call("keys.sign", "x")) };
@@ -132,6 +136,14 @@ const server = createServer(async (request, response) => {
     }
     // The page's default IDE is answered from here, never from the repository's own ide.json: a test
     // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname === "/_hologram/workspace.json") {
+      response.setHeader("content-type", "application/json");
+      if (request.method !== "POST") return response.end(JSON.stringify({ schema: "prism/template-workspace/1", model: "app", files: disk.files, skipped: [] }));
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      disk.posted.push({ ...JSON.parse(Buffer.concat(chunks).toString("utf8")), type: request.headers["content-type"], site: request.headers["sec-fetch-site"] ?? null });
+      return response.end(JSON.stringify({ written: true }));
+    }
     if (pathname.startsWith("/store/")) {
       const bytes = storeObjects.get(pathname.slice("/store/".length));
       if (!bytes) { response.statusCode = 404; return response.end("not in the store"); }
@@ -222,8 +234,12 @@ const ideSite = createServer(async (request, response) => {
     response.writeHead(404).end();
   } catch { response.writeHead(404).end(); }
 });
-await new Promise((done) => ideSite.listen(0, "127.0.0.1", done));
-const ideUrl = `http://127.0.0.1:${ideSite.address().port}/`;
+// 127.0.0.2, not 127.0.0.1: another site, not only another origin, as the IDE's own site is in production
+// (uor-foundation.github.io against hologram-technologies.github.io; github.io is a public suffix). The browser then gives
+// the IDE a process of its own, with its own WebAssembly address space: sharing the apps' process, its Lean and LexLean
+// workers and an app's guest ran it out ("Cannot allocate Wasm memory for new instance", test 83).
+await new Promise((done) => ideSite.listen(0, "127.0.0.2", done));
+const ideUrl = `http://127.0.0.2:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
 test.after(() => { server.close(); ideSite.close(); });
@@ -248,7 +264,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.goto(url);
       await ready(page);
       const kernels = await page.evaluate(() => window.holospace.kernels);
-      assert.deepEqual(Object.keys(kernels.kernels).sort(), ["admission", "capabilityGate", "ideBoundary", "isolation", "launchVerdict", "lifecycle"]);
+      assert.deepEqual(Object.keys(kernels.kernels).sort(), ["admission", "capabilityGate", "command", "ideBoundary", "isolation", "launchVerdict", "lifecycle", "process", "programImports", "routing"]);
 
       const good = await open(page, "./fixtures/Calculator.holo");
       assert.equal(good.verdict, "verified");
@@ -1175,6 +1191,34 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // Phase 3, interfaces 6 to 8: an app in its own holospace, and the IDE loaded into it by one label.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: served on this machine for editing (&dev&edit), the holospace opens with the IDE shown on the project from disk, and each save the IDE makes is written back to the disk`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
+      const address = standIn.labelOf(holo);
+      disk.posted.length = 0;
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/&dev&edit`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // &edit: the IDE opens shown, with no press.
+      await page.waitForFunction(() => window.holospace.ide?.label || window.holospace.ide?.error, null, { timeout: 60_000 });
+      const shown = await page.evaluate(() => ({ ide: window.holospace.ide, open: document.documentElement.classList.contains("ide-open"), source: window.holospace.source ?? null }));
+      assert.equal(shown.ide.error, undefined, JSON.stringify(shown.ide));
+      assert.equal(shown.open, true);
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().startsWith(`${ideUrl}stand-in/`)) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame");
+      await frame.waitForFunction(() => window.result?.done === true, null, { timeout: 60_000 });
+      const result = await frame.evaluate(() => JSON.parse(JSON.stringify(window.result)));
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      // The project from disk is the workspace the IDE opened: its tree, with the model in its own folder.
+      assert.deepEqual(result.listed.map(([n]) => n).sort(), ["README.md", "app", "src"]);
+      // The IDE's save went to the disk, from this page's own origin, as { path, text } JSON; its settings did not.
+      assert.deepEqual(disk.posted.map(({ path, text, type }) => ({ path, text, type })), [{ path: "src/App.lex.tex", text: "edited in the IDE", type: "application/json" }]);
+      assert.ok(disk.posted.every(({ site }) => site === null || site === "same-origin"), JSON.stringify(disk.posted));
+    } finally { await browser.close(); }
+  });
+
   test(`${name}: an app's holospace opens it verified, and "Edit" frames the IDE from its own site, walled off, answering only what the IDE boundary allows`, async () => {
     const browser = await playwright[name].launch();
     try {
@@ -1245,12 +1289,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(result.error, undefined, JSON.stringify(result));
       // Walled: the page that frames it, and what that page holds, are out of its reach.
       assert.deepEqual(result.parent, { document: "walled", host: "walled" });
+      // And the browser's own controls: sandboxed without top navigation (it cannot take this page away), and only the
+      // clipboard delegated of the features this page may use.
+      const walls = await page.evaluate(() => { const f = document.getElementById("ide"); return { sandbox: [...f.sandbox].sort(), allow: f.allow }; });
+      assert.deepEqual(walls, { sandbox: ["allow-downloads", "allow-forms", "allow-modals", "allow-popups", "allow-popups-to-escape-sandbox", "allow-same-origin", "allow-scripts"], allow: "clipboard-read; clipboard-write" });
       // It is told this app and this holospace, with the app's bytes, and nothing else.
       assert.deepEqual(result.connect.app, { address, name: opened.app.name, from: `${url}fixtures/evaluator-loan.holo`, bytes: holo.length });
       assert.deepEqual([result.connect.protocol, result.connect.space], ["holospace-ide/1", { id: opened.app.id, address }]);
       // Interface 8: what it saves is in the app's own workspace, through the channel; its own settings under /prism-ide/.
       assert.equal(result.read, "edited in the IDE");
       assert.deepEqual(result.listed, [["src", 2]], "a folder, as the editor's file-type bits");
+      assert.equal(result.root, 2, "the workspace's root is a folder, so the IDE's Explorer opens it");
       assert.equal(result.settings, "{}");
       // The IDE boundary (HK-09): the store, keys, grants and anything the protocol does not name are refused.
       assert.deepEqual(result.refused, { grants: "ide.refused", store: "ide.refused", key: "ide.refused" });
@@ -1851,6 +1900,24 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: once another build replaces the app, the frame names that build, not the first`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const first = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const next = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${first}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const fingerprint = () => page.evaluate(() => document.querySelector("prism-frame").getAttribute("fingerprint"));
+      assert.equal(await fingerprint(), first.slice(7));
+      const answer = await page.evaluate(async () => { const r = await window.holospace.replace(new Uint8Array(await (await fetch("./fixtures/template.proof.holo")).arrayBuffer())); return [r.replaced, r.label, r.reason ?? null, r.why ?? null]; });
+      assert.deepEqual(answer.slice(0, 2), [true, next], JSON.stringify(answer));
+      assert.equal(await fingerprint(), next.slice(7));
+    } finally { await browser.close(); }
+  });
+}
+
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {
     const browser = await playwright[name].launch();
     try {
@@ -1876,6 +1943,139 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(result.broken[0], false);
       assert.match(result.status, /^Replaced by the build/);
       console.log(`# ${name}: a build re-proved by Lean's kernel and swapped in, ${Math.round(result.ms)} ms including the kernel's first opening`);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+  });
+}
+
+// Preview diagnostics (Phase 1.5): the View's own exceptions, rejections and console errors reach the page as typed
+// view-error events, in order, heard from the View's frame alone; with exceptions only, console.error is not told.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: preview diagnostics: a View's exception, rejection and console error reach the page as three view-error events in order, and a forged one is not heard`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      const viewErrors = (target) => target.evaluate(() => window.holospace.events.filter((event) => event.type === "view-error"));
+      const viewOf = async (target) => (await target.$("#view")).contentFrame();
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
+      assert.deepEqual(await page.evaluate(() => window.holospace.events.map((event) => [event.type, event.label])), [["ready", address]]);
+      const view = await viewOf(page);
+      await view.evaluate(() => {
+        setTimeout(() => { throw new Error("thrown by the View"); }, 0);
+        setTimeout(() => { Promise.reject(new Error("rejected by the View")); }, 40);
+        setTimeout(() => { console.error("logged by the View", 42); }, 80);
+      });
+      await page.waitForFunction(() => window.holospace.events.filter((event) => event.type === "view-error").length >= 3, null, { timeout: 20_000 });
+      const told = await viewErrors(page);
+      assert.deepEqual(told.map((event) => event.kind), ["uncaught-exception", "unhandled-rejection", "console-error"], JSON.stringify(told));
+      // WebKit mutes every uncaught exception in a frame with an opaque origin to "Script error.", with no error object,
+      // whatever script threw it (the View's own inline and module scripts as well): the kind and the order are still
+      // told there, the text and stack are not. Rejections and console errors are told in full in every engine.
+      const muted = name === "webkit";
+      assert.deepEqual(told.map((event) => event.message), [muted ? "Script error." : "Error: thrown by the View", "Error: rejected by the View", "logged by the View 42"]);
+      assert.ok(told.every((event) => event.path === "index.html"), JSON.stringify(told.map((event) => event.path)));
+      assert.deepEqual(told.map((event) => typeof event.stack), [muted ? "undefined" : "string", "string", "undefined"], "a thrown or rejected error carries its stack");
+      // The page itself and another frame on it say they are the View: neither is heard.
+      await page.evaluate(() => new Promise((done) => {
+        const forged = { kind: "uncaught-exception", message: "forged", path: "index.html" };
+        window.postMessage({ holospaceViewError: { ...forged, message: "forged by the page" } }, "*");
+        const other = document.createElement("iframe");
+        other.setAttribute("sandbox", "allow-scripts");
+        addEventListener("message", (event) => { if (event.source === other.contentWindow && event.data?.forgedAll === true) done(); });
+        other.srcdoc = `<script>parent.postMessage({ holospaceViewError: ${JSON.stringify({ ...forged, message: "forged by another frame" })} }, "*"); parent.postMessage({ forgedAll: true }, "*");<\/script>`;
+        document.body.append(other);
+      }));
+      // One more from the View itself, after the forgeries: once it is heard, everything sent before it was weighed.
+      await view.evaluate(() => console.error("after the forgeries"));
+      await page.waitForFunction(() => window.holospace.events.filter((event) => event.type === "view-error").length >= 4, null, { timeout: 20_000 });
+      const all = await viewErrors(page);
+      assert.deepEqual(all.map((event) => event.message), [...told.map((event) => event.message), "after the forgeries"]);
+
+      // Exceptions only: the View's console.error is not told, its exceptions are.
+      const quiet = await browser.newPage();
+      await quiet.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo&view-errors=exceptions-only`);
+      await quiet.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
+      const quietView = await viewOf(quiet);
+      for (const round of [1, 2]) {
+        await quietView.evaluate((n) => { console.error(`not told ${n}`); setTimeout(() => { throw new Error(`told ${n}`); }, 0); }, round);
+        await quiet.waitForFunction((n) => window.holospace.events.filter((event) => event.type === "view-error").length >= n, round, { timeout: 20_000 });
+      }
+      assert.deepEqual((await viewErrors(quiet)).map((event) => [event.kind, event.message]), [1, 2].map((n) => ["uncaught-exception", muted ? "Script error." : `Error: told ${n}`]));
+    } finally { await browser.close(); }
+  });
+}
+
+// Preview events (Phase 1.5), as an embedding host hears them: ready, then one replace after a build proved here and
+// one kept, with its reason, for each build refused, in order and only after each is decided; and reload mounts the
+// View again from the build that runs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: preview events: a host is told ready, replace once after a proved build, kept with its reason after a refused one, and reload mounts the View again`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(String(error)));
+      const proved = new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo")));
+      const address = standIn.labelOf(proved);
+      const unproved = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const altered = proved.slice();
+      altered[altered.length >> 1] ^= 1;
+      // The host: a page of this origin that frames the holospace embedded and keeps what it is told, from that frame only.
+      await page.goto(`${url}other-page.html`);
+      await page.evaluate((src) => {
+        window.told = [];
+        const space = document.createElement("iframe");
+        space.id = "space";
+        space.style.cssText = "width: 900px; height: 700px";
+        addEventListener("message", (event) => { if (event.source === space.contentWindow && event.data?.holospaceEvent) window.told.push(event.data.holospaceEvent); });
+        space.src = src;
+        document.body.append(space);
+      }, `${url}space.html#app=${address}&holo=./fixtures/template.proof.holo&embed=1`);
+      await page.waitForFunction(() => window.told.some((event) => event.type === "ready"), null, { timeout: 60_000 }).catch(async (error) => {
+        // What the host was told and what the holospace says, so a timeout says where it stopped.
+        const at = await (await page.$("#space")).contentFrame();
+        const seen = await at.evaluate(() => ({ error: window.holospace?.error, verdict: document.getElementById("verdict")?.textContent })).catch(() => null);
+        throw Object.assign(error, { message: `${error.message}
+told: ${JSON.stringify(await page.evaluate(() => window.told))}
+holospace: ${JSON.stringify(seen)}` });
+      });
+      const space = await (await page.$("#space")).contentFrame();
+      await space.waitForFunction(() => window.holospace?.shown === true, null, { timeout: 60_000 });
+      const answers = await space.evaluate(async (alteredBytes) => {
+        const bytesOf = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
+        const one = await window.holospace.replace(await bytesOf("./fixtures/template.proof.holo"));
+        const two = await window.holospace.replace(await bytesOf("./fixtures/loan.v6.holo"));
+        const three = await window.holospace.replace(new Uint8Array(alteredBytes));
+        return [one, two, three].map((answer) => [answer.replaced, answer.reason ?? null]);
+      }, [...altered]);
+      assert.deepEqual(answers, [[true, null], [false, "proof.refused"], [false, "holo.blocked"]]);
+      await page.waitForFunction(() => window.told.filter((event) => event.type !== "view-error").length >= 4, null, { timeout: 20_000 });
+      const decisions = (await page.evaluate(() => window.told)).filter((event) => event.type !== "view-error");
+      const said = decisions.map((event) => [event.type, event.label ?? null, event.from ?? null, event.to ?? null, event.reason ?? null]);
+      assert.deepEqual(said, [
+        ["ready", address, null, null, null],
+        ["replace", null, address, address, null],
+        ["kept", unproved, null, null, "proof.refused"],
+        ["kept", standIn.labelOf(altered), null, null, "holo.blocked"],
+      ], JSON.stringify(decisions));
+      // What the host is told is what the page told itself, in the same order.
+      assert.deepEqual(await space.evaluate(() => window.holospace.events.filter((event) => event.type !== "view-error")), decisions);
+
+      // Reload: the View is mounted again, a new page in the same frame, from the build that runs.
+      const view = await (await space.$("#view")).contentFrame();
+      await view.evaluate(() => { window.marked = true; });
+      assert.deepEqual(await space.evaluate(() => window.holospace.reload()), { label: address });
+      assert.equal(await view.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
+      // Asked by the host, from the framing window.
+      await view.evaluate(() => { window.marked = true; });
+      await page.evaluate(() => document.getElementById("space").contentWindow.postMessage({ holospaceHostReload: true }, "*"));
+      await view.waitForFunction(() => window.marked === undefined && document.body?.childElementCount > 0, null, { timeout: 20_000 });
+      // The remounted View's errors still reach the host.
+      await view.evaluate(() => console.error("after the reload"));
+      await page.waitForFunction(() => window.told.some((event) => event.type === "view-error" && event.message === "after the reload"), null, { timeout: 20_000 });
+      assert.equal((await page.evaluate(() => window.told)).filter((event) => event.type === "replace").length, 1, "replace was told once, for the one build that replaced the app");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });

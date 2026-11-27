@@ -37,6 +37,10 @@ export async function answer({ kernels, walled, space, build }, call, args = [])
     if (method === "label") return space.workspace.label ? space.workspace.label() : null;
     // The protocol's entries are [name, type], with type as the editor's file-type bits (1 a file, 2 a folder).
     if (method === "readDirectory") return (await space.workspace.readDirectory(first)).map((entry) => [entry.name, entry.dir ? 2 : 1]);
+    // And a stat as { type, size, mtime, ctime } (the holospace's own is { dir, size, label }). Without `type` the IDE
+    // took the workspace's root for a file, and its Explorer showed no folder. The holospace keeps no times; the IDE
+    // tells a changed file by its content.
+    if (method === "stat") { const found = await space.workspace.stat(first); return { type: found.dir ? 2 : 1, size: found.size ?? 0, mtime: 0, ctime: 0, label: found.label ?? null }; }
     return space.workspace[method](first, ...rest);
   }
   if (call === "storage.readFile") return space.storage.readFile(settingsPath(first));
