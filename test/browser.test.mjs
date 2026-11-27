@@ -43,6 +43,7 @@ const standIn = await (async () => {
       await call("workspace.writeFiles", [["src/App.lex.tex", enc.encode("edited in the IDE")]]);
       out.read = dec.decode(await call("workspace.readFile", "src/App.lex.tex"));
       out.listed = await call("workspace.readDirectory", "");
+      out.root = (await call("workspace.stat", "")).type;
       await call("storage.writeFile", "/prism-ide/settings.json", enc.encode("{}"));
       out.settings = dec.decode(await call("storage.readFile", "/prism-ide/settings.json"));
       out.refused = { grants: await codeOf(call("storage.readFile", "/grants")), store: await codeOf(call("store.getBlob", "x")), key: await codeOf(call("keys.sign", "x")) };
@@ -222,8 +223,12 @@ const ideSite = createServer(async (request, response) => {
     response.writeHead(404).end();
   } catch { response.writeHead(404).end(); }
 });
-await new Promise((done) => ideSite.listen(0, "127.0.0.1", done));
-const ideUrl = `http://127.0.0.1:${ideSite.address().port}/`;
+// 127.0.0.2, not 127.0.0.1: another site, not only another origin, as the IDE's own site is in production
+// (uor-foundation.github.io against hologram-technologies.github.io; github.io is a public suffix). The browser then gives
+// the IDE a process of its own, with its own WebAssembly address space: sharing the apps' process, its Lean and LexLean
+// workers and an app's guest ran it out ("Cannot allocate Wasm memory for new instance", test 83).
+await new Promise((done) => ideSite.listen(0, "127.0.0.2", done));
+const ideUrl = `http://127.0.0.2:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
 test.after(() => { server.close(); ideSite.close(); });
@@ -1003,6 +1008,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // Interface 8: what it saves is in the app's own workspace, through the channel; its own settings under /prism-ide/.
       assert.equal(result.read, "edited in the IDE");
       assert.deepEqual(result.listed, [["src", 2]], "a folder, as the editor's file-type bits");
+      assert.equal(result.root, 2, "the workspace's root is a folder, so the IDE's Explorer opens it");
       assert.equal(result.settings, "{}");
       // The IDE boundary (HK-09): the store, keys, grants and anything the protocol does not name are refused.
       assert.deepEqual(result.refused, { grants: "ide.refused", store: "ide.refused", key: "ide.refused" });
