@@ -182,6 +182,17 @@ for (const name of BROWSERS) {
       await page.keyboard.type("echo typed");
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => window.holospace.terminal.screen().slice(-3).join("|") === "/$ echo typed|typed|/$ ", null, { timeout: 10_000 });
+      // A line typed to its answer on the screen (the command kernel asked, the builtin run, xterm drawn), and a
+      // program already transpiled run from the prompt to its exit: medians of 5.
+      const timed = await page.evaluate(async () => {
+        const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
+        const time = async (line) => { const started = performance.now(); window.holospace.terminal.type(`${line}\r`); await window.holospace.terminal.idle(); return performance.now() - started; };
+        const echo = [];
+        const program = [];
+        for (let i = 0; i < 5; i += 1) { echo.push(await time(`echo ${i}`)); program.push(await time("probe hello")); }
+        return { echo: median(echo), program: median(program) };
+      });
+      t.diagnostic(`${name}: echo typed to drawn ${timed.echo.toFixed(1)} ms; a cached program from the prompt to its exit ${timed.program.toFixed(1)} ms (medians of 5)`);
       assert.equal(await page.evaluate(() => window.holospace.terminal.processes()), 0, "no process's worker is left");
       // The control hides it, and shows it again as it was.
       await page.click("#terminal-open");
