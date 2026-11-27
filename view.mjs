@@ -108,12 +108,60 @@ const SHIM = `(() => {
       stored.delete(event.data.holospaceStore);
       return done(event.data);
     }
+    if ("holospaceHttp" in event.data && !("url" in event.data)) return served.get(event.data.holospaceHttp)?.(event.data);
     const done = waiting.get(event.data.holospaceIntent);
     if (!done) return;
     waiting.delete(event.data.holospaceIntent);
     done(event.data);
   });
+  // A served holospace's preview (HTTP, its path /~/<space κ>/, set by viewDocument): a request to the app's own server
+  // goes to the shell, which puts it to the holospace's handler as a request from this holospace, and its response
+  // streams back here. Its own server is a relative path, a path from its root, or any /~/ path (another holospace's
+  // is refused there, not here). Anything with a scheme, or a Request object, goes to the network as before.
+  const HTTP = HTTP_BASE;
+  const served = new Map();
+  let servedAsked = 0;
+  const servedPath = (input) => {
+    if (HTTP === null || !(typeof input === "string" || input instanceof URL)) return null;
+    const raw = String(input);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("//")) return null;
+    const at = new URL(raw.startsWith("/~/") ? raw : raw.startsWith("/") ? HTTP + raw.slice(1) : raw, "https://holospace.invalid" + HTTP);
+    return at.pathname + at.search;
+  };
+  const bodyBytes = async (body) => {
+    if (body === undefined || body === null) return null;
+    if (typeof body === "string" || body instanceof URLSearchParams) return new TextEncoder().encode(String(body));
+    if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+    if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    if (body instanceof Blob) return new Uint8Array(await body.arrayBuffer());
+    return new TextEncoder().encode(String(body));
+  };
+  const askServed = async (path, init) => {
+    const id = ++servedAsked;
+    const body = await bodyBytes(init.body);
+    return new Promise((resolve, reject) => {
+      let controller = null;
+      const stream = new ReadableStream({ start: (c) => { controller = c; }, cancel: () => { served.delete(id); parent.postMessage({ holospaceHttp: id, cancel: true }, "*"); } });
+      served.set(id, (reply) => {
+        if (reply.head) {
+          const status = reply.head.status;
+          const empty = [101, 103, 204, 205, 304].includes(status);
+          resolve(new Response(empty ? null : stream, { status, headers: reply.head.headers }));
+        } else if (reply.chunk) { try { controller.enqueue(new Uint8Array(reply.chunk)); } catch {} }
+        else if (reply.end) { served.delete(id); try { controller.close(); } catch {} }
+        else if (reply.error) {
+          served.delete(id);
+          const error = Object.assign(new TypeError("the holospace's server failed: " + reply.error), { code: reply.error });
+          try { controller.error(error); } catch {}
+          reject(error);
+        }
+      });
+      parent.postMessage({ holospaceHttp: id, url: path, method: String(init.method ?? "GET").toUpperCase(), headers: [...new Headers(init.headers ?? {})], body }, "*");
+    });
+  };
   globalThis.fetch = (input, init = {}) => {
+    const path = servedPath(input);
+    if (path !== null) return askServed(path, init);
     const url = String(typeof input === "string" ? input : input && input.url);
     if (!/(^|\\/)_hologram\\/intent$/.test(url.split(/[?#]/)[0]) || String(init.method).toUpperCase() !== "POST") {
       return network(input, init);
@@ -194,9 +242,11 @@ const attribute = (tagText, name) => (new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)
  * Stylesheets and scripts the entry names are inlined when the View carries
  * them; anything it names but does not carry is dropped, and the policy would
  * refuse it. `local` is what the app's localStorage held, `{ key: text }`, as its
- * holospace kept it. Throws when the entry is missing.
+ * holospace kept it. `http`, for a served holospace's preview, is its path (/~/<space κ>/): the page's fetches of
+ * its own server go to the shell (serveHttp). Throws when the entry is missing.
  */
-export function viewDocument({ entry, files }, { local = {}, prism = false } = {}) {
+export function viewDocument({ entry, files }, { local = {}, prism = false, http = null } = {}) {
+  if (http !== null && !/^\/~\/blake3:[0-9a-f]{64}\/$/.test(http)) refuse("view.http", `${JSON.stringify(http)} is not a served holospace's path`);
   const get = (name) => (files instanceof Map ? files.get(name) : Object.hasOwn(files, name) ? files[name] : undefined);
   const imageOf = (reference) => { const name = localName(reference); const file = name === null ? undefined : get(name); return typeof file?.image === "string" ? file.image : null; };
   // In a stylesheet, url(…) of an image the View carries becomes that image; the policy refuses the rest.
@@ -238,7 +288,7 @@ export function viewDocument({ entry, files }, { local = {}, prism = false } = {
   // A View's own policy can only narrow ours: ours comes first and both apply.
   const kept = Object.fromEntries(Object.entries(local ?? {}).filter(([, value]) => typeof value === "string"));
   // Written as a script literal: every "<" escaped, so no kept text can end the script or open a comment in it.
-  const shim = SHIM.replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const shim = SHIM.replace("HTTP_BASE", JSON.stringify(http)).replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => JSON.stringify(kept).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
   const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${shim}</script>`;
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (tag) => tag + head) : head + html;
 }
@@ -451,4 +501,48 @@ export function serveIntents(frame, invoke, { maximum = 4096 } = {}) {
   const scope = windowOf(frame);
   scope.addEventListener("message", onMessage);
   return () => scope.removeEventListener("message", onMessage);
+}
+
+/**
+ * The shell's side of a served holospace's preview: { holospaceHttp, url, method, headers, body } from that frame's
+ * window, put to `request(url, { method, headers, body, from })` (http.mjs, the router; `from` the holospace whose
+ * preview this is, so the kernel is told who asks), and the response sent back as it streams: { head: { status,
+ * headers } }, then { chunk } for each piece, then { end } or { error: code }. Nothing else of the frame's is read.
+ * A request is at most `maximum` bytes of body (the router's own limit applies too) and its URL a /~/ path.
+ * Returns the remover, which also stops every response still streaming.
+ */
+export function serveHttp(frame, request, { from, maximum = 16 * 1024 * 1024 } = {}) {
+  const open = new Map();
+  const onMessage = async (event) => {
+    if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null) return;
+    const id = event.data.holospaceHttp;
+    if (!Number.isSafeInteger(id)) return;
+    if (event.data.cancel === true) { open.get(id)?.cancel().catch(() => {}); return; }
+    const reply = (message, transfer = []) => { try { frame.contentWindow?.postMessage({ holospaceHttp: id, ...message }, "*", transfer); } catch { /* the frame has gone */ } };
+    try {
+      const { url, method, headers, body } = event.data;
+      if (typeof url !== "string" || url.length > 8192 || !url.startsWith("/~/")) throw Object.assign(new Error("http.request"), { code: "http.request" });
+      if (typeof method !== "string" || !/^[A-Z]{1,16}$/.test(method)) throw Object.assign(new Error("http.method"), { code: "http.method" });
+      if (!Array.isArray(headers) || headers.length > 100 || !headers.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every((part) => typeof part === "string" && part.length <= 8192))) throw Object.assign(new Error("http.headers"), { code: "http.headers" });
+      if (body !== null && !(body instanceof Uint8Array)) throw Object.assign(new Error("http.body"), { code: "http.body" });
+      if (body !== null && body.length > maximum) throw Object.assign(new Error("http.limit"), { code: "http.limit" });
+      const response = await request(url, { method, headers, body, from });
+      reply({ head: { status: response.status, headers: [...response.headers] } });
+      if (response.body === null) { reply({ end: true }); return; }
+      const reader = response.body.getReader();
+      open.set(id, reader);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value.slice();
+        reply({ chunk }, [chunk.buffer]);
+      }
+      reply({ end: true });
+    } catch (error) {
+      reply({ error: error?.code ?? "http.bridge" });
+    } finally { open.delete(id); }
+  };
+  const scope = windowOf(frame);
+  scope.addEventListener("message", onMessage);
+  return () => { scope.removeEventListener("message", onMessage); for (const reader of open.values()) reader.cancel().catch(() => {}); open.clear(); };
 }

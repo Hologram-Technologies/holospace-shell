@@ -20,10 +20,15 @@ import { checkPath } from "./workspace.mjs";
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 
-/** The kernel's interface word for an import, or null for one that is not WASI's. */
-export function ifaceOf(name) {
+/**
+ * The kernel's interface word for an import, or null for one that is not WASI's. For a component that is served
+ * (`serving`, wasi.mjs prepareHandler), wasi:http/types is the request it is handed and the response it hands back,
+ * made of streams, and is asked as `io`; wasi:http/outgoing-handler, the network, is `httpout` as for any program.
+ */
+export function ifaceOf(name, { serving = false } = {}) {
   const match = /^wasi:([a-z-]+)\//.exec(name);
   if (!match) return null;
+  if (serving && /^wasi:http\/types(@|$)/.test(name)) return "io";
   return { cli: "cli", io: "io", clocks: "clocks", random: "random", filesystem: "filesystem", http: "httpout", sockets: "sockets" }[match[1]] ?? null;
 }
 
@@ -126,7 +131,8 @@ export class Exit extends Error {
  *   change(op)         each change to the tree, after it is applied here
  *   refused(path)      each path refused as outside the workspace
  *   jspi               a call that must wait answers with a promise (the program is suspended), instead of refusing
- * Gives { imports, input(bytes), end() }.
+ * Gives { imports, input(bytes), end(), streams }: `streams` makes the host's own wasi:io streams and pollables from a
+ * source or a sink (as stdin's and stdout's are made), for another interface whose resources are streams (wasi:http).
  */
 export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: true }, tree = null, output = () => {}, change = () => {}, refused = () => {}, jspi = false } = {}) {
   // wasi:io
@@ -431,6 +437,7 @@ export function wasiHost({ args = [], env = [], stdin = { chunks: [], closed: tr
   };
   return {
     imports,
+    streams: Object.freeze({ input: (source) => new InputStream(source), output: (sink) => new OutputStream(sink), pollable: (ready, wait) => new Pollable(ready, wait), closed: () => CLOSED, failed, IoError }),
     input(bytes) { if (input.closed) return; input.chunks.push(bytes.slice()); wake(); },
     end() { input.closed = true; wake(); },
   };
