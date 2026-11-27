@@ -1,11 +1,11 @@
 {
   "comment": "Where the machines' objects are published, each under the 64 hex of its BLAKE3 label, tried in order before this site's machine/dist/kappa/: an IPFS gateway's folder (https://<gateway>/ipfs/<root CID>/), a kappa node. None is trusted; the page checks every object against its label. machine/release.mjs makes a release, and machine/filebase-upload.sh pins it.",
   "sources": [
-    "https://ipfs.filebase.io/ipfs/bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne/"
+    "https://ipfs.filebase.io/ipfs/bafybeihxwb2mngq2e5uotbrojaqsll2idwysibsib73lksq45j5qwsnv5i/"
   ],
   "release": {
-    "catalog": "blake3:65e0b3b576c92ce12630033ce466f562eac00f3f8f50233dea55964be60ef329",
-    "root": "bafybeidzueumioic33i2y3qnatktmp6ql3stboysnp2wtaly3wzv4ufxne",
-    "pinned": "Filebase, 2026-11-26"
+    "catalog": "blake3:c239a38a2ca60fe82dff4fa7e40be145fe8944401b56962882219bddf7d1cee3",
+    "root": "bafybeihxwb2mngq2e5uotbrojaqsll2idwysibsib73lksq45j5qwsnv5i",
+    "pinned": "Filebase, 2026-11-27"
   }
 }
