@@ -30,7 +30,7 @@ jobs:
           npm run precache
           npm run machine
           mkdir _site
-          cp -r index.html space.html space.bundle.mjs space.mjs player.mjs adopt.mjs source.mjs ide.mjs ide-bridge.mjs reprove.mjs stores.mjs origin.mjs hash.mjs hash receipt.mjs signatures.mjs trust lean-kernel shell.css shell.mjs worker.bundle.mjs holospace.mjs holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs library.json worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs kappa.mjs hologram.mjs store-worker.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs sw.js precache.json kernels vendor fixtures _site/
+          cp -r index.html space.html space.bundle.mjs space.mjs player.mjs adopt.mjs source.mjs ide.mjs ide-bridge.mjs reprove.mjs stores.mjs origin.mjs hash.mjs hash receipt.mjs signatures.mjs trust lean-kernel shell.css shell.mjs worker.bundle.mjs holospace.mjs holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs library.json worker.mjs kernel.mjs open.mjs host.mjs view.mjs events.mjs store.mjs kappa.mjs hologram.mjs store-worker.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs sw.js precache.json kernels vendor fixtures _site/
           mkdir -p _site/machine && cp -r machine/base.json machine/dist _site/machine/
           # The frame every holospace shows (frame/build.mjs, run by npm run precache): its loader and what it published.
           mkdir -p _site/frame && cp -r frame/mount.mjs frame/published _site/frame/

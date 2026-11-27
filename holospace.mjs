@@ -13,6 +13,9 @@
 //   Open and run  holospace.open(bytes)                the launch verdict and, only when verified, dispatch, view or a session
 //                 holospace.run(opened)                a runner: one request in, its answers out, sessions kept by a journal
 //                 holospace.app({ address })           an app's own holospace: its identity, files, storage and grants
+//   Events        project.on(type, listener)           what each replace() decided, told once, in order: ready, replace,
+//                                                      kept, error (events.mjs)
+//                 serveViewErrors(frame, onError)      a mounted View's own exceptions, rejections and console errors, typed
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
 //                                                      writable in one tab at a time; persist() and persisted()
 //                 holospace.storage(space)             a holospace's own storage: read and written with no grant
@@ -36,10 +39,12 @@ import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
 import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs";
-import { appStore, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName, VIEW_POLICY } from "./view.mjs";
+import { appStore, viewDocument, viewErrorOf, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
+import { SPACE_EVENTS, emitter } from "./events.mjs";
 
 export {
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
+  SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
   LIBRARY_BUILD, RECEIPTS, asBytes, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
   kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
@@ -382,31 +387,54 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    *   { replaced: true, label, carried, judged, started }   (and reason "state.reset", why, when a session could not be carried)
    *   { replaced: false, reason, judged }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
    * step(request) asks the running build (container.none when nothing runs); running() says what runs.
+   * on(type, listener) tells what each replace() decided, once, after it is decided, in the order they were
+   * (events.mjs): "ready" { label } when the first build starts, "replace" { from, to, carried } when a build
+   * replaced the running one, "kept" { label, reason, why? } when the judgement refused it (holo.*, proof.*), and
+   * "error" { code, message, label } when a build that was taken could not be run, or judging it failed.
    */
   function builds(space) {
     let container = null;
     let queue = Promise.resolve();
+    const events = emitter(["ready", "replace", "kept", "error"]);
+    // One event for one decision, made from its answer: nothing is told before the answer is there.
+    const told = (result, from, label) => {
+      if (result.replaced) return result.started ? events.emit("ready", { label: result.label }) : events.emit("replace", { from, to: result.label, carried: result.carried });
+      if (/^(holo|proof)\./.test(result.reason)) return events.emit("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });
+      return events.emit("error", { code: result.reason, message: result.why ?? result.reason, label });
+    };
     const replace = (holoBytes) => {
       const turn = queue.then(async () => {
         const bytes = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
-        const judgedApp = await open(bytes);
-        const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
-        if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
-        if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
-        try {
-          if (container === null) {
-            container = await contain({ bytes, opened: judgedApp, space });
-            return { replaced: true, started: true, label: container.label, carried: 0, judged };
-          }
-          const swapped = await container.replace(bytes, judgedApp);
-          return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
-        } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+        const label = labelOf(bytes);
+        const from = container?.label ?? null;
+        let result;
+        try { result = await decide(bytes); } catch (error) {
+          events.emit("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label });
+          throw error;
+        }
+        told(result, from, label);
+        return result;
       });
       queue = turn.catch(() => {});
       return turn;
     };
+    const decide = async (bytes) => {
+      const judgedApp = await open(bytes);
+      const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
+      if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
+      if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+      try {
+        if (container === null) {
+          container = await contain({ bytes, opened: judgedApp, space });
+          return { replaced: true, started: true, label: container.label, carried: 0, judged };
+        }
+        const swapped = await container.replace(bytes, judgedApp);
+        return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+      } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+    };
     return {
       replace,
+      on: events.on,
       async step(request) { if (container === null) refuse("container.none", "no build runs here yet: a build runs once it is proved here"); return container.step(request); },
       running: () => (container === null ? null : { label: container.label, stateful: container.stateful, phase: container.phase, limits: container.limits }),
     };
