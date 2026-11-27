@@ -10,7 +10,9 @@ function instrument(where) {
   let channel = null;
   try { channel = new BroadcastChannel("wasm-count"); } catch { /* an opaque origin */ }
   let queued = false;
+  // A worker reports each change at once: one ended soon after its last instance would otherwise never say it held it.
   const report = () => {
+    if (where !== "window") { const m = { id, live: created - freed, created, byTag: { ...byTag }, madeTag: { ...madeTag } }; channel?.postMessage(m); self.__wasmLocal?.(m); return; }
     if (queued) return;
     queued = true;
     setTimeout(() => { queued = false; const m = { id, live: created - freed, created, byTag: { ...byTag }, madeTag: { ...madeTag } }; channel?.postMessage(m); self.__wasmLocal?.(m); }, 20);
@@ -64,8 +66,12 @@ function instrument(where) {
         // A worker started from an address resolves its relative addresses against it, not against the blob it now starts from.
         const rebase = abs.startsWith("blob:") ? "" : `{ const base = ${JSON.stringify(abs)}; Object.defineProperty(self, "location", { value: new URL(base), configurable: true }); const f = self.fetch.bind(self); self.fetch = (input, init) => f(typeof input === "string" || input instanceof URL ? new URL(input, base).href : input, init); }`;
         const lead = URL.createObjectURL(new Blob([`self.__wasmId = ${JSON.stringify(child)}; ${rebase} ${source}("worker");`], { type: "text/javascript" }));
-        const body = options.type === "module" ? `import ${JSON.stringify(lead)};\nimport ${JSON.stringify(abs)};` : `importScripts(${JSON.stringify(lead)}); importScripts(${JSON.stringify(abs)});`;
-        const worker = Reflect.construct(target, [URL.createObjectURL(new Blob([body], { type: "text/javascript" })), options]);
+        const body = options.type === "module" ? `import ${JSON.stringify(lead)};\nimport ${JSON.stringify(abs)};` : `{ const k = Symbol.for("holospace.trusted-types"); if (!Object.hasOwn(self, k)) { let p = null; try { p = self.trustedTypes?.createPolicy?.("holospace", { createScriptURL: (u) => u }) ?? null; } catch { /* none */ } Object.defineProperty(self, k, { value: p }); } const tt = (u) => (self[k] ? self[k].createScriptURL(u) : u); importScripts(tt(${JSON.stringify(lead)})); importScripts(tt(${JSON.stringify(abs)})); }`;
+        // A page that requires Trusted Types takes a worker's address only through its own policy, which the shell keeps
+        // under this symbol (trusted-types.mjs); a plain string would be refused and the worker never started.
+        const address = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
+        const held = self[Symbol.for("holospace.trusted-types")];
+        const worker = Reflect.construct(target, [held ? held.createScriptURL(address) : address, options]);
         const terminate = worker.terminate.bind(worker);
         worker.terminate = () => { channel?.postMessage({ id: child, gone: true }); self.__wasmLocal?.({ id: child, gone: true }); terminate(); };
         return worker;
@@ -73,7 +79,9 @@ function instrument(where) {
     });
   }
   // The window gathers every thread's count and logs the total, its peak, and who holds what.
-  if (typeof window === "object" && window === window.top) {
+  // A frame of another origin (the IDE's) cannot hear this page's channel, so it gathers and logs its own.
+  const crossOrigin = () => { try { return window.top.location.origin !== location.origin; } catch { return true; } };
+  if (typeof window === "object" && (window === window.top || (location.origin !== "null" && crossOrigin()))) {
     const threads = new Map();
     let peak = 0, last = "";
     const log = () => {

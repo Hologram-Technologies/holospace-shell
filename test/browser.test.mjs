@@ -17,7 +17,11 @@ const playwright = await import(pathToFileURL(moduleAt).href);
 // wasm-count.mjs). Each reserves about 10 GiB of the renderer's address space, which runs out at about a hundred.
 if (process.env.WASM_COUNT) {
   const { wasmCountScript } = await import("./wasm-count.mjs");
-  const watch = async (context) => { await context.addInitScript(wasmCountScript); context.on("page", (p) => p.on("console", (m) => { if (m.text().startsWith("WASM")) console.log(m.text()); })); return context; };
+  const watch = async (context) => { await context.addInitScript(wasmCountScript); context.on("page", (p) => {
+      p.on("console", (m) => { if (m.text().startsWith("WASM")) console.log(m.text()); });
+      // Whether a frame of another origin has a renderer process of its own: only such a frame takes a session of its own.
+      p.on("framenavigated", async (f) => { if (f === p.mainFrame()) return; const own = await context.newCDPSession(f).then((s) => (s.detach().catch(() => {}), true), () => false); console.log(`WASM FRAME ${new URL(f.url()).origin} ${own ? "own process" : "the page's process"}`); });
+    }); return context; };
   for (const name of ["chromium"]) {
     const launch = playwright[name].launch.bind(playwright[name]);
     playwright[name].launch = async (...args) => {
