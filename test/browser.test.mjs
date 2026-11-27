@@ -189,6 +189,9 @@ const server = createServer(async (request, response) => {
     }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
+    // An app's published folder answers any origin, as GitHub Pages does (Access-Control-Allow-Origin: *): the IDE, on its
+    // own site, reads the app's model from where the app is published.
+    if (pathname.startsWith("/fixtures/")) response.setHeader("access-control-allow-origin", "*");
     response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
     response.end(await readFile(path));
   } catch { response.writeHead(404).end(); }
@@ -1753,7 +1756,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       page.on("pageerror", (error) => errors.push(String(error)));
       const holo = await readFile(join(root, "fixtures/old-toolchain/app.holo"));
       const sha256 = createHash("sha256").update(holo).digest("hex");
-      const ide = `&ide=${realIde.label}&source=${url}real-ide/${realIde.store ? `&store=${realIde.store}` : ""}`;
+      const ide = `&ide=${realIde.label}&source=${ideUrl}real/`;
       await page.goto(`${url}space.html#app=sha256:${sha256}&holo=./fixtures/old-toolchain/app.holo${ide}`);
       await page.waitForFunction(() => window.holospace?.ready === true || window.holospace?.error, null, { timeout: 120000 });
       assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
