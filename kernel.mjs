@@ -30,10 +30,18 @@ export const kappa = (bytes) => `blake3:${blake3Hex(bytes)}`;
  * fields as words separated by single spaces in, one answer word out, "invalid" for a request
  * the kernel does not admit.
  */
-export async function openKernels({ holoBytes, pin, sha256: second = null }) {
+export async function openKernels({ holoBytes, pin, sha256: second = null, vectors = null }) {
   const loaded = await loadKernels({ holoBytes, pin, sha256: second });
-  return loaded.withVectors(await loaded.replay());
+  return loaded.withVectors(pinnedCount(vectors) ?? (await loaded.replay()));
 }
+
+/**
+ * The vector count a pin records (kernel.json's `vectors`), or null. A pin that records one was replayed at release
+ * (pin.mjs), and test/kernels.test.mjs replays it again under every build; the bytes have just been held to the
+ * pin's whole-file label, so they are the bytes it was taken from. Taking it saves a visit replaying every vector
+ * through the kernel's guest. A pin without one is replayed.
+ */
+export const pinnedCount = (vectors) => (Number.isSafeInteger(vectors) && vectors > 0 ? vectors : null);
 
 /**
  * The first part of opening the kernel, for a caller that may hold a verdict receipt for it (receipt.mjs):

@@ -206,9 +206,29 @@ test("no receipt for what is not verified, none without a key or a build, none w
   assert.deepEqual([opened.verdict, opened.receipt], ["verified", "absent"]);
 });
 
+test("a pin that records its vectors is taken at its word for the bytes it names; one that does not is replayed", async () => {
+  const pinned = await open(new Map(), false);
+  assert.equal(pinned.kernel.receipt, "release");
+  assert.equal(pinned.kernel.vectors, JSON.parse(dec.decode(await fromDisk(new URL("kernels/kernel.json", root)))).vectors);
+  // The count stands only for the pinned bytes: other bytes under the same pin are refused before it is read.
+  const altered = async (url) => { const bytes = await fromDisk(url); if (url.endsWith(".holo")) bytes[bytes.length >> 1] ^= 1; return bytes; };
+  await assert.rejects(openHolospace({ base: root, fetchBytes: altered, backing: memoryBacking(new Map()), locks: null }), { code: "kernel.pin" });
+  const replayed = await openHolospace({ base: root, fetchBytes: withoutCount, backing: memoryBacking(new Map()), locks: null });
+  assert.deepEqual([replayed.kernel.receipt, replayed.kernel.vectors], [null, pinned.kernel.vectors]);
+});
+
+// A kernel.json from before pins recorded their vectors: the kernel's own receipt, or a replay, settles them.
+const withoutCount = async (url) => {
+  const bytes = await fromDisk(url);
+  if (!url.endsWith("kernels/kernel.json")) return bytes;
+  const { vectors: _count, ...pin } = JSON.parse(dec.decode(bytes));
+  return enc.encode(JSON.stringify(pin));
+};
+
 test("the kernel's own receipt, when asked for: written, then used; tampered, its vectors are replayed", async () => {
   const map = new Map();
   const key = await newReceiptKey();
+  const open = (map, receipt) => openHolospace({ base: root, fetchBytes: withoutCount, backing: memoryBacking(map), locks: null, receipt });
   const first = await open(map, { key, build: BUILD, kernel: true });
   assert.equal(first.kernel.receipt, "written");
   const second = await open(map, { key, build: BUILD, kernel: true });
