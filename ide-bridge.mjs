@@ -35,6 +35,8 @@ export async function answer({ kernels, walled, space, build }, call, args = [])
   if (call.startsWith("workspace.")) {
     const method = call.slice("workspace.".length);
     if (method === "label") return space.workspace.label ? space.workspace.label() : null;
+    // The protocol's entries are [name, type], with type as the editor's file-type bits (1 a file, 2 a folder).
+    if (method === "readDirectory") return (await space.workspace.readDirectory(first)).map((entry) => [entry.name, entry.dir ? 2 : 1]);
     return space.workspace[method](first, ...rest);
   }
   if (call === "storage.readFile") return space.storage.readFile(settingsPath(first));

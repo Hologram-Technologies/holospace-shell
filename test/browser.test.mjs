@@ -16,35 +16,48 @@ const playwright = await import(pathToFileURL(moduleAt).href);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".gz": "application/gzip", ".holo": "application/octet-stream" };
 
-// A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label
-// the label of that listing. Its page does what an IDE inside a holospace does: it takes what it is
-// handed and uses only that.
+// A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label the label of that
+// listing. It is served from another origin (ideSite, below), as the IDE's own site serves it, and does what an IDE
+// inside a holospace does: it asks over holospace-ide/1 and records what it was answered.
 const standIn = await (async () => {
   const { labelOf } = await import("../store.mjs");
   const enc = new TextEncoder();
   const main = `
-    const host = window.holospaceHost ?? window.parent.holospaceHost;
-    const out = (window.result = { keys: Object.keys(host).sort() });
+    const out = (window.result = {});
+    const reach = (get) => { try { get(); return "reached"; } catch { return "walled"; } };
     try {
+      // Walled: nothing of the page that frames it is reachable from here.
+      out.parent = { document: reach(() => window.parent.document.title), host: reach(() => window.parent.holospaceHost.space) };
+      parent.postMessage({ holospaceIde: "hello", protocol: "holospace-ide/1" }, "*");
+      const connect = await new Promise((done) => addEventListener("message", (event) => { if (event.source === parent && event.data?.holospaceIde === "connect") done(event); }));
+      const port = connect.ports[0];
+      const given = connect.data;
+      out.connect = { protocol: given.protocol, app: { address: given.app.address, name: given.app.name, from: given.app.from, bytes: given.app.holo?.length ?? null }, space: given.space, limits: given.limits, writable: given.store?.writable };
+      let next = 0;
+      const waiting = new Map();
+      port.onmessage = ({ data }) => { const waiter = waiting.get(data.id); if (!waiter) return; waiting.delete(data.id); if (data.ok) waiter.resolve(data.value); else waiter.reject(Object.assign(new Error(data.error.message), { code: data.error.code })); };
+      const call = (name, ...args) => new Promise((resolve, reject) => { const id = ++next; waiting.set(id, { resolve, reject }); port.postMessage({ id, call: name, args }); });
+      const codeOf = (promise) => promise.then(() => "answered", (error) => error.code);
       const enc = new TextEncoder();
-      await host.space.workspace.writeFiles({ "src/App.lex.tex": enc.encode("edited in the IDE") });
-      out.read = new TextDecoder().decode(await host.space.workspace.readFile("src/App.lex.tex"));
-      out.bench = (await host.files.workbench(host.space.workspace).readdir({ path: "/workspace" })).map(([name]) => name);
-      out.late = await (await fetch(new URL("./late.txt", import.meta.url))).text();
-      out.missing = (await fetch(new URL("./not-listed.txt", import.meta.url))).status;
-      out.replace = await host.replace(host.app.holo);
-      const altered = host.app.holo.slice(); altered[altered.length >> 1] ^= 1;
-      out.altered = await host.replace(altered);
-      out.app = { address: host.app.address, name: host.app.name, bytes: host.app.holo.length, from: host.app.from };
-      out.space = { id: host.space.id, address: host.space.address };
-      out.writable = host.store.writable;
-      out.more = [typeof host.h, typeof host.openHolospace, typeof host.kernels].join(",");
+      const dec = new TextDecoder();
+      await call("workspace.writeFiles", [["src/App.lex.tex", enc.encode("edited in the IDE")]]);
+      out.read = dec.decode(await call("workspace.readFile", "src/App.lex.tex"));
+      out.listed = await call("workspace.readDirectory", "");
+      await call("storage.writeFile", "/prism-ide/settings.json", enc.encode("{}"));
+      out.settings = dec.decode(await call("storage.readFile", "/prism-ide/settings.json"));
+      out.refused = { grants: await codeOf(call("storage.readFile", "/grants")), store: await codeOf(call("store.getBlob", "x")), key: await codeOf(call("keys.sign", "x")) };
+      out.replace = await call("replace", given.app.holo);
+      const altered = given.app.holo.slice();
+      altered[altered.length >> 1] ^= 1;
+      out.altered = await call("replace", altered);
+      const tried = await call("run.open", given.app.holo);
+      out.tried = { verdict: tried.verdict, handle: typeof tried.handle };
     } catch (error) { out.error = String(error?.code ?? error?.message ?? error); }
-    out.done = true;`;
+    out.done = true;
+`;
   const files = new Map([
     ["edit/ide/index.html", enc.encode('<!doctype html><meta charset="utf-8"><title>A stand-in IDE</title><script type="module" src="./main.mjs"></script>')],
     ["edit/ide/main.mjs", enc.encode(main)],
-    ["edit/ide/late.txt", enc.encode("admitted when it was first asked for")],
   ]);
   const listing = enc.encode(JSON.stringify({ schema: "prism-ide/offline-site/1", commit: "0".repeat(40), files: Object.fromEntries([...files].map(([path, bytes]) => [path, { kappa: labelOf(bytes), bytes: bytes.length }])), parts: { workbench: ["edit/ide/index.html", "edit/ide/main.mjs"] } }));
   files.set("offline.json", listing);
@@ -182,9 +195,35 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}/`;
+// The IDE's own site: another origin (another port), so the browser walls the IDE off from the holospace's page.
+// It serves a build as the site's service worker does, at /b/<label hex>/<path>: the stand-in IDE (/stand-in/), and
+// Prism IDE itself (/real/), whose listing and files are taken from its store by label (realIdeFile).
+const ideSite = createServer(async (request, response) => {
+  try {
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    const stand = /^\/stand-in\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
+    if (stand && stand[1] === standIn.label.slice(7) && standIn.files.has(stand[2])) {
+      standIn.asked.push(stand[2]);
+      response.setHeader("content-type", types[extname(stand[2])] ?? "application/octet-stream");
+      return response.end(standIn.files.get(stand[2]));
+    }
+    const real = /^\/real\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
+    if (real && realIde.store) {
+      const listing = JSON.parse(new TextDecoder().decode(await realIdeFile(realIde.store + real[1])));
+      const file = listing.files?.[real[2]];
+      if (file) {
+        response.setHeader("content-type", types[extname(real[2])] ?? "application/octet-stream");
+        return response.end(await realIdeFile(realIde.store + file.kappa.slice(7)));
+      }
+    }
+    response.writeHead(404).end();
+  } catch { response.writeHead(404).end(); }
+});
+await new Promise((done) => ideSite.listen(0, "127.0.0.1", done));
+const ideUrl = `http://127.0.0.1:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
-test.after(() => server.close());
+test.after(() => { server.close(); ideSite.close(); });
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
 async function open(page, source) {
@@ -885,7 +924,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // Phase 3, interfaces 6 to 8: an app in its own holospace, and the IDE loaded into it by one label.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: an app's holospace opens it verified, and "Edit" loads the IDE by its label, hands it only this app's things, and refuses a changed byte`, async () => {
+  test(`${name}: an app's holospace opens it verified, and "Edit" frames the IDE from its own site, walled off, answering only what the IDE boundary allows`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -893,7 +932,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       page.on("pageerror", (error) => errors.push(String(error)));
       const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
       const address = standIn.labelOf(holo);
-      const link = `${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${url}stand-in-ide/`;
+      const link = `${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/`;
       const ready = () => page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       const framed = async () => {
         await page.waitForFunction(() => { try { return document.getElementById("ide").contentWindow.result?.done === true; } catch { return false; } }, null, { timeout: 60_000 });
@@ -904,7 +943,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
       assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
       // An app that answers each request alone runs as a container: its limits are the holospace's, and its own page answers through it.
-      const contained = await page.evaluate(async () => ({ container: window.holospace.container, limits: window.holospaceHost?.limits ?? null, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
+      const contained = await page.evaluate(async () => ({ container: window.holospace.container, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
       assert.deepEqual(contained.container.limits, { memoryMaxBytes: 64 * 1024 * 1024, cpuTimePerEventMs: 2000, storageQuotaBytes: 64 * 1024 * 1024 });
       assert.deepEqual([contained.container.recovered, contained.container.lost], [false, null]);
       // How it runs is said inside "This holospace", not above the app; the app's page has no box of ours around it.
@@ -927,7 +966,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(bar.open, `${url}space.html?open={sha256}#app=sha256:{sha256}&holo={holo}`);
       assert.match(bar.omnibox, /^holo:\/\/[a-z0-9-]+$/);
 
-      // Edit, from the frame's IDE control: the IDE by its label, opened here; the link does not change.
+      // Edit, from the frame's IDE control: the IDE by its label, framed from its own site; the link does not change.
       standIn.asked.length = 0;
       const before = await page.evaluate(() => location.href);
       await page.evaluate(() => document.querySelector("prism-frame").shadowRoot.getElementById("ide").click());
@@ -935,7 +974,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const first = await page.evaluate(async () => { await new Promise((done) => { const t = setInterval(() => { if (window.holospace.ide?.label || window.holospace.ide?.error) { clearInterval(t); done(); } }, 50); }); return window.holospace.ide; });
       assert.equal(await page.evaluate(() => location.href), before);
       assert.equal(first.error, undefined, JSON.stringify(first));
-      assert.deepEqual([first.label, first.files, first.fetched], [standIn.label, 2, 2]);
+      assert.deepEqual([first.label, first.walled, first.origin, first.entry], [standIn.label, true, new URL(ideUrl).origin, `${ideUrl}stand-in/b/${standIn.label.slice(7)}/edit/ide/index.html#host=holospace-ide/1`]);
       // The IDE takes the window under the bar, as vscode.dev does, with the running app beside it as its live preview
       // (the window is wider than 900 px): the IDE from the left edge to the divider, the app from there to the right
       // edge; the bar's control goes back to the app and opens it again.
@@ -946,56 +985,42 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.ok(Math.abs(filled.right - filled.app[0]) <= 1 && filled.app[0] > filled.view[0] / 2, `the app is the preview at the right: ${JSON.stringify(filled)}`);
       const toggled = await page.evaluate(() => { const control = document.querySelector("prism-frame").shadowRoot.getElementById("ide"); control.click(); const back = document.documentElement.classList.contains("ide-open"); control.click(); return [back, document.documentElement.classList.contains("ide-open")]; });
       assert.deepEqual(toggled, [false, true]);
-      assert.equal(first.entry, `${url}ide/${standIn.label.slice(7)}/edit/ide/index.html`);
-      const result = await framed();
+      // What the IDE was answered, read from its own frame (another origin: the page cannot read it, the test can).
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().startsWith(`${ideUrl}stand-in/`)) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame, from its own site");
+      await frame.waitForFunction(() => window.result?.done === true, null, { timeout: 60_000 });
+      const result = await frame.evaluate(() => JSON.parse(JSON.stringify(window.result)));
       assert.equal(result.error, undefined, JSON.stringify(result));
-      // It is handed this app's things by name, and nothing else of the library.
-      assert.deepEqual(result.keys, ["app", "files", "limits", "replace", "run", "space", "store", "view"]);
-      assert.equal(result.more, "undefined,undefined,undefined");
-      assert.deepEqual(result.app, { address, name: opened.app.name, bytes: holo.length, from: `${url}fixtures/evaluator-loan.holo` });
-      assert.deepEqual(result.space, { id: opened.app.id, address });
-      // Interface 8: what it saves is in the app's own workspace, through the provider it was handed.
+      // Walled: the page that frames it, and what that page holds, are out of its reach.
+      assert.deepEqual(result.parent, { document: "walled", host: "walled" });
+      // It is told this app and this holospace, with the app's bytes, and nothing else.
+      assert.deepEqual(result.connect.app, { address, name: opened.app.name, from: `${url}fixtures/evaluator-loan.holo`, bytes: holo.length });
+      assert.deepEqual([result.connect.protocol, result.connect.space], ["holospace-ide/1", { id: opened.app.id, address }]);
+      // Interface 8: what it saves is in the app's own workspace, through the channel; its own settings under /prism-ide/.
       assert.equal(result.read, "edited in the IDE");
-      assert.deepEqual(result.bench, ["src"]);
-      // A listed file the first load did not bring is admitted when asked for; one not listed does not exist.
-      assert.equal(result.late, "admitted when it was first asked for");
-      assert.equal(result.missing, 404);
-      assert.ok(!standIn.asked.includes("edit/ide/not-listed.txt"), "a path the listing does not name is never asked of the source");
-      // Interface 7: nothing replaces the running app on a page's word. The holospace judged the bytes itself.
+      assert.deepEqual(result.listed, [["src", 2]], "a folder, as the editor's file-type bits");
+      assert.equal(result.settings, "{}");
+      // The IDE boundary (HK-09): the store, keys, grants and anything the protocol does not name are refused.
+      assert.deepEqual(result.refused, { grants: "ide.refused", store: "ide.refused", key: "ide.refused" });
+      // Interface 7: nothing replaces the running app on the IDE's word. The holospace judged the bytes itself.
       // The stand-in IDE hands back a holo v5, which carries no proof record: proved again here, it is refused, and nothing is replaced.
       assert.deepEqual([result.replace.replaced, result.replace.reason, result.replace.judged.sealed, result.replace.judged.vectors, result.replace.judged.reproved.passed], [false, "proof.refused", true, { passed: 27, total: 27 }, false]);
       assert.match(result.replace.why, /holo v6/);
-      assert.equal(result.altered.replaced, false);
+      assert.deepEqual([result.altered.replaced, result.altered.judged.sealed], [false, false]);
       assert.match(result.altered.reason, /^holo\./);
-      assert.equal(result.altered.judged.sealed, false);
+      assert.deepEqual(result.tried, { verdict: "verified", handle: "number" });
+      assert.ok(standIn.asked.includes("edit/ide/main.mjs"), "the IDE's files come from its own site");
 
-      // A return visit: the IDE's files come from this browser, and the source is not asked.
+      // Planted: an IDE served from this page's own origin. It would share the page's trust, so it is not opened.
+      await page.evaluate((hash) => { location.hash = hash; }, `app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${url}stand-in-ide/`);
       await page.reload();
       await ready();
-      standIn.asked.length = 0;
-      const again = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([again.error, again.fetched], [undefined, 0], JSON.stringify(again));
-      assert.equal((await framed()).read, "edited in the IDE");
-      assert.deepEqual(standIn.asked, []);
-
-      // Planted: one byte changed in the IDE's files as this browser keeps them. It is not opened.
-      await page.reload();
-      await ready();
-      await page.evaluate(async (key) => {
-        const cache = await caches.open("holospace-ide");
-        const bytes = new Uint8Array(await (await cache.match(key)).arrayBuffer());
-        bytes[10] ^= 1;
-        await cache.put(key, new Response(bytes, { headers: { "content-type": "text/javascript" } }));
-      }, `${url}ide/${standIn.label.slice(7)}/edit/ide/main.mjs`);
-      const refused = await page.evaluate(() => window.holospace.edit());
-      assert.equal(refused.error, "ide.altered", JSON.stringify(refused));
+      const shared = await page.evaluate(() => window.holospace.edit());
+      assert.equal(shared.error, "ide.shared", JSON.stringify(shared));
       assert.equal(await page.evaluate(() => document.getElementById("ide-mount").hidden), true);
-      // Asked again, the true file is fetched afresh and the IDE opens.
-      const afresh = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([afresh.error, afresh.fetched], [undefined, 1], JSON.stringify(afresh));
-      assert.equal((await framed()).done, true);
 
-      // A link that names no IDE gets the page's default, ide.json, and opens the same IDE by its label.
+      // A link that names no IDE gets the page's default, ide.json, and frames the same IDE from its site.
       // Set in the page and reloaded, not goto: the address differs only after the #, and Firefox under Playwright does not
       // report that as a navigation while the IDE's frame is open.
       await page.evaluate((hash) => { location.hash = hash; }, `app=${address}&holo=./fixtures/evaluator-loan.holo`);
@@ -1004,13 +1029,12 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice, document.getElementById("edit").hidden]), [null, true], "no ide.json, no IDE offered");
       // The test's server answers /ide.json itself (the service worker fetches it, so a page.route would not reach it).
       try {
-      ideDefault = { label: standIn.label, source: `${url}stand-in-ide/`, commit: "0".repeat(40) };
+      ideDefault = { label: standIn.label, source: `${ideUrl}stand-in/`, commit: "0".repeat(40) };
       await page.reload();
       await ready();
       assert.deepEqual(await page.evaluate(() => [window.holospace.ideChoice?.from, window.holospace.ideChoice?.label, document.getElementById("edit").hidden]), ["ide.json", standIn.label, false]);
       const byDefault = await page.evaluate(() => window.holospace.edit());
-      assert.deepEqual([byDefault.error, byDefault.label], [undefined, standIn.label], JSON.stringify(byDefault));
-      assert.equal((await framed()).done, true);
+      assert.deepEqual([byDefault.error, byDefault.label, byDefault.walled], [undefined, standIn.label, true], JSON.stringify(byDefault));
       // The page asks for ide.json fresh, and the service worker answers it from the site: a new pin is the next load's,
       // within the same release of the shell, and a site that drops it offers none.
       ideDefault = null;
