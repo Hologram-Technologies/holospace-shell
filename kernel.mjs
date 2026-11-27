@@ -12,8 +12,8 @@
 // A kernel cannot be judged by its own launch verdict before it is open, so
 // each is opened by a fixed rule instead: its bytes must be the pinned ones,
 // verify as a holo, and pass every one of their own acceptance vectors.
-import { loadArchive } from "./vendor/prism-code/src/index.mjs";
-import { blake3Hex } from "./hash.mjs";
+import { loadArchive, parseArchiveAsync } from "./vendor/prism-code/src/index.mjs";
+import { blake3Hex, ready as hashing } from "./hash.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -64,11 +64,28 @@ export const onDemandOf = (pinned, get) => (Array.isArray(pinned?.onDemand) ? pi
  */
 async function openHolo({ holoBytes, pin, sha256: second = null }) {
   if (!/^blake3:[0-9a-f]{64}$/.test(pin ?? "")) refuse("kernel.pin", `the kernel's pin is ${JSON.stringify(pin)}, not a BLAKE3 label`);
-  const address = kappa(holoBytes);
+  // Each byte is hashed once by each rule that names it. The SHA-256 (WebCrypto, off this thread where the engine
+  // can) begins first and runs beside the parse. The parse takes the whole-file BLAKE3 label in the same pass as the
+  // holo's seal, and each object's label once; its label is held to the pin before anything parsed is used.
+  const second256 = sha256(holoBytes);
+  second256.catch(() => {});
+  // The hashing module, if it is not ready yet: the digests are the same without it, but it is several times faster
+  // in most engines than waiting for it costs. `hashing` never fails.
+  await hashing;
+  let parsed;
+  try {
+    parsed = await parseArchiveAsync(holoBytes);
+  } catch (error) {
+    // Bytes that do not parse: refused as not the pinned ones when they are not (they are hashed again only here).
+    const address = kappa(holoBytes);
+    if (address !== pin) refuse("kernel.pin", `the kernel is ${address}, not the pinned ${pin}`);
+    throw error;
+  }
+  const address = parsed.format === 6 ? parsed.kappa : kappa(holoBytes);
   if (address !== pin) refuse("kernel.pin", `the kernel is ${address}, not the pinned ${pin}`);
-  const also = await sha256(holoBytes);
+  const also = await second256;
   if (second !== null && also !== second) refuse("kernel.pin", `the kernel is ${also}, not the ${second} its pin also names`);
-  const holo = await loadArchive(holoBytes, { capabilities: null, capabilitySet: undefined, allowUnverified: false });
+  const holo = await loadArchive(parsed, { capabilities: null, capabilitySet: undefined, allowUnverified: false });
   if (holo.identities?.verified !== true) refuse("kernel.unverified", "the kernel holo does not verify");
   // The kernel answers each request alone, on a fresh instance of its guest, which imports nothing: its answer is a
   // function of the request's bytes and the pinned holo's alone. So each distinct request is put to it once and its
