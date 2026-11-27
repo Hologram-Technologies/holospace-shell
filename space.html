@@ -77,6 +77,14 @@
   html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   /* Last, so it holds over the framed and embedded rules above. Open in a window wide enough, as vscode.dev with its preview beside the editor: the IDE at the left and the running
      app at the right, live, each IDE build shown there as it is proved; the divider between them moves, and is kept. */
+  /* The terminal: a Prism shell on this app's workspace, behind its control, along the foot of the window when open. */
+  #terminal-open { padding: 0.375rem 0.75rem; font-size: 0.875rem; color: var(--muted-foreground); }
+  html.framed #terminal-open { position: fixed; right: 1rem; bottom: 1rem; z-index: 8; background: var(--background); }
+  /* Open, the control stays in reach just above it, and the page can scroll clear of it. */
+  html.terminal-on #terminal-open { position: fixed; right: 1rem; bottom: calc(40vh + 0.5rem); z-index: 8; background: var(--background); }
+  html.terminal-on body { padding-bottom: 40vh; }
+  #terminal:not([hidden]) { position: fixed; left: 0; right: 0; bottom: 0; height: 40vh; z-index: 7; padding: 0.5rem; box-sizing: border-box; border-top: 1px solid var(--border); background: var(--term-background); }
+  #terminal-screen { width: 100%; height: 100%; }
   #split { display: none; }
   @media (min-width: 900px) {
     html.framed.ide-open #ide-mount:not([hidden]) { right: var(--preview, 42%); }
@@ -117,6 +125,10 @@
     <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
   <output id="ide-state" aria-live="polite"></output>
+  <button id="terminal-open" type="button" hidden aria-controls="terminal" aria-expanded="false">Terminal</button>
+  <section id="terminal" hidden aria-label="Terminal: a Prism shell on this app's files">
+    <div id="terminal-screen"></div>
+  </section>
   <div id="split" role="separator" aria-orientation="vertical" aria-label="Between the IDE and the app's preview" tabindex="0"></div>
   <section id="ide-mount" hidden aria-label="The IDE, on this app">
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="clipboard-read; clipboard-write"></iframe>

@@ -62,9 +62,10 @@ function plain(value) {
 /**
  * Serve the IDE framed in `frame` from `ideOrigin`. Waits for its hello, then hands it one port and answers its
  * calls on it. `connect` is the rest of the connect message ({ space, app, limits, store }). `writable` and
- * `onWritable` keep the IDE told whether this tab may write. Returns the remover.
+ * `onWritable` keep the IDE told whether this tab may write; `onChanged` tells it which files of the workspace changed
+ * under it (a project on disk edited outside the IDE: dev.mjs), as { event: "changed", value: [path…] }. Returns the remover.
  */
-export function serveIde({ frame, ideOrigin, kernels, space, build, connect, onWritable = null, window: view = globalThis }) {
+export function serveIde({ frame, ideOrigin, kernels, space, build, connect, onWritable = null, onChanged = null, window: view = globalThis }) {
   let port = null;
   const walled = new URL(ideOrigin).origin !== view.location.origin;
   const onMessage = (event) => {
@@ -86,5 +87,6 @@ export function serveIde({ frame, ideOrigin, kernels, space, build, connect, onW
   };
   view.addEventListener("message", onMessage);
   const stopWritable = onWritable?.((value) => port?.postMessage({ event: "writable", value })) ?? (() => {});
-  return () => { view.removeEventListener("message", onMessage); stopWritable(); port?.close(); port = null; };
+  const stopChanged = onChanged?.((paths) => port?.postMessage({ event: "changed", value: [...paths] })) ?? (() => {});
+  return () => { view.removeEventListener("message", onMessage); stopWritable(); stopChanged(); port?.close(); port = null; };
 }

@@ -46,6 +46,37 @@ export async function readProject({ fetch: get = globalThis.fetch } = {}) {
   return { files, model, entry: found === null ? null : model === null ? found : `${model}/${found}` };
 }
 
+/** Where the server tells each change it served (`event: holo`): the project on disk may have changed. */
+export const DEV_LIVE = "/_hologram/live";
+
+/**
+ * Bring the workspace to the project as it is on disk now: each file whose bytes differ is written to the workspace
+ * itself (not to the disk again). Gives the paths written. Files gone from disk stay: the server tells no deletes.
+ */
+export async function refreshFromDisk(workspace, { fetch: get = globalThis.fetch } = {}) {
+  const project = await readProject({ fetch: get });
+  const same = (a, b) => a !== null && a.length === b.length && a.every((byte, i) => byte === b[i]);
+  const changed = [];
+  for (const [path, bytes] of project.files) {
+    const held = await workspace.readFile(path).then((value) => new Uint8Array(value), () => null);
+    if (!same(held, bytes)) changed.push([path, bytes]);
+  }
+  if (changed.length > 0) await workspace.writeFiles(changed);
+  return changed.map(([path]) => path);
+}
+
+/**
+ * Keep the workspace following the project on disk while the IDE is open: on each change the server serves, the
+ * workspace is refreshed and `told` the paths that changed. One refresh at a time; returns the stopper.
+ */
+export function followDisk(workspace, told, { events = (path) => new EventSource(path), fetch: get = globalThis.fetch } = {}) {
+  const source = events(DEV_LIVE);
+  let queue = Promise.resolve();
+  const refresh = () => { queue = queue.then(() => refreshFromDisk(workspace, { fetch: get })).then((paths) => { if (paths.length > 0) told(paths); }, () => {}); };
+  source.addEventListener("holo", refresh);
+  return () => { source.removeEventListener("holo", refresh); source.close(); };
+}
+
 /** Write one file of the project to the disk, as the server judges it; throws its refusal, typed. */
 export async function writeToDisk(path, bytes, { fetch: get = globalThis.fetch } = {}) {
   let text;

@@ -18,8 +18,8 @@
 // a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
-import { devMode, mirroredWorkspace, readProject } from "./dev.mjs";
-import { STORE_LOCK, appStore, emitter, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
+import { devMode, followDisk, mirroredWorkspace, readProject } from "./dev.mjs";
+import { STORE_LOCK, appStore, emitter, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
 import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
@@ -336,6 +336,7 @@ async function begin() {
   state.pulled = pulled ? { bundle: asked.get("bundle"), files: pulled.files.size } : null;
   say("identity", space.id);
   $("about").hidden = false;
+  terminalFor(space);
 
   // The running app runs as a container in this holospace: in a worker of its own, under the holospace's
   // limits, every move the lifecycle kernel's, each step saved after its answer and taken up again on the
@@ -659,6 +660,9 @@ async function begin() {
         space: { workspace: dev ? mirroredWorkspace(space.workspace) : space.workspace, storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
+        // On this machine, the project on disk may be edited outside the IDE: each change the server serves is read
+        // into the workspace, and the IDE is told which files changed.
+        onChanged: dev ? (listener) => followDisk(space.workspace, listener) : null,
       });
       frame.src = entry;
       $("ide-mount").hidden = false;
@@ -699,6 +703,67 @@ async function begin() {
     split();
   }
   report();
+}
+
+/**
+ * The Terminal control: a Prism shell (prism-shell.mjs) on this app's workspace, in an xterm, opened when the control is
+ * first used. Its code and xterm are loaded then, by an address computed here, so neither is in this page's bundle or
+ * its first visit's bytes (terminal.mjs). Every command is the command kernel's to dispatch, and every program it runs
+ * is a process whose events the process kernel decides (holospace.mjs: commands, spawn, shell). The control shows and
+ * hides it; window.holospace.terminal opens it and reads it.
+ */
+function terminalFor(space) {
+  const control = $("terminal-open");
+  const panel = $("terminal");
+  control.hidden = false;
+  let made = null; // { module, term }
+  let session = null;
+  let status = null; // { version, openMs, shell } once open, or { error, message }
+  const show = (on) => {
+    panel.hidden = !on;
+    control.setAttribute("aria-expanded", String(on));
+    document.documentElement.classList.toggle("terminal-on", on);
+  };
+  const open = async () => {
+    show(true);
+    if (made === null) {
+      const started = performance.now();
+      try {
+        const module = await import(/* @vite-ignore */ new URL("./terminal.mjs", import.meta.url).href);
+        made = { module, term: await module.openTerminal($("terminal-screen"), { labelOf }) };
+        status = { version: module.VERSION, openMs: Math.round(performance.now() - started), shell: null };
+      } catch (error) {
+        status = { error: error?.code ?? "terminal.failed", message: String(error?.message ?? error) };
+        $("terminal-screen").textContent = `The terminal did not open: ${status.message}`;
+        return status;
+      }
+    }
+    if (session === null) {
+      const shell = space.shell();
+      session = made.module.shellSession(made.term, shell);
+      status.shell = shell;
+      session.ended.then(() => { session = null; });
+    }
+    made.term.refit();
+    made.term.focus();
+    return status;
+  };
+  control.addEventListener("click", () => { if (panel.hidden) open(); else show(false); });
+  window.holospace.terminal = Object.freeze({
+    open,
+    commands: space.commands,
+    /** The rows the terminal shows, as text. */
+    screen: () => (made ? made.module.screenOf(made.term) : []),
+    /** A keystroke, as the terminal sends one ("
+" is Enter). */
+    type: (text) => session?.type(text),
+    /** Settles when no line is running. */
+    idle: () => session?.idle() ?? Promise.resolve(),
+    get shell() { return status?.shell ?? null; },
+    get status() { return status; },
+    /** How many processes (each a worker) are running now. */
+    processes: () => liveProcesses(),
+  });
 }
 
 /**

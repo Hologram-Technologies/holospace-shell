@@ -44,8 +44,11 @@ const FACTS = {
   members: ["match", "Every member matches its identity", "A member does not match its identity"],
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
-  signature: ["absent", "It carries no signed statements, so it claims no signer", "It carries signed statements that no reader can check yet"],
+  signature: ["absent", "It carries no signed statements, so it claims no signer", "A signed statement it carries does not verify"],
 };
+// Who signed, as the statements say: a certificate's identity and issuer, or a key's hint. Data, not a policy.
+const signersOf = (opened) => [...new Set((opened.signatures ?? []).map((s) => s.signer?.kind === "certificate" ? `${s.signer.identity ?? "an unnamed identity"} (${s.signer.issuer ?? "no issuer"})` : `the key ${String(s.signer?.keyId ?? "unnamed").slice(0, 16)}`))].join(", ");
+const signerLine = (opened) => (opened.facts.signature === "valid" ? `Signed by ${signersOf(opened)}; nothing here says whether that signer is one to trust.` : "It claims no signer.");
 let stopServing = null;
 // The holospace the open app runs in: its identity, its phase and how much it has journaled.
 function showSpace(holospace) {
@@ -77,18 +80,21 @@ async function open(source) {
   window.holospace.opened = { ...opened, ms: Math.round(performance.now() - started) };
   $("facts").replaceChildren(...Object.entries(FACTS).map(([key, [good, yes, no]]) => {
     const li = document.createElement("li");
-    const ok = opened.facts[key] === good;
+    const ok = opened.facts[key] === good || (key === "signature" && opened.facts.signature === "valid");
     li.dataset.state = ok ? "good" : "bad";
-    li.textContent = ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
+    li.textContent = key === "signature" && opened.facts.signature === "valid" ? `Every signed statement it carries verifies: signed by ${signersOf(opened)}`
+      : key === "signature" && opened.facts.signature === "unjudged" ? "Its signed statements could not be checked here"
+      : ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
     return li;
   }));
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
-    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
-    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. It claims no signer. It keeps state between steps, and runs as a session.`
-    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
+    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and they could not be checked here. A signature that cannot be judged is not passed off as good. It does not run.`
+    : opened.error?.startsWith("signature.") ? `Blocked: a signed statement it carries about its build does not verify (${opened.error}). It does not run.`
+    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. ${signerLine(opened)} It keeps state between steps, and runs as a session.`
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. ${signerLine(opened)} It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
   window.holospace.runs = runs;
@@ -230,41 +236,34 @@ const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve,
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
 });
-// The terminal is xterm.js, the same files Holo Linux shipped, loaded the first time Linux opens. It
-// is 80 columns by 24 rows because that is the size the guest's init tells its tty. What the guest
-// prints is written to it unchanged.
-let term = null;
-const unwritten = [];
-function loadScript(src) {
-  return new Promise((done, fail) => {
-    const script = Object.assign(document.createElement("script"), { src });
-    script.onload = done;
-    script.onerror = () => fail(new Error(`${src} did not load`));
-    document.head.append(script);
-  });
-}
-// A machine that starts is shown: its terminal brought into view and given the keys. The terminal draws
-// nothing while it is off screen, so a machine booted below the fold looked as if it had not answered.
-function showTerminal() {
-  $("term").scrollIntoView({ block: "nearest" });
-  term.focus();
-}
-async function terminal() {
-  if (term) return term;
-  if (!window.Terminal) await loadScript("./vendor/xterm/xterm.js");
-  const opened = new window.Terminal({ cols: 80, rows: 24, scrollback: 5000, cursorBlink: true, fontFamily: "ui-monospace, monospace", fontSize: 13, theme: { background: "#0b0d10", foreground: "#d8dbe0" } });
-  opened.open($("term"));
-  // Keys, pastes and the terminal's own answers go to the guest's tty as they are.
-  opened.onData((text) => { if (machine !== null && !$("term-in").disabled) machineCall("input", { text }).catch(() => {}); });
-  for (const text of unwritten.splice(0)) opened.write(text);
-  term = opened;
-  return term;
-}
-// Beside the terminal, a plain copy of what was printed (control sequences dropped, backspace and
-// newlines honoured), which is what a test reads.
+// The console is drawn by xterm (terminal.mjs: loaded when the machine is first shown, each file held to its pinned
+// label), so a program that moves the cursor looks as it should, and what is typed in it goes to the machine. Until it
+// has loaded, and where it cannot, the console is plain text. `screen` is the plain reading of everything written
+// (control sequences dropped, backspace and newlines honoured), for a page or a test to read.
 let screen = "";
+let xterm = null;
+let pending = "";
+let xtermLoading = null;
+let xtermFailed = false;
+function loadConsole() {
+  if (xtermLoading === null) $("term").textContent = "";
+  xtermLoading ??= import(/* @vite-ignore */ new URL("./terminal.mjs", import.meta.url).href)
+    .then(async (terminal) => {
+      const term = await terminal.openTerminal($("term"), { convertEol: false });
+      term.onData((data) => { machineCall("input", { text: data }).catch(() => {}); });
+      $("term").dataset.xterm = terminal.VERSION;
+      term.write(pending);
+      pending = "";
+      xterm = term;
+      window.holospace.linux.xterm = terminal.VERSION;
+    })
+    .catch((error) => { xtermFailed = true; window.holospace.linux.xterm = { error: error?.code ?? "terminal.failed", message: String(error?.message ?? error) }; plain(); });
+  return xtermLoading;
+}
+const plain = () => { $("term").textContent = screen; $("term").scrollTop = $("term").scrollHeight; };
+// Printing wakes whoever waits on it (window.holospace.linux.printed), and a machine that boots is ready
+// once its prompt shows.
 let printWaiters = [];
-// Set while a machine boots: its prompt, once it shows, says it is ready.
 let bootingSince = null;
 let booting = { prompt: /root@holo:\S*# $/, name: "Holo Linux" };
 const BOOTS = { holo: { prompt: /root@holo:\S*# $/, name: "Holo Linux" }, v64: { prompt: /localhost:~# $/, name: "x86-64 Linux" } };
@@ -272,9 +271,15 @@ const BOOTS = { holo: { prompt: /root@holo:\S*# $/, name: "Holo Linux" }, v64: {
 // line after one. It is held until the next piece shows which it was, since a wrapped line sends one
 // before its line feed.
 let returned = false;
+// The machine buttons open the console and bring it into view: xterm draws nothing while it is off screen.
+const terminal = () => loadConsole();
+function showTerminal() {
+  $("term").scrollIntoView({ block: "nearest" });
+  xterm?.focus();
+}
 function print(text) {
-  if (term) term.write(text);
-  else unwritten.push(text);
+  if (xterm) xterm.write(text);
+  else pending = (pending + text).slice(-40000);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
     if (part === "") continue;
     if (part === "\r") { returned = true; continue; }
@@ -285,6 +290,7 @@ function print(text) {
     else if (part !== "\r" && part !== "\u0007") screen += part;
   }
   if (screen.length > 40000) screen = screen.slice(-30000);
+  if (!xterm && (xtermLoading === null || xtermFailed)) plain();
   window.holospace.linux.screen = screen;
   for (const done of printWaiters.splice(0)) done();
   if (bootingSince !== null && booting.prompt.test(screen.slice(-80))) {
@@ -297,6 +303,7 @@ function print(text) {
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
   const running = holospace?.phase === "running";
+  if (holospace && holospace.phase !== "provisioned") loadConsole();
   const snapshot = holospace?.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
@@ -304,7 +311,7 @@ function showLinux(holospace, note = "") {
   $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
+window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
   // What a key does, without a keyboard: for a test that times the way back.
   type: (text) => machineCall("input", { text }),
   printed: () => new Promise((done) => printWaiters.push(done)) };

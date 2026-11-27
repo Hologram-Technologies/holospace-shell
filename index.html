@@ -62,7 +62,7 @@
     <p><button id="linux-boot" type="button" disabled>Boot Holo Linux</button> <button id="linux-open" type="button" disabled>Open the small machine</button> <button id="linux-v64" type="button" disabled>Boot x86-64 Linux (v64)</button> <button id="linux-x64" type="button" disabled>Open Alpine Linux</button></p>
     <p id="linux-state" data-state="wait"></p>
     <div id="linux-running" hidden>
-      <div id="term"></div>
+      <div id="term" aria-live="off" tabindex="0"></div>
       <form id="term-form">
         <label for="term-in">Type a command</label>
         <input id="term-in" autocomplete="off" autocapitalize="off" spellcheck="false">
