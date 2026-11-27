@@ -236,22 +236,47 @@ const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve,
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
 });
-// A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
+// The console is drawn by xterm (terminal.mjs: loaded when the machine is first shown, each file held to its pinned
+// label), so a program that moves the cursor looks as it should, and what is typed in it goes to the machine. Until it
+// has loaded, and where it cannot, the console is plain text. `screen` is the plain reading of everything written
+// (control sequences dropped, backspace and newlines honoured), for a page or a test to read.
 let screen = "";
+let xterm = null;
+let pending = "";
+let xtermLoading = null;
+let xtermFailed = false;
+function loadConsole() {
+  if (xtermLoading === null) $("term").textContent = "";
+  xtermLoading ??= import(/* @vite-ignore */ new URL("./terminal.mjs", import.meta.url).href)
+    .then(async (terminal) => {
+      const term = await terminal.openTerminal($("term"), { convertEol: false });
+      term.onData((data) => { machineCall("input", { text: data }).catch(() => {}); });
+      $("term").dataset.xterm = terminal.VERSION;
+      term.write(pending);
+      pending = "";
+      xterm = term;
+      window.holospace.linux.xterm = terminal.VERSION;
+    })
+    .catch((error) => { xtermFailed = true; window.holospace.linux.xterm = { error: error?.code ?? "terminal.failed", message: String(error?.message ?? error) }; plain(); });
+  return xtermLoading;
+}
+const plain = () => { $("term").textContent = screen; $("term").scrollTop = $("term").scrollHeight; };
 function print(text) {
+  if (xterm) xterm.write(text);
+  else pending = (pending + text).slice(-40000);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
     if (part === "\r\n" || part === "\n") screen += "\n";
     else if (part === "\u0008") { if (screen.length && !screen.endsWith("\n")) screen = screen.slice(0, -1); }
     else if (part !== "\r" && part !== "\u0007") screen += part;
   }
   if (screen.length > 40000) screen = screen.slice(-30000);
-  $("term").textContent = screen;
-  $("term").scrollTop = $("term").scrollHeight;
+  if (!xterm && (xtermLoading === null || xtermFailed)) plain();
   window.holospace.linux.screen = screen;
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
   const running = holospace?.phase === "running";
+  if (holospace && holospace.phase !== "provisioned") loadConsole();
   const snapshot = holospace?.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
@@ -259,7 +284,7 @@ function showLinux(holospace, note = "") {
   $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
 
 // Start the machine's worker and give it and the shell's worker the two ends of one channel.
 async function startMachineWorker() {
