@@ -47,7 +47,7 @@ import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
 import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs";
-import { appStore, viewDocument, viewErrorOf, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
+import { appStore, mountView, viewDocument, viewErrorOf, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
 import { SPACE_EVENTS, emitter } from "./events.mjs";
 import { liveProcesses, spawnProcess } from "./process.mjs";
 import { BUILTINS, createShell, parse as parseCommandLine } from "./prism-shell.mjs";
@@ -718,13 +718,23 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
      * under the View policy (the frame is given sandbox="allow-scripts allow-forms" if it has none, and refused if its
      * sandbox would give it an origin), with the page's fetches of its own server bridged to the handler as requests
      * from `space` (view.mjs serveHttp). `space` is a holospace (app(), project()) or its κ. Gives the remover.
+     * With `page`, the address of the shell's view.html, the preview is mounted as the shell's pages mount a View
+     * (view.mjs, mountView): `frame` is an unsandboxed frame of this origin that holds view.html, and view.html makes
+     * the opaque sandbox. A page with a Content-Security-Policy that runs no inline script (the shell's) needs this:
+     * a srcdoc takes the policy of the page that holds it, and under Trusted Types a srcdoc of plain text is refused.
      */
-    async preview(space, frame, { path = "/", local = {} } = {}) {
+    async preview(space, frame, { path = "/", local = {}, page = null } = {}) {
       const id = typeof space === "string" ? space : space?.id;
-      if (!frame.hasAttribute("sandbox")) frame.setAttribute("sandbox", "allow-scripts allow-forms");
-      if (/allow-same-origin/.test(frame.getAttribute("sandbox"))) refuse("view.sandbox", "a preview runs in an opaque sandbox: its frame may not allow-same-origin");
+      if (page === null) {
+        if (!frame.hasAttribute("sandbox")) frame.setAttribute("sandbox", "allow-scripts allow-forms");
+        if (/allow-same-origin/.test(frame.getAttribute("sandbox"))) refuse("view.sandbox", "a preview runs in an opaque sandbox: its frame may not allow-same-origin");
+      } else if (frame.hasAttribute("sandbox")) refuse("view.sandbox", "a preview through view.html is held by a frame of this origin: view.html makes its sandbox");
       const stop = serveHttp(frame, http.request, { from: id, maximum: HTTP_LIMITS.requestBytes });
-      try { frame.srcdoc = await previewDocument(http.request, id, { path, local }); } catch (error) { stop(); throw error; }
+      try {
+        const html = await previewDocument(http.request, id, { path, local });
+        if (page === null) frame.srcdoc = html;
+        else await mountView(frame, html, { page: new URL(page, globalThis.location?.href) });
+      } catch (error) { stop(); throw error; }
       return stop;
     },
     /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */

@@ -16,6 +16,7 @@
 // instance for each request, `holo_alloc` and `holo_run`, no imports. Such a guest keeps no memory
 // between requests, so its state is its journal, and the journal is what a snapshot carries.
 import { labelOf } from "./store.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -450,7 +451,7 @@ const SETUP_MS = 10000;
 async function guestWorker(source = GUEST, { module = false } = {}) {
   if (typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function") {
     const address = URL.createObjectURL(new Blob([PAGE_PORT, source], { type: "text/javascript" }));
-    const worker = module ? new Worker(address, { type: "module" }) : new Worker(address);
+    const worker = module ? new Worker(scriptURL(address), { type: "module" }) : new Worker(scriptURL(address));
     const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { worker.terminate(); URL.revokeObjectURL(address); }, hold() {}, release() {}, onmessage: null, onerror: null };
     worker.onmessage = (event) => port.onmessage?.(event.data);
     worker.onerror = (event) => { event.preventDefault?.(); port.onerror?.(new Error(event.message ?? "the guest's worker failed")); };

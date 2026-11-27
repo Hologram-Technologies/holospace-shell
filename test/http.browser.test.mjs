@@ -17,10 +17,13 @@ const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", {
 const playwright = await import(pathToFileURL(moduleAt).href);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm" };
+const policy = /<meta http-equiv="Content-Security-Policy" content="[^"]+">/.exec(await readFile(join(root, "space.html"), "utf8"))[0];
 const server = createServer(async (request, response) => {
   try {
     const pathname = new URL(request.url, "http://localhost").pathname;
     if (pathname === "/http-test.html") { response.setHeader("content-type", types[".html"]); return response.end('<!doctype html><meta charset="utf-8"><title>HTTP servers</title><body></body>'); }
+    // The same page under space.html's own policy and Trusted Types, where the preview is mounted through view.html.
+    if (pathname === "/http-test-policy.html") { response.setHeader("content-type", types[".html"]); return response.end(`<!doctype html>${policy}<meta charset="utf-8"><title>HTTP servers</title><body></body>`); }
     const path = resolve(root, "." + pathname);
     assert.ok(path.startsWith(root.endsWith(sep) ? root : root + sep));
     response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
@@ -28,7 +31,10 @@ const server = createServer(async (request, response) => {
   } catch { response.writeHead(404).end(); }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const url = `http://127.0.0.1:${server.address().port}/http-test.html`;
+const site = `http://127.0.0.1:${server.address().port}/`;
+// A page with no policy, whose preview is a srcdoc in a sandboxed frame; and a page under the shell's policy, whose
+// preview is mounted through view.html, which makes the sandboxed frame.
+const MODES = [["srcdoc", "http-test.html", null], ["view.html", "http-test-policy.html", "./view.html"]];
 test.after(() => server.close());
 
 const until = async (check, ms = 30000) => {
@@ -41,15 +47,16 @@ const until = async (check, ms = 30000) => {
   }
 };
 
-for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: an HTTP app is served at /~/<space κ>/ and previewed through the fetch bridge`, async (t) => {
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) for (const [mode, file, viewPage] of MODES) {
+  const url = site + file;
+  test(`${name}: an HTTP app is served at /~/<space κ>/ and previewed through the fetch bridge (${mode})`, async (t) => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
       const errors = [];
       page.on("pageerror", (error) => errors.push(String(error)));
       await page.goto(url);
-      const opened = await page.evaluate(async () => {
+      const opened = await page.evaluate(async (viewPage) => {
         const { openHolospace, memoryBacking } = await import("./holospace.bundle.mjs");
         const bytes = async (path) => new Uint8Array(await (await fetch(path)).arrayBuffer());
         const holospace = await openHolospace({ backing: memoryBacking() });
@@ -66,17 +73,20 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const frame = document.createElement("iframe");
         frame.name = "preview";
         document.body.append(frame);
-        await holospace.preview(a, frame);
+        await holospace.preview(a, frame, viewPage === null ? {} : { page: viewPage });
         Object.assign(window, { holospace, a, b, two });
-        return { a: a.id, b: b.id, servedA, firstServe, timed, sandbox: frame.getAttribute("sandbox"), jspi: typeof WebAssembly.Suspending === "function" };
-      });
+        // The preview's own frame: the named one, or the one view.html makes inside it.
+        const own = viewPage === null ? frame : frame.contentDocument.querySelector("iframe");
+        return { a: a.id, b: b.id, servedA, firstServe, timed, sandbox: own.getAttribute("sandbox"), jspi: typeof WebAssembly.Suspending === "function" };
+      }, viewPage);
       assert.equal(opened.servedA.replaced, true);
       assert.equal(opened.sandbox, "allow-scripts allow-forms");
       const median = (values) => [...values].sort((x, y) => x - y)[values.length >> 1];
       t.diagnostic(`${name}: JSPI ${opened.jspi}; first serve (jco loaded and run) ${Math.round(opened.firstServe)} ms; a request to / ${median(opened.timed).toFixed(1)} ms (median of 5)`);
 
       // The app answers its routes in the preview: its page, and its script's requests to /echo and /stream.
-      const preview = await until(() => page.frames().find((frame) => frame.name() === "preview" && frame !== page.mainFrame()));
+      const named = await until(() => page.frames().find((frame) => frame.name() === "preview" && frame !== page.mainFrame()));
+      const preview = viewPage === null ? named : await until(() => named.childFrames()[0]);
       const shown = await until(async () => {
         const seen = await preview.evaluate(() => ({ build: document.getElementById("build")?.textContent, echo: document.getElementById("echo")?.textContent, stream: document.getElementById("stream")?.textContent })).catch(() => null);
         return seen && seen.build && seen.echo && seen.stream && seen.echo !== "waiting" && seen.stream !== "waiting" ? seen : null;

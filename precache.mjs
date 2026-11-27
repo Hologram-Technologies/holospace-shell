@@ -9,13 +9,14 @@ import { dirname, join, relative, resolve } from "node:path";
 const root = fileURLToPath(new URL("./", import.meta.url));
 // What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
 // the page's own modules and the machine's worker are few and stay as they are.
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "workspace.mjs", "machine-worker.mjs", "machine-pieces.mjs", "machine-net.mjs", "machine-v64-worker.mjs"];
+// view.html is the page a View is mounted in (view.mjs, mountView); trusted-types.mjs the pages' Trusted Types policy.
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker.bundle.mjs", "view.mjs", "view.html", "trusted-types.mjs", "workspace.mjs", "machine-worker.mjs", "machine-pieces.mjs", "machine-net.mjs", "machine-v64-worker.mjs"];
 const TREES = ["kernels", "vendor/xterm"];
 // The page that opens one app in its own holospace (space.html). It imports the library as its own
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
 // answered only from a whole release. The store's worker is started by address, so it is named here.
-const HOST_PAGE = ["space.html", "space.bundle.mjs", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
+const HOST_PAGE = ["space.html", "space-start.mjs", "space.bundle.mjs", "space.mjs", "view.html", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
 // The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
 // immersive photos are fetched only when that theme is chosen, and are not kept ahead.

@@ -5,7 +5,7 @@
 //
 // The View is another publisher's code, so it never runs in the shell's
 // origin. It is assembled into one document and placed in a sandboxed frame
-// with an opaque origin: no access to the shell's page, storage or caches. It
+// with an opaque origin (view.html makes it: mountView): no access to the shell's page, storage or caches. It
 // runs as the app it is, as a web page runs: it may reach the network over
 // https and wss, and it keeps its data in a store the holospace holds for this
 // app alone (serveStore). Its requests to the app itself are answered by the
@@ -334,6 +334,49 @@ export function viewDocument({ entry, files }, { local = {}, prism = false, erro
     .replace("PRISM ?", prism ? "true ?" : "false ?").replace("LOCAL", () => literal(kept));
   const head = `<meta http-equiv="Content-Security-Policy" content="${VIEW_POLICY}"><script>${shim}</script>`;
   return /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (tag) => tag + head) : head + html;
+}
+
+/**
+ * Where a shell page mounts a View: view.html, beside this module, in the page's frame (#view). A View is not made a
+ * srcdoc of a shell page: a srcdoc takes the policy of the page that holds it as well as its own, and the shell's
+ * policy runs no inline script, which every View is made of. view.html is a page of this origin under VIEW_POLICY
+ * alone, so the service worker serves it with no network (a frame with an opaque origin never reaches the worker).
+ * It makes the View's own frame, sandboxed without allow-same-origin (an opaque origin, as before), with the View as
+ * its srcdoc, and passes messages between that frame and this page each way, so the View talks to the shell as it
+ * did: the frame's window here is view.html's. Each mount is a new page, named by a random token in its query: what
+ * it is handed goes to that page only.
+ */
+export const VIEW_PAGE = "view.html";
+const mounts = new WeakMap();
+const tokenOf = () => (typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join(""));
+
+/**
+ * Mount `html` (viewDocument's) in `frame`, a frame of a page of this origin. Resolves once the View has loaded in
+ * its sandboxed frame; rejects when another mount or unmountView takes the frame first. `page` is view.html's address.
+ */
+export function mountView(frame, html, { page = new URL(VIEW_PAGE, import.meta.url) } = {}) {
+  unmountView(frame, { blank: false });
+  const token = tokenOf();
+  const scope = windowOf(frame);
+  return new Promise((resolve, reject) => {
+    const onMessage = (event) => {
+      if (event.source !== frame.contentWindow || typeof event.data !== "object" || event.data === null || event.data.holospaceView !== token) return;
+      if (event.data.ready === true) frame.contentWindow.postMessage({ holospaceView: token, html }, "*");
+      else if (event.data.written === true) { stop(); resolve(); }
+    };
+    const stop = () => { scope.removeEventListener("message", onMessage); if (mounts.get(frame)?.token === token) mounts.delete(frame); };
+    mounts.set(frame, { token, cancel: () => { stop(); reject(Object.assign(new Error("another View took the frame"), { code: "view.replaced" })); } });
+    scope.addEventListener("message", onMessage);
+    const address = new URL(page);
+    address.search = new URLSearchParams({ view: token }).toString();
+    frame.src = address.href;
+  });
+}
+
+/** Take the View out of `frame`: a mount still waiting is let go, and the frame shows nothing. */
+export function unmountView(frame, { blank = true } = {}) {
+  mounts.get(frame)?.cancel();
+  if (blank && frame.getAttribute("src") !== null) frame.src = "about:blank";
 }
 
 /**

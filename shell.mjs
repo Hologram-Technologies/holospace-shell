@@ -2,13 +2,14 @@
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
 import { workspaceProvider } from "./workspace.mjs";
-import { appStore, serveIntents, serveStore, viewDocument } from "./view.mjs";
+import { appStore, mountView, serveIntents, serveStore, unmountView, viewDocument } from "./view.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {});
+  navigator.serviceWorker.register(scriptURL("./sw.js")).catch(() => {});
   // A newer release was kept while this page was open. This page keeps the one it started with.
   navigator.serviceWorker.addEventListener("message", ({ data }) => {
     if (typeof data?.holospaceRelease !== "string") return;
@@ -22,7 +23,7 @@ addEventListener("online", showOffline);
 addEventListener("offline", showOffline);
 showOffline();
 
-const worker = new Worker("./worker.bundle.mjs", { type: "module" });
+const worker = new Worker(scriptURL("./worker.bundle.mjs"), { type: "module" });
 let next = 0;
 const waiting = new Map();
 worker.onmessage = ({ data }) => {
@@ -71,7 +72,7 @@ async function open(source) {
   window.holospace.mounted = false;
   if (stopServing) stopServing();
   stopServing = null;
-  $("view").removeAttribute("srcdoc");
+  unmountView($("view"));
   $("verdict").hidden = true;
   say("answer", "");
   say("status", "Opening", "wait");
@@ -129,9 +130,9 @@ async function open(source) {
       });
       const stopStore = serveStore(frame, kept);
       stopServing = () => { stopIntents(); stopStore(); };
-      frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
-      frame.srcdoc = viewDocument(opened.view, { local });
       $("mount").hidden = false;
+      // The View's own page (view.html), under the View's policy alone, written with the View's document.
+      mountView(frame, viewDocument(opened.view, { local })).then(() => { window.holospace.mounted = true; }, () => {});
     } catch (error) {
       window.holospace.viewError = error.code ?? error.message;
     }
@@ -322,7 +323,7 @@ let machineKindSeen = null;
 // The prompt the open machine waits at, printed when it is resumed: a resumed machine does not draw it again.
 let machinePrompt = "holospace:/workspace# ";
 async function startMachineWorker(kind = "riscv64") {
-  machine = new Worker(kind === "v64" ? "./machine-v64-worker.mjs" : "./machine-worker.mjs", { type: "module" });
+  machine = new Worker(scriptURL(kind === "v64" ? "./machine-v64-worker.mjs" : "./machine-worker.mjs"), { type: "module" });
   machine.onmessage = ({ data }) => {
     if (data.kind === "output") return print(data.text);
     if (data.kind === "halted") return say("linux-answer", "The machine powered off.");

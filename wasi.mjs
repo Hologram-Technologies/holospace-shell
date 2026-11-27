@@ -21,6 +21,7 @@
 import { blake3Hex } from "./hash.mjs";
 import { applyOp, contentOf, FILES_MAXIMUM, ifaceOf, treeOf } from "./wasi-host.mjs";
 import { checkPath, walk } from "./workspace.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 export { ifaceOf, PREOPEN, FILES_MAXIMUM } from "./wasi-host.mjs";
 export const IFACES = Object.freeze(["cli", "io", "clocks", "random", "filesystem", "httpout", "sockets"]);
@@ -42,7 +43,7 @@ const ENTRY = () => new URL(typeof window === "object" || typeof WorkerGlobalSco
 async function startWorker(entry) {
   let ended = false;
   if (typeof Worker === "function" && (typeof window === "object" || typeof WorkerGlobalScope !== "undefined")) {
-    const worker = new Worker(entry, { type: "module" });
+    const worker = new Worker(scriptURL(entry), { type: "module" });
     live += 1;
     const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { if (!ended) { ended = true; worker.terminate(); live -= 1; } }, onmessage: null, onerror: null };
     worker.onmessage = (event) => port.onmessage?.(event.data);

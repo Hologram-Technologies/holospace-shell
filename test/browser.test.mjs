@@ -192,6 +192,11 @@ const server = createServer(async (request, response) => {
       response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
       return response.end(standIn.files.get(path));
     }
+    // A frame that says it is a View (the preview diagnostics test): a page of its own, framed sandboxed by the page.
+    if (pathname === "/forger.html") {
+      response.setHeader("content-type", types[".html"]);
+      return response.end('<!doctype html><meta charset="utf-8"><script>parent.postMessage({ holospaceViewError: { kind: "uncaught-exception", message: "forged by another frame", path: "index.html" } }, "*"); parent.postMessage({ forgedAll: true }, "*");</script>');
+    }
     // A page that is not the shell: it has nothing but an import of the library.
     if (pathname === "/other-page.html") {
       response.setHeader("content-type", types[".html"]);
@@ -255,6 +260,8 @@ const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "ut
 test.after(() => { for (const listener of disk.live) listener.end(); server.close(); ideSite.close(); });
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
+// A View's own frame: the sandboxed one view.html makes inside the page's #view (view.mjs, mountView).
+const viewFrame = (page) => page.frames().find((f) => /\/view\.html\?view=/.test(f.parentFrame()?.url() ?? ""));
 async function open(page, source) {
   await page.fill("#source", source);
   await page.evaluate(() => { window.holospace.opened = null; });
@@ -342,8 +349,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const opened = await open(page, "./kernels/holospace-kernel.holo");
       assert.equal(opened.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      assert.equal(await page.getAttribute("#view", "sandbox"), "allow-scripts allow-forms");
-      const view = page.frameLocator("#view");
+      // view.html, a page of the shell's origin, holds the View's own frame: sandboxed, with no origin of its own.
+      assert.match(page.frames().find((f) => f.parentFrame() === page.mainFrame())?.url() ?? "", /\/view\.html\?view=/);
+      assert.equal(await page.frameLocator("#view").locator("iframe").getAttribute("sandbox"), "allow-scripts allow-forms");
+      const view = page.frameLocator("#view").frameLocator("iframe");
       // The kernel's page is prism-code's template 2 page: a composer (#request, #send) and a thread of answers.
       await view.locator("#send:not([disabled])").waitFor();
       // Typed key by key. The field is focused directly: in Firefox, Playwright's click and fill() do not reach
@@ -363,7 +372,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // From inside the frame: the network a web page has (an https host, answered here by the test), and no way to
       // the shell: not its page, its caches, its service worker or its own site. Its storage is its own.
       await page.route("https://view-network.test/**", (route) => route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: "pong" }));
-      const frame = page.frames().find((f) => f !== page.mainFrame());
+      const frame = viewFrame(page);
       const inside = await frame.evaluate(async (shellSite) => {
         const attempt = async (run) => { try { await run(); return "reached"; } catch (error) { return "refused"; } };
         localStorage.setItem("kept", "yes");
@@ -386,7 +395,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const again = await open(page, "./kernels/holospace-kernel.holo");
       assert.equal(again.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      const kept = await page.frames().find((f) => f !== page.mainFrame()).evaluate(async () => {
+      const kept = await viewFrame(page).evaluate(async () => {
         const key = await holospace.store.get("device");
         const data = new Uint8Array([1, 2, 3]);
         const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, data);
@@ -407,7 +416,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const calculator = await open(page, "./fixtures/Calculator.holo");
       assert.equal(calculator.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      assert.equal(await page.frameLocator("#view").locator("h1").textContent(), "Calculator");
+      assert.equal(await page.frameLocator("#view").frameLocator("iframe").locator("h1").textContent(), "Calculator");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
@@ -1258,7 +1267,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       };
       await page.goto(link);
       await ready();
-      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").getAttribute("sandbox") }));
+      // The View's own frame, which view.html (a page of this origin, in #view) makes: sandboxed, with no origin of its own.
+      await page.waitForFunction(() => document.getElementById("view").contentDocument?.querySelector("iframe") != null, null, { timeout: 20_000 });
+      const opened = await page.evaluate(() => ({ error: window.holospace.error, verdict: window.holospace.verdict, app: window.holospace.app, view: !document.getElementById("mount").hidden, sandbox: document.getElementById("view").contentDocument.querySelector("iframe").getAttribute("sandbox") }));
       assert.deepEqual([opened.error, opened.verdict, opened.app.address, opened.view, opened.sandbox], [null, "verified", address, true, "allow-scripts allow-forms"]);
       // An app that answers each request alone runs as a container: its limits are the holospace's, and its own page answers through it.
       const contained = await page.evaluate(async () => ({ container: window.holospace.container, status: document.getElementById("container").textContent, runState: document.getElementById("run-state").textContent, frame: getComputedStyle(document.getElementById("view")).borderTopWidth }));
@@ -1704,7 +1715,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         slowest = Math.max(slowest, opened.ms);
         // Its own View mounts, and what it would ask the app comes back through the shell with the stated answer.
         await page.waitForFunction(() => window.holospace.mounted === true, null, { timeout: 30_000 });
-        const frame = page.frames().find((f) => f !== page.mainFrame());
+        const frame = viewFrame(page);
         const viaView = await frame.evaluate(async (payload) => {
           const response = await fetch("/_hologram/intent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: 1, name: "application.invoke", payload }) });
           return (await response.json()).outputs?.[0];
@@ -1875,7 +1886,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       console.log(`# ${name}: after the session: ${lazy.demanded} pieces fetched on demand (${(lazy.demandedBytes / 1e6).toFixed(1)} MB), ${(lazy.streamedBytes / 1e6).toFixed(1)} MB streamed, ${lazy.absent} RAM pages still absent`);
 
       // Through the View itself, in its sandboxed frame: the generated form, its Run, its Output.
-      const view = page.frameLocator("#view");
+      // The View is the frame view.html makes inside #view (view.mjs, mountView).
+      const view = page.frameLocator("#view").frameLocator("iframe");
       await view.locator("#request").fill("apk --version");
       await view.locator("#submit").click();
       await view.locator("#result").filter({ hasText: "apk-tools " }).waitFor({ timeout: 60_000 });
@@ -1980,7 +1992,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const page = await browser.newPage();
       const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
       const viewErrors = (target) => target.evaluate(() => window.holospace.events.filter((event) => event.type === "view-error"));
-      const viewOf = async (target) => (await target.$("#view")).contentFrame();
+      // The View's own frame: the sandboxed one view.html makes inside the page's #view (view.mjs, mountView).
+      const viewOf = async (target) => { const holder = await (await target.$("#view")).contentFrame(); return (await holder.waitForSelector("iframe", { state: "attached" })).contentFrame(); };
       await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
       await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
       assert.deepEqual(await page.evaluate(() => window.holospace.events.map((event) => [event.type, event.label])), [["ready", address]]);
@@ -2000,14 +2013,16 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual(told.map((event) => event.message), [muted ? "Script error." : "Error: thrown by the View", "Error: rejected by the View", "logged by the View 42"]);
       assert.ok(told.every((event) => event.path === "index.html"), JSON.stringify(told.map((event) => event.path)));
       assert.deepEqual(told.map((event) => typeof event.stack), [muted ? "undefined" : "string", "string", "undefined"], "a thrown or rejected error carries its stack");
-      // The page itself and another frame on it say they are the View: neither is heard.
+      // The page itself, another frame on it, and the page through view.html (the frame between the page and the View,
+      // which passes on only what its own View says) each say they are the View: none is heard.
       await page.evaluate(() => new Promise((done) => {
         const forged = { kind: "uncaught-exception", message: "forged", path: "index.html" };
         window.postMessage({ holospaceViewError: { ...forged, message: "forged by the page" } }, "*");
+        document.getElementById("view").contentWindow.postMessage({ holospaceViewError: { ...forged, message: "forged through view.html" } }, "*");
         const other = document.createElement("iframe");
         other.setAttribute("sandbox", "allow-scripts");
         addEventListener("message", (event) => { if (event.source === other.contentWindow && event.data?.forgedAll === true) done(); });
-        other.srcdoc = `<script>parent.postMessage({ holospaceViewError: ${JSON.stringify({ ...forged, message: "forged by another frame" })} }, "*"); parent.postMessage({ forgedAll: true }, "*");<\/script>`;
+        other.src = "./forger.html";
         document.body.append(other);
       }));
       // One more from the View itself, after the forgeries: once it is heard, everything sent before it was weighed.
@@ -2086,17 +2101,26 @@ holospace: ${JSON.stringify(seen)}` });
       // What the host is told is what the page told itself, in the same order.
       assert.deepEqual(await space.evaluate(() => window.holospace.events.filter((event) => event.type !== "view-error")), decisions);
 
-      // Reload: the View is mounted again, a new page in the same frame, from the build that runs.
-      const view = await (await space.$("#view")).contentFrame();
+      // Reload: the View is mounted again, a new page in the same frame, from the build that runs. The View's own frame
+      // is the one view.html makes inside #view; each mount is a new view.html, so a new frame of the View's.
+      const viewIn = async () => { const holder = await (await space.$("#view")).contentFrame(); return (await holder.waitForSelector("iframe", { state: "attached" })).contentFrame(); };
+      const view = await viewIn();
       await view.evaluate(() => { window.marked = true; });
       assert.deepEqual(await space.evaluate(() => window.holospace.reload()), { label: address });
-      assert.equal(await view.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
+      const again = await viewIn();
+      assert.equal(await again.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
       // Asked by the host, from the framing window.
-      await view.evaluate(() => { window.marked = true; });
+      await again.evaluate(() => { window.marked = true; });
       await page.evaluate(() => document.getElementById("space").contentWindow.postMessage({ holospaceHostReload: true }, "*"));
-      await view.waitForFunction(() => window.marked === undefined && document.body?.childElementCount > 0, null, { timeout: 20_000 });
+      let third = null;
+      for (let i = 0; i < 200; i += 1) {
+        const at = await viewIn().catch(() => null);
+        if (at && at !== again && !at.isDetached() && (await at.evaluate(() => window.marked === undefined && document.body?.childElementCount > 0).catch(() => false))) { third = at; break; }
+        await page.waitForTimeout(100);
+      }
+      assert.ok(third, "the host's reload mounted the View again");
       // The remounted View's errors still reach the host.
-      await view.evaluate(() => console.error("after the reload"));
+      await third.evaluate(() => console.error("after the reload"));
       await page.waitForFunction(() => window.told.some((event) => event.type === "view-error" && event.message === "after the reload"), null, { timeout: 20_000 });
       assert.equal((await page.evaluate(() => window.told)).filter((event) => event.type === "replace").length, 1, "replace was told once, for the one build that replaced the app");
       assert.deepEqual(errors, []);
@@ -2243,15 +2267,15 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.notEqual(plain.mount, clear);
       // A page that takes the theme marks its own root, as a page of prism-code's design system does.
       await page.evaluate(async () => {
-        const { viewDocument } = await import("./view.mjs");
+        const { mountView, viewDocument } = await import("./view.mjs");
         const taking = "<!doctype html><html><head><script>addEventListener('message', (event) => { const theme = event.data && event.data.holospaceTheme; if (typeof theme !== 'string') return; const marks = document.documentElement.classList; marks.toggle('light', theme === 'light'); marks.toggle('dark', theme !== 'light'); marks.toggle('immersive', theme === 'immersive'); });</script></head><body>a page that takes the theme</body></html>";
-        document.getElementById("view").srcdoc = viewDocument({ entry: "index.html", files: { "index.html": taking } });
+        await mountView(document.getElementById("view"), viewDocument({ entry: "index.html", files: { "index.html": taking } }));
       });
       const shows = (theme) => page.waitForFunction((want) => document.getElementById("view").dataset.themed === want, theme, { timeout: 20_000 });
       // Told as it loads, with no change of theme to prompt it; immersive's photo is let through behind it.
       await shows("immersive");
       assert.equal((await seen()).mount, clear);
-      const inside = () => page.frames().find((frame) => frame.url().startsWith("about:srcdoc")).evaluate(() => document.documentElement.className);
+      const inside = () => viewFrame(page).evaluate(() => document.documentElement.className);
       assert.equal(await inside(), "dark immersive");
       // And on every change.
       await mark("light");
