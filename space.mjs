@@ -760,7 +760,9 @@ function split() {
 // pins (kernels/kernel.json) and the IDE it opens (state.ide), each by its label. Read from this page's own files, so
 // what is said is what runs; a part that is not there is left out, and nothing is decided by it.
 async function runtimeSaid() {
-  const member = (path, name) => fetch(path).then((r) => (r.ok ? r.json() : null)).then((j) => (typeof j?.[name] === "string" ? j[name] : null)).catch(() => null);
+  // precache.json is past the browser's own cache (GitHub Pages keeps it ten minutes), so the release said is the one
+  // the site serves, which is the one the worker keeps; kernel.json is a file of the release, so it is that release's.
+  const member = (path, name) => fetch(path, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j) => (typeof j?.[name] === "string" ? j[name] : null)).catch(() => null);
   const short = (label) => `${label.slice(0, 19)}…`;
   const [release, kernel] = await Promise.all([member("./precache.json", "version"), member("./kernels/kernel.json", "blake3")]);
   const ide = state.ide?.label ?? null;
