@@ -223,8 +223,12 @@ const ideSite = createServer(async (request, response) => {
     response.writeHead(404).end();
   } catch { response.writeHead(404).end(); }
 });
-await new Promise((done) => ideSite.listen(0, "127.0.0.1", done));
-const ideUrl = `http://127.0.0.1:${ideSite.address().port}/`;
+// 127.0.0.2, not 127.0.0.1: another site, not only another origin, as the IDE's own site is in production
+// (uor-foundation.github.io against hologram-technologies.github.io; github.io is a public suffix). The browser then gives
+// the IDE a process of its own, with its own WebAssembly address space: sharing the apps' process, its Lean and LexLean
+// workers and an app's guest ran it out ("Cannot allocate Wasm memory for new instance", test 83).
+await new Promise((done) => ideSite.listen(0, "127.0.0.2", done));
+const ideUrl = `http://127.0.0.2:${ideSite.address().port}/`;
 // Read before any test is registered: a test registered after an await can find the server already closed.
 const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "utf8"));
 test.after(() => { server.close(); ideSite.close(); });
