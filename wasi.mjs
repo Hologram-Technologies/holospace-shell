@@ -1,0 +1,264 @@
+// The WASI 0.2 component host: runs a component that exports wasi:cli/run, in a worker of its own that is
+// ended when the program exits, linked to exactly the imports the kernel allows.
+//
+// It decides nothing. Each WASI interface the component imports is put to `decide(line)`, the kernel's
+// program-imports word (HK-10, route `imports`): `<iface> <declared> <granted> <scope>`, iface one of
+// cli io clocks random filesystem httpout sockets, answered `link` or `refuse`. Any answer but `link` refuses
+// the program before it is instantiated (wasi.refused, naming the interface); nothing is stubbed. An import
+// that is not WASI's, or a linked interface this host does not provide (wasi:http), is wasi.unsupported.
+//
+// How a component runs (no per-program glue is shipped):
+//   1. jco (wasi-jco.mjs, loaded on first use in a worker of its own, ended after) reads the component's bytes
+//      and gives its core modules and the JavaScript that lifts and lowers between them and the host. The
+//      result is kept in this page's memory by the component's BLAKE3 label, so a second run starts at 2.
+//   2. The kernel is asked about each interface the component imports.
+//   3. The workspace, when there is one, is read whole through its provider (paths held by checkPath).
+//   4. A worker (wasi-worker.mjs) runs the program on the host's WASI (wasi-host.mjs) with only the linked
+//      interfaces. Output streams back as it is written; each change to the files streams back too and is
+//      applied to the workspace when the program has ended, however it ended. The worker is then ended.
+// A program that does not exit within `timeoutMs` (time on the clock from when it starts) has its worker
+// ended and is refused (engine.time).
+import { blake3Hex } from "./hash.mjs";
+import { applyOp, contentOf, FILES_MAXIMUM, ifaceOf, treeOf } from "./wasi-host.mjs";
+import { walk } from "./workspace.mjs";
+
+export { ifaceOf, PREOPEN, FILES_MAXIMUM } from "./wasi-host.mjs";
+export const IFACES = Object.freeze(["cli", "io", "clocks", "random", "filesystem", "httpout", "sockets"]);
+export const TIMEOUT_MS = 10000;
+const SETUP_MS = 60000;
+const CACHE_ENTRIES = 16;
+
+const refuse = (code, message, more = {}) => { throw Object.assign(new Error(message), { code, ...more }); };
+
+/** Whether this engine can suspend a program (WebAssembly JSPI), which a blocking call needs. */
+export const jspiAvailable = () => typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+
+// ---- Workers: one per job, counted while they live. ----
+let live = 0;
+/** How many WASI workers are running now. */
+export const wasiWorkers = () => live;
+const ENTRY = () => new URL(typeof window === "object" || typeof WorkerGlobalScope !== "undefined" ? "./wasi-worker.bundle.mjs" : "./wasi-worker.mjs", import.meta.url);
+
+async function startWorker(entry) {
+  let ended = false;
+  if (typeof Worker === "function" && (typeof window === "object" || typeof WorkerGlobalScope !== "undefined")) {
+    const worker = new Worker(entry, { type: "module" });
+    live += 1;
+    const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { if (!ended) { ended = true; worker.terminate(); live -= 1; } }, onmessage: null, onerror: null };
+    worker.onmessage = (event) => port.onmessage?.(event.data);
+    worker.onerror = (event) => { event.preventDefault?.(); port.onerror?.(new Error(event.message ?? "the WASI worker failed")); };
+    return port;
+  }
+  const { Worker: NodeWorker } = await import(/* @vite-ignore */ "node:worker_threads");
+  const worker = new NodeWorker(entry, { execArgv: process.execArgv.filter((flag) => !flag.startsWith("--input-type")) });
+  live += 1;
+  // Ended is gone: end() settles when the thread has exited.
+  const gone = new Promise((resolve) => worker.once("exit", () => { live -= 1; resolve(); }));
+  const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { if (!ended) { ended = true; worker.terminate(); } return gone; }, onmessage: null, onerror: null };
+  worker.on("message", (message) => port.onmessage?.(message));
+  worker.on("error", (error) => port.onerror?.(error));
+  return port;
+}
+
+/** A started worker that has said it is ready, or a refusal. */
+async function readyWorker(entry) {
+  const port = await startWorker(entry);
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`the WASI worker did not start in ${SETUP_MS} ms`), { code: "engine.setup" })), SETUP_MS);
+      port.onmessage = (message) => { if (message.ready) { clearTimeout(timer); resolve(); } };
+      port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`the WASI worker failed to start: ${error?.message ?? error}`), { code: "engine.setup" })); };
+    });
+  } catch (error) { await port.end(); throw error; }
+  return port;
+}
+
+// ---- 1. Transpile, once per component and mode. ----
+const transpiled = new Map();
+/** A component's bytes to { js, modules, imports, exports }, from this page's memory or a worker that runs jco. */
+export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker = ENTRY() } = {}) {
+  const key = `blake3:${blake3Hex(bytes)}${jspi ? ":jspi" : ""}`;
+  if (transpiled.has(key)) {
+    const kept = transpiled.get(key);
+    transpiled.delete(key);
+    transpiled.set(key, kept);
+    return kept;
+  }
+  const port = await readyWorker(worker);
+  try {
+    const out = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`jco did not answer in ${SETUP_MS} ms`), { code: "engine.time" })), SETUP_MS);
+      port.onmessage = (message) => {
+        if (message.transpiled) { clearTimeout(timer); resolve(message.transpiled); }
+        else if (message.failed) { clearTimeout(timer); reject(Object.assign(new Error(message.failed.message), { code: message.failed.code })); }
+      };
+      port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`jco's worker failed: ${error?.message ?? error}`), { code: "wasi.jco" })); };
+      const copy = bytes.slice();
+      port.post({ job: "transpile", bytes: copy, jspi }, [copy.buffer]);
+    });
+    const kept = Object.freeze({ js: out.js, modules: out.modules, imports: Object.freeze(out.imports), exports: Object.freeze(out.exports), address: key.split(":jspi")[0] });
+    transpiled.set(key, kept);
+    while (transpiled.size > CACHE_ENTRIES) transpiled.delete(transpiled.keys().next().value);
+    return kept;
+  } finally { await port.end(); }
+}
+
+// ---- 2. Link: the kernel's word for each interface the program imports. ----
+/**
+ * The interfaces to link, from the program's imports, or a refusal. `grants` are the interface words the
+ * person has granted this program (only `httpout` needs one); scope is `inside`: the one preopen is the
+ * holospace's workspace, and a path outside it is refused on every call.
+ */
+export async function link(imports, { decide, grants = [] }) {
+  if (typeof decide !== "function") refuse("wasi.decide", "linking needs the kernel's decide(line)");
+  const answers = new Map();
+  for (const name of imports) {
+    const iface = ifaceOf(name);
+    if (iface === null) refuse("wasi.unsupported", `${name} is not a WASI interface; this host links only WASI's`, { import: name });
+    if (!answers.has(iface)) {
+      const line = `${iface} yes ${grants.includes(iface) ? "yes" : "no"} inside`;
+      answers.set(iface, { line, answer: String(await decide(line)).trim() });
+    }
+    const { line, answer } = answers.get(iface);
+    if (answer !== "link") refuse("wasi.refused", `${name} is refused: the kernel answered ${answer} to "${line}"`, { iface, import: name, answer });
+  }
+  return [...answers.keys()];
+}
+
+// ---- 3. The workspace, read whole. ----
+async function readWorkspace(workspace) {
+  if (!workspace) return null;
+  const LIMIT = 100000;
+  const entries = await walk(workspace, { limit: LIMIT });
+  if (entries.length >= LIMIT) refuse("wasi.workspace", `the workspace has more than ${LIMIT} entries; a program here is given at most that many`);
+  const files = [];
+  let held = 0;
+  for (const entry of entries) {
+    if (entry.dir) { files.push([entry.path, null]); continue; }
+    const bytes = await workspace.readFile(entry.path);
+    held += bytes.length;
+    if (held > FILES_MAXIMUM) refuse("wasi.workspace", `the workspace holds more than ${FILES_MAXIMUM} bytes, the most a program here is given`);
+    files.push([entry.path, bytes]);
+  }
+  return files;
+}
+
+// What the program changed, applied to the workspace: removed things first, then new folders, then every new or changed file as one change.
+async function writeBack(workspace, before, after) {
+  const gone = [...before.keys()].filter((path) => path !== "" && (!after.has(path) || Boolean(after.get(path).dir) !== Boolean(before.get(path).dir))).sort();
+  const removed = [];
+  for (const path of gone) {
+    if (removed.some((folder) => path.startsWith(`${folder}/`))) continue;
+    await workspace.delete(path);
+    removed.push(path);
+  }
+  const folders = [...after].filter(([path, node]) => path !== "" && node.dir && !(before.get(path)?.dir)).map(([path]) => path).sort();
+  for (const path of folders) await workspace.createDirectory(path);
+  const changed = [];
+  for (const [path, node] of after) {
+    if (node.dir) continue;
+    const old = before.get(path);
+    const now = contentOf(node);
+    if (!old || old.dir || old.size !== node.size || !contentOf(old).every((byte, i) => byte === now[i])) changed.push([path, now.slice()]);
+  }
+  if (changed.length > 0) await workspace.writeFiles(changed);
+}
+
+// ---- 4. Run. ----
+/**
+ * Start a component. Gives, once it is linked and its worker has started:
+ *   stdout, stderr   ReadableStreams of bytes, as the program writes them
+ *   write(bytes), end()   its standard input; input given as `stdin` comes first. Input written after the start
+ *                    reaches a program only where it can be suspended (JSPI); elsewhere a read that would wait
+ *                    for it refuses the run (wasi.blocking)
+ *   kill()           ends it (engine.killed)
+ *   exit             a promise of { code }, or a refusal: engine.time, engine.trap, engine.killed, wasi.blocking,
+ *                    or the workspace's own refusal of what the program wrote. Settles after the workspace has
+ *                    taken the program's changes.
+ * Options: args (after the program's name), env ({ name: value } or [[name, value]]), stdin (bytes, and the
+ * input ends there unless `open` is true), workspace (a provider, workspace.mjs), decide (the kernel's imports
+ * word), grants, timeoutMs, name (the program's own name, its first argument), jspi (default: if the engine has it).
+ */
+export async function spawnComponent(bytes, { args = [], env = [], stdin = null, open = false, workspace = null, decide, grants = [], timeoutMs = TIMEOUT_MS, name = "program", jspi = jspiAvailable(), worker = ENTRY() } = {}) {
+  const program = await transpileComponent(bytes, { jspi, worker });
+  const linked = await link(program.imports, { decide, grants });
+  const files = linked.includes("filesystem") ? await readWorkspace(workspace) : null;
+  const before = files === null ? null : treeOf(files);
+  const mirror = files === null ? null : treeOf(files);
+  const refused = [];
+
+  let out, err;
+  const stdout = new ReadableStream({ start: (controller) => { out = controller; } });
+  const stderr = new ReadableStream({ start: (controller) => { err = controller; } });
+  const closeStreams = () => { for (const controller of [out, err]) try { controller.close(); } catch { /* closed */ } };
+
+  const port = await readyWorker(worker);
+  let settled = false;
+  let timer = null;
+  let resolveExit, rejectExit;
+  const exit = new Promise((resolve, reject) => { resolveExit = resolve; rejectExit = reject; });
+  exit.catch(() => {});
+  const finish = async (outcome) => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) clearTimeout(timer);
+    await port.end();
+    closeStreams();
+    let writeError = null;
+    if (workspace && before !== null) try { await writeBack(workspace, before, mirror); } catch (error) { writeError = error; }
+    if (outcome.error) rejectExit(Object.assign(outcome.error, { refused }));
+    else if (writeError) rejectExit(Object.assign(writeError, { exitCode: outcome.code, refused }));
+    else resolveExit({ code: outcome.code, refused });
+  };
+  const typed = (code, message) => Object.assign(new Error(message), { code });
+
+  port.onmessage = (message) => {
+    if (settled) return;
+    if (message.output !== undefined) (message.output === 2 ? err : out).enqueue(new Uint8Array(message.bytes));
+    else if (message.change) { if (mirror) applyOp(mirror, message.change); }
+    else if (message.refused !== undefined) refused.push(message.refused);
+    else if (message.started) { if (timeoutMs > 0) timer = setTimeout(() => finish({ error: typed("engine.time", `the program did not exit in ${timeoutMs} ms; it was ended`) }), timeoutMs); }
+    else if (message.exit !== undefined) finish({ code: message.exit });
+    else if (message.failed) finish({ error: typed(message.failed.code, message.failed.message) });
+  };
+  port.onerror = (error) => finish({ error: typed("engine.trap", `the program's worker failed: ${error?.message ?? error}`) });
+
+  const environment = Array.isArray(env) ? env.map(([key, value]) => [String(key), String(value)]) : Object.entries(env).map(([key, value]) => [key, String(value)]);
+  port.post({ job: "run", program: { js: program.js, modules: program.modules.map(([moduleName, moduleBytes]) => [moduleName, moduleBytes.slice()]), imports: [...program.imports] }, linked, args: [name, ...args.map(String)], env: environment, stdin: { chunks: stdin ? [stdin.slice()] : [], closed: !open }, files, jspi });
+
+  return Object.freeze({
+    stdout, stderr, exit, linked,
+    write(chunk) { if (!settled) { const copy = chunk.slice(); port.post({ input: copy }, [copy.buffer]); } },
+    end() { if (!settled) port.post({ end: true }); },
+    kill() { finish({ error: typed("engine.killed", "the program was killed") }); },
+  });
+}
+
+async function collect(stream) {
+  const parts = [];
+  for (const reader = stream.getReader(); ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) { all.set(part, at); at += part.length; }
+  return all;
+}
+
+/**
+ * Run a component to its exit: { code, stdout, stderr } (bytes), and `refused`, the paths it was refused as
+ * outside the workspace. A run that ends otherwise is refused with its reason (as spawnComponent's exit),
+ * carrying the stdout and stderr written before it ended.
+ */
+export async function runComponent(bytes, options = {}) {
+  const spawned = await spawnComponent(bytes, options);
+  const [stdout, stderr] = [collect(spawned.stdout), collect(spawned.stderr)];
+  try {
+    const { code, refused } = await spawned.exit;
+    return { code, stdout: await stdout, stderr: await stderr, refused };
+  } catch (error) {
+    throw Object.assign(error, { stdout: await stdout, stderr: await stderr });
+  }
+}

@@ -20,6 +20,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { labelOf } from "./store.mjs";
+import { fetchJco } from "./wasi/fetch-jco.mjs";
 
 const ESBUILD = "esbuild@0.25.10";
 const NODE_ONLY = ["node:*", "./node.mjs", "./images-namespace.mjs", "./check.mjs", "./attest.mjs", "./verify-closure.mjs"];
@@ -66,6 +67,11 @@ const define = { HOLOSPACE_BUILD: JSON.stringify(build) };
 for (const [entry, out] of [["worker.mjs", "worker.bundle.mjs"], ["space.mjs", "space.bundle.mjs"], ["holospace.mjs", "holospace.bundle.mjs"], ["store-worker.mjs", "store-worker.bundle.mjs"], ["session-worker.mjs", "session-worker.bundle.mjs"]]) {
   await esbuild.build(options(entry, out, define));
 }
+// The WASI host's worker (wasi.mjs starts one per job) and the transpiler it imports on first use: jco's files,
+// fetched and held to their pins (wasi/jco-pin.mjs), its core modules served beside it from wasi/jco/.
+await fetchJco();
+await esbuild.build(options("wasi-worker.mjs", "wasi-worker.bundle.mjs", { WASI_JCO_ENTRY: JSON.stringify("./wasi-jco.bundle.mjs") }));
+await esbuild.build(options("wasi-jco.mjs", "wasi-jco.bundle.mjs"));
 
 /** The files a site copies to carry the library, in the folder it gives openHolospace as `base`. */
 const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"];
@@ -89,4 +95,4 @@ const library = {
   files,
 };
 await writeFile(new URL("library.json", import.meta.url), JSON.stringify(library, null, 1) + "\n");
-console.log(`worker.bundle.mjs, holospace.bundle.mjs, store-worker.bundle.mjs, session-worker.bundle.mjs and library.json written; build ${build}`);
+console.log(`worker.bundle.mjs, holospace.bundle.mjs, store-worker.bundle.mjs, session-worker.bundle.mjs, wasi-worker.bundle.mjs, wasi-jco.bundle.mjs and library.json written; build ${build}`);
