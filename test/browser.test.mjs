@@ -1705,7 +1705,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         session.close();
         return { arch: machine.arch, name: machine.name, seen };
       });
-      assert.deepEqual([console_.arch, console_.name], ["x86_64", built]);
+      assert.deepEqual([console_.arch, console_.name], ["x86_64", state.os.machine]);
       assert.match(console_.seen, /console-42\r?\n/, "a key written to the console is answered by Alpine's shell");
 
       // The machine's network (machine-net.mjs): Alpine's own apk installs a package over it, from the
@@ -1723,7 +1723,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.ok(apk.net.fromMirror > 0, "the packages came from the mirror");
       console.log(`# ${name}: apk add htop over the machine's network in ${Date.now() - installed} ms (${JSON.stringify(apk.net)})`);
 
-      // A part that is not its label is refused, and nothing runs.
+      // A part that is not its label is refused, and nothing runs: here the machine this shell built, from its own dist.
+      const built = JSON.parse(await readFile(join(root, "machine/dist/machine.json"), "utf8")).x64.machine;
       const refused = await page.evaluate(async (name) => {
         const { fetchMachine } = await import("./machine-app.mjs");
         const from = new URL("./machine/dist/kappa/", location.href).href;
