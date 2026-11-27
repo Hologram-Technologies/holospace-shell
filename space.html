@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'sha256-HP9RaKQZ+USsJ9MhvMtRWe6sjhC/rvoG/MItZiSeOjA='; img-src 'self' data: blob: https:; connect-src 'self' https: https://registry.uor.foundation https://prism-unsplash.trinity-03d.workers.dev https://ntfy.sh wss://ntfy.sh; frame-src 'self' https://uor-foundation.github.io https://www.youtube-nocookie.com https://w.soundcloud.com http://localhost:* http://*.localhost:* http://127.0.0.1:* http://127.0.0.2:*; worker-src 'self' blob:; form-action 'self'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types holospace prism-frame prism-panels">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A holospace</title>
@@ -92,7 +93,7 @@
     <input id="pick" type="file" accept=".holo,application/octet-stream">
   </section>
   <section id="mount" hidden aria-label="The app">
-    <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
+    <iframe id="view" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
   <output id="ide-state" aria-live="polite"></output>
   <div id="split" role="separator" aria-orientation="vertical" aria-label="Between the IDE and the app's preview" tabindex="0"></div>
@@ -100,7 +101,7 @@
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="clipboard-read; clipboard-write"></iframe>
   </section>
 </main>
-<!-- The page as one module (bundle.mjs). A checkout that has not built it runs space.mjs and its imports as they are. -->
-<script type="module">import("./space.bundle.mjs").catch((error) => (error instanceof TypeError && /module|fetch/i.test(error.message) ? import("./space.mjs") : Promise.reject(error)));</script>
+<!-- The page as one module (bundle.mjs), started by space-start.mjs: the policy above runs no inline script. -->
+<script type="module" src="./space-start.mjs"></script>
 </body>
 </html>

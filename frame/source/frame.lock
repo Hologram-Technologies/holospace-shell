@@ -115,7 +115,7 @@
     },
     {
       "path": "frame/frame.mjs",
-      "sha256": "673d6706d3cd6b8a9233c02be9a569f3ce31bd096358bad0dce4cfa8cee3224b"
+      "sha256": "1f676e323d0ce0072921631bed99df72b6f30f42fc3b9d28897c3177d9a3adbc"
     },
     {
       "path": "frame/panels.css",
@@ -123,7 +123,7 @@
     },
     {
       "path": "frame/panels.mjs",
-      "sha256": "1d6b68f464ffdd33e962648318d646ae696d6b365486081c028c6ece1ecccca9"
+      "sha256": "54ce1229eda47ce55a9b61f2e6089f8b4eb378bb6b6262ae123b70938bd48d27"
     },
     {
       "path": "frame/publish.mjs",

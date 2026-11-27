@@ -24,6 +24,8 @@ import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
+import { mountView } from "./view.mjs";
+import { scriptURL } from "./trust.mjs";
 import { learnStore, learnedStores, pageStores, parseHoloLink, storeSync, storeUrl } from "./stores.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -160,7 +162,7 @@ const early = LABEL.test(asked.get("app") ?? "") && asked.get("holo")
 
 // The service worker keeps this page and Prism IDE's files. Opening an app needs neither, so it does not wait for it: on a first visit
 // the worker's install (every file of the release, kept ahead) would otherwise come before the app. Only the IDE waits for it.
-const worker = "serviceWorker" in navigator ? navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).catch(() => {}) : Promise.resolve();
+const worker = "serviceWorker" in navigator ? navigator.serviceWorker.register(scriptURL("./sw.js")).then(() => navigator.serviceWorker.ready).catch(() => {}) : Promise.resolve();
 
 async function begin() {
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
@@ -328,8 +330,9 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism });
-    redraw = async (app) => { if (adopted || app.view) view.srcdoc = viewDocument(adopted ?? viewFiles(app.view), { local: await kept.entries("local").catch(() => local), prism }); };
+    // The View's own page (view.html), under the View's policy alone: a srcdoc would take this page's policy too.
+    mountView(view, viewDocument(adopted ?? viewFiles(opened.view), { local, prism })).catch(() => {});
+    redraw = async (app) => { if (adopted || app.view) await mountView(view, viewDocument(adopted ?? viewFiles(app.view), { local: await kept.entries("local").catch(() => local), prism })).catch(() => {}); };
     $("mount").hidden = false;
   } else {
     state.shown = true;

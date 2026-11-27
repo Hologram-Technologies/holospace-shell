@@ -234,6 +234,8 @@ const corpus = JSON.parse(await readFile(join(root, "corpus/manifest.json"), "ut
 test.after(() => { server.close(); ideSite.close(); });
 
 const ready = (page) => page.waitForFunction(() => window.holospace?.ready === true);
+// A View's own frame: the sandboxed one view.html makes inside the page's #view (view.mjs, mountView).
+const viewFrame = (page) => page.frames().find((f) => /\/view\.html\?view=/.test(f.parentFrame()?.url() ?? ""));
 async function open(page, source) {
   await page.fill("#source", source);
   await page.evaluate(() => { window.holospace.opened = null; });
@@ -321,8 +323,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const opened = await open(page, "./kernels/holospace-kernel.holo");
       assert.equal(opened.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      assert.equal(await page.getAttribute("#view", "sandbox"), "allow-scripts allow-forms");
-      const view = page.frameLocator("#view");
+      // view.html, a page of the shell's origin, holds the View's own frame: sandboxed, with no origin of its own.
+      assert.match(page.frames().find((f) => f.parentFrame() === page.mainFrame())?.url() ?? "", /\/view\.html\?view=/);
+      assert.equal(await page.frameLocator("#view").locator("iframe").getAttribute("sandbox"), "allow-scripts allow-forms");
+      const view = page.frameLocator("#view").frameLocator("iframe");
       // The kernel's page is prism-code's template 2 page: a composer (#request, #send) and a thread of answers.
       await view.locator("#send:not([disabled])").waitFor();
       // Typed key by key. The field is focused directly: in Firefox, Playwright's click and fill() do not reach
@@ -342,7 +346,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // From inside the frame: the network a web page has (an https host, answered here by the test), and no way to
       // the shell: not its page, its caches, its service worker or its own site. Its storage is its own.
       await page.route("https://view-network.test/**", (route) => route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: "pong" }));
-      const frame = page.frames().find((f) => f !== page.mainFrame());
+      const frame = viewFrame(page);
       const inside = await frame.evaluate(async (shellSite) => {
         const attempt = async (run) => { try { await run(); return "reached"; } catch (error) { return "refused"; } };
         localStorage.setItem("kept", "yes");
@@ -365,7 +369,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const again = await open(page, "./kernels/holospace-kernel.holo");
       assert.equal(again.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      const kept = await page.frames().find((f) => f !== page.mainFrame()).evaluate(async () => {
+      const kept = await viewFrame(page).evaluate(async () => {
         const key = await holospace.store.get("device");
         const data = new Uint8Array([1, 2, 3]);
         const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, data);
@@ -386,7 +390,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const calculator = await open(page, "./fixtures/Calculator.holo");
       assert.equal(calculator.verdict, "verified");
       await page.waitForFunction(() => window.holospace.mounted === true);
-      assert.equal(await page.frameLocator("#view").locator("h1").textContent(), "Calculator");
+      assert.equal(await page.frameLocator("#view").frameLocator("iframe").locator("h1").textContent(), "Calculator");
       assert.deepEqual(errors, []);
     } finally { await browser.close(); }
   });
@@ -1394,7 +1398,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         slowest = Math.max(slowest, opened.ms);
         // Its own View mounts, and what it would ask the app comes back through the shell with the stated answer.
         await page.waitForFunction(() => window.holospace.mounted === true, null, { timeout: 30_000 });
-        const frame = page.frames().find((f) => f !== page.mainFrame());
+        const frame = viewFrame(page);
         const viaView = await frame.evaluate(async (payload) => {
           const response = await fetch("/_hologram/intent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: 1, name: "application.invoke", payload }) });
           return (await response.json()).outputs?.[0];
@@ -1699,15 +1703,15 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.notEqual(plain.mount, clear);
       // A page that takes the theme marks its own root, as a page of prism-code's design system does.
       await page.evaluate(async () => {
-        const { viewDocument } = await import("./view.mjs");
+        const { mountView, viewDocument } = await import("./view.mjs");
         const taking = "<!doctype html><html><head><script>addEventListener('message', (event) => { const theme = event.data && event.data.holospaceTheme; if (typeof theme !== 'string') return; const marks = document.documentElement.classList; marks.toggle('light', theme === 'light'); marks.toggle('dark', theme !== 'light'); marks.toggle('immersive', theme === 'immersive'); });</script></head><body>a page that takes the theme</body></html>";
-        document.getElementById("view").srcdoc = viewDocument({ entry: "index.html", files: { "index.html": taking } });
+        await mountView(document.getElementById("view"), viewDocument({ entry: "index.html", files: { "index.html": taking } }));
       });
       const shows = (theme) => page.waitForFunction((want) => document.getElementById("view").dataset.themed === want, theme, { timeout: 20_000 });
       // Told as it loads, with no change of theme to prompt it; immersive's photo is let through behind it.
       await shows("immersive");
       assert.equal((await seen()).mount, clear);
-      const inside = () => page.frames().find((frame) => frame.url().startsWith("about:srcdoc")).evaluate(() => document.documentElement.className);
+      const inside = () => viewFrame(page).evaluate(() => document.documentElement.className);
       assert.equal(await inside(), "dark immersive");
       // And on every change.
       await mark("light");

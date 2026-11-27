@@ -167,6 +167,19 @@ const loadPanels = () =>
     panelsModule = null;
     throw error;
   }));
+// Trusted Types: on a page that requires them for scripts (require-trusted-types-for 'script'), markup reaches a
+// sink only through a named policy. The frame's markup is its own: its templates, with every value from outside
+// escaped (escape, below), and its own constant glyphs and panels. They pass through this policy, "prism-frame", and
+// nothing else does; the page's trusted-types directive names it. With no Trusted Types it is the string itself.
+const trusted = (() => {
+  let policy = null;
+  try {
+    policy = globalThis.trustedTypes?.createPolicy?.("prism-frame", { createHTML: (text) => text }) ?? null;
+  } catch {
+    policy = null;
+  }
+  return (text) => (policy ? policy.createHTML(text) : text);
+})();
 const escape = (text) =>
   String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const slugOf = (name) =>
@@ -543,7 +556,7 @@ class PrismFrame extends Element {
     const m = this.model();
     const e = Object.fromEntries(Object.entries(m).map(([key, value]) => [key, escape(value)]));
     this.data = m;
-    this.shadowRoot.innerHTML = markup(e);
+    this.shadowRoot.innerHTML = trusted(markup(e));
     this.liveStars();
     this.paintTrust();
     this.paintTheme();
@@ -814,7 +827,7 @@ class PrismFrame extends Element {
       // opens an app) drew a new panel, which its own render wires.
       if (ui || !panel.isConnected) return;
       frame.adoptPanels(theme);
-      panel.innerHTML = theme.THEME_PANEL;
+      panel.innerHTML = trusted(theme.THEME_PANEL);
       frame.themed = true;
       ui = theme.panel(frame, THEME_CORE);
       theme.paint(frame, THEME_CORE);
@@ -1306,7 +1319,7 @@ class PrismFrame extends Element {
       const said = `${row.title} ${row.sub ?? ""}`.toLowerCase();
       const glyph = GLYPHS.find(([words]) => words.test(said))?.[1];
       if (glyph) {
-        span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${glyph}</svg>`;
+        span.innerHTML = trusted(`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${glyph}</svg>`);
         return span;
       }
       // Initials: the first letter of the first two words, or the first two letters of one; letters before digits,
@@ -1321,7 +1334,7 @@ class PrismFrame extends Element {
       const box = document.createElement("span");
       box.className = "opt-icon";
       if (icons[row.kind]) {
-        box.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">${icons[row.kind]}</svg>`;
+        box.innerHTML = trusted(`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">${icons[row.kind]}</svg>`);
         return box;
       }
       if (!row.icon || !imageAdmitted(row.icon)) {
@@ -1372,7 +1385,7 @@ class PrismFrame extends Element {
           const paint = (n) => {
             stars.classList.toggle("unknown", !Number.isInteger(n));
             if (!Number.isInteger(n)) return;
-            stars.innerHTML = githubMark + starMark;
+            stars.innerHTML = trusted(githubMark + starMark);
             stars.append(shortCount(n));
             stars.title = `${n} star${n === 1 ? "" : "s"} on GitHub`;
           };

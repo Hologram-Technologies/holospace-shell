@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data: blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src data: blob: https:; media-src data: blob: https:; font-src data: https:; connect-src https: wss:; worker-src blob:; form-action 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<title>A View</title>
+<style>html, body { margin: 0; height: 100%; background: transparent; } iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }</style>
+</head>
+<body>
+<!--
+  The page a View is mounted in (view.mjs, mountView). A View is a srcdoc in a frame sandboxed without
+  allow-same-origin, as it always was, but made here rather than on the shell page: a srcdoc takes the policy of the
+  page that holds it, and the shell pages run no inline script, which every View is made of. This page is under the
+  View's policy above and nothing else, so its View is too. It is a page of the shell's own origin, framed by a shell
+  page, so the service worker serves it with no network; a frame with an opaque origin would never reach the worker.
+  It writes nothing into itself: it makes the View's sandboxed frame once, for the token in its address, and passes
+  messages between that frame and the page above it, each way, so the View talks to the shell as it did. Opened, or
+  framed by a page of another origin (no frameElement), it does nothing.
+-->
+<script>
+(() => {
+  if (parent === self || window.frameElement === null) return;
+  const token = new URLSearchParams(location.search).get("view");
+  if (!token) return;
+  let view = null;
+  // The View's frame takes the colour scheme the page gave this one, so neither is painted an opaque ground.
+  const scheme = () => {
+    const given = frameElement.ownerDocument.defaultView.getComputedStyle(frameElement).colorScheme;
+    document.documentElement.style.colorScheme = given;
+    if (view !== null) view.style.colorScheme = given;
+  };
+  scheme();
+  addEventListener("message", (event) => {
+    const data = event.data;
+    if (view !== null && event.source === view.contentWindow) return parent.postMessage(data, "*");
+    if (event.source !== parent) return;
+    if (typeof data === "object" && data !== null && data.holospaceView === token) {
+      if (view !== null || typeof data.html !== "string") return;
+      view = document.createElement("iframe");
+      view.setAttribute("sandbox", "allow-scripts allow-forms");
+      view.setAttribute("allow", "clipboard-write");
+      view.setAttribute("referrerpolicy", "no-referrer");
+      view.title = frameElement.title;
+      scheme();
+      view.addEventListener("load", () => parent.postMessage({ holospaceView: token, written: true }, "*"), { once: true });
+      view.srcdoc = data.html;
+      document.body.append(view);
+      return;
+    }
+    if (typeof data === "object" && data !== null && typeof data.holospaceTheme === "string") scheme();
+    if (view !== null) view.contentWindow.postMessage(data, "*");
+  });
+  parent.postMessage({ holospaceView: token, ready: true }, "*");
+})();
+</script>
+</body>
+</html>

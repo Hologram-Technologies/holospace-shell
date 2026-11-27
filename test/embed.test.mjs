@@ -60,8 +60,10 @@ test("embedded, the app's Prism ID requests go to the host with the app's name, 
 
 test("the page is one module, and opening an app waits for no service worker", async () => {
   const html = await source("space.html");
-  assert.match(html, /import\("\.\/space\.bundle\.mjs"\)\.catch\(/, "space.html loads the page's bundle");
-  assert.match(html, /import\("\.\/space\.mjs"\)/, "and a checkout without it the page's modules");
+  assert.match(html, /<script type="module" src="\.\/space-start\.mjs"><\/script>/, "space.html starts from space-start.mjs, a file: its policy runs no inline script");
+  const start = await source("space-start.mjs");
+  assert.match(start, /import\("\.\/space\.bundle\.mjs"\)\.catch\(/, "which loads the page's bundle");
+  assert.match(start, /import\("\.\/space\.mjs"\)/, "and a checkout without it the page's modules");
   const space = await source("space.mjs");
   assert.doesNotMatch(space, /await navigator\.serviceWorker/, "nothing before the app waits for the worker");
   // Nor does the IDE: it is framed from its own site, whose worker serves it, and is handed nothing of this page.

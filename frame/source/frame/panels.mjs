@@ -6,6 +6,17 @@
 // first move, checks it and imports it: the page's first load carries none
 // of it.
 const CSS = "/*PANELS_CSS*/";
+// Trusted Types, as in frame.mjs: the panels' own constant markup reaches a sink through one named policy,
+// "prism-panels", which a page that requires Trusted Types names in its trusted-types directive.
+const trusted = (() => {
+  let policy = null;
+  try {
+    policy = globalThis.trustedTypes?.createPolicy?.("prism-panels", { createHTML: (text) => text }) ?? null;
+  } catch {
+    policy = null;
+  }
+  return (text) => (policy ? policy.createHTML(text) : text);
+})();
 export const sheet = typeof CSSStyleSheet === "function" ? new CSSStyleSheet() : null;
 sheet?.replaceSync(CSS);
 
@@ -705,7 +716,7 @@ const TITLES = {
 export function accounts(frame, core) {
   const { SESSION_DAYS, store, accountChannel, loadSession } = core;
   relay = core.PRISM_RELAY ?? null;
-  frame.$("account-panel").innerHTML = ACCOUNT_PANEL;
+  frame.$("account-panel").innerHTML = trusted(ACCOUNT_PANEL);
   const $ = (id) => frame.$(`account-${id}`);
   const panel = frame.$("account-panel");
   let held = null;
@@ -1143,9 +1154,9 @@ export function accounts(frame, core) {
   const copy = async (button, text) => {
     const was = button.innerHTML;
     const done = await navigator.clipboard.writeText(text).then(() => "Copied", () => "Select it");
-    if (button.classList.contains("account-icon")) (button.innerHTML = glyph(CHECK)), say(done);
+    if (button.classList.contains("account-icon")) (button.innerHTML = trusted(glyph(CHECK))), say(done);
     else button.textContent = done;
-    setTimeout(() => (button.innerHTML = was), 1600);
+    setTimeout(() => (button.innerHTML = trusted(was)), 1600);
   };
   $("copy").addEventListener("click", () => copy($("copy"), held?.prism ?? ""));
 

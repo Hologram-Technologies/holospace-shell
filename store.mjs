@@ -13,6 +13,7 @@
 // read is hashed again and the admission kernel is asked what to do with it; bytes that no longer
 // match their label are discarded, never returned. A missing item is an ordinary answer.
 import { blake3Hex } from "./hash.mjs";
+import { scriptURL } from "./trust.mjs";
 
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const enc = new TextEncoder();
@@ -217,7 +218,7 @@ export async function bestBacking() {
       // One file, beside this one: store-worker.mjs and all it imports (bundle.mjs writes it).
       const source = new URL("./store-worker.bundle.mjs", import.meta.url).href;
       const start = URL.createObjectURL(new Blob([`import ${JSON.stringify(source)};`], { type: "text/javascript" }));
-      const worker = new Worker(start, { type: "module" });
+      const worker = new Worker(scriptURL(start), { type: "module" });
       try {
         const backing = await workerBacking(worker);
         // The worker checked its own backing; a worker left with memory alone keeps nothing a page could not.
