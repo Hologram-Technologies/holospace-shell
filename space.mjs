@@ -640,6 +640,8 @@ function terminalFor(space, { toolchain = null, replace = null } = {}) {
   window.holospace.terminal = Object.freeze({
     open,
     commands: space.commands,
+    /** The app's workspace, where the shell works: for a test, or a person at the console. */
+    workspace: space.workspace,
     /** The rows the terminal shows, as text. */
     screen: () => (made ? made.module.screenOf(made.term) : []),
     /** A keystroke, as the terminal sends one ("

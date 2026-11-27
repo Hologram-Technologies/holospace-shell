@@ -228,14 +228,21 @@ export async function inProcessHost({ dir }) {
   const { join, dirname } = await import("node:path");
   const { pathToFileURL } = await import("node:url");
   const { runJob } = await import("./toolchain-job.mjs");
-  let jobs = 0;
+  // One folder per set of modules, written once: the same toolchain's jobs import the same files.
+  const mounted = new Map();
   const mount = async (modules) => {
-    const at = join(dir, `job-${process.pid}-${(jobs += 1)}`);
-    for (const [path, bytes] of modules) { await mkdir(dirname(join(at, path)), { recursive: true }); await writeFile(join(at, path), bytes); }
-    await writeFile(join(at, "package.json"), '{"type":"module"}\n');
+    const key = [...modules].map(([path, bytes]) => `${path}:${bytes.length}`).sort().join("|");
+    if (!mounted.has(key)) {
+      const at = join(dir, `modules-${mounted.size}`);
+      for (const [path, bytes] of modules) { await mkdir(dirname(join(at, path)), { recursive: true }); await writeFile(join(at, path), bytes); }
+      await writeFile(join(at, "package.json"), '{"type":"module"}\n');
+      mounted.set(key, at);
+    }
+    const at = mounted.get(key);
     return (path) => pathToFileURL(join(at, path)).href;
   };
-  const load = async (bytes) => { const file = join(dir, `lean-kernel-${process.pid}-${jobs}.mjs`); await mkdir(dir, { recursive: true }); await writeFile(file, bytes); return (await import(pathToFileURL(file).href)).default; };
+  let loaders = 0;
+  const load = async (bytes) => { const file = join(dir, `lean-kernel-${(loaders += 1)}.mjs`); await mkdir(dir, { recursive: true }); await writeFile(file, bytes); return (await import(pathToFileURL(file).href)).default; };
   return Object.freeze({
     live: 0,
     start(job, { say = () => {} } = {}) {

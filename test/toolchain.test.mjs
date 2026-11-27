@@ -3,7 +3,7 @@
 // runs in this process from a folder of the toolchain's files; in a page, in a worker (toolchain.browser.test.mjs).
 // The toolchain's files are fetched once by label into test/.toolchain/ (toolchain-mirror.mjs).
 import assert from "node:assert/strict";
-import { readFile, mkdtemp } from "node:fs/promises";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { resolveObjectURL } from "node:buffer";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ const dec = new TextDecoder();
 const root = new URL("../", import.meta.url);
 const fromDisk = async (url) => new Uint8Array(await readFile(fileURLToPath(url)));
 const scratch = await mkdtemp(join(tmpdir(), "toolchain-"));
+test.after(() => rm(scratch, { recursive: true, force: true }));
 const load = async (bytes) => { const file = join(scratch, `loader-${Date.now()}-${Math.random()}.mjs`); await (await import("node:fs/promises")).writeFile(file, bytes); return (await import(pathToFileURL(file).href)).default; };
 const kernelFetch = async (url) => new Response(await readFile(fileURLToPath(url)));
 const host = await inProcessHost({ dir: scratch });

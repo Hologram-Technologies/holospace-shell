@@ -55,6 +55,12 @@ jobs:
         with:
           path: /tmp/holospace-real-ide
           key: real-ide-${{ hashFiles('ide.json') }}
+      # The toolchain the shell's check and build run (toolchain-pin.mjs), its files by label, the same way.
+      - name: Keep the pinned toolchain
+        uses: actions/cache@v4
+        with:
+          path: test/.toolchain
+          key: toolchain-${{ hashFiles('toolchain-pin.mjs') }}
       - name: Install the browser
         run: |
           npm install -g playwright@1.56.1
