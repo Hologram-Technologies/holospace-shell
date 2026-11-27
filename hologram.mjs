@@ -408,9 +408,11 @@ export async function journalFrom(store, state, { containerId = null } = {}) {
 const GUEST = `
 let compiled = null;
 // A new instance reserves its memory's address space, about 10 GiB, from the whole browser process. When the process has
-// none left (other threads' instances not collected yet: an editor's provers, a page's replays), the engine refuses with
-// "Out of memory: Cannot allocate Wasm memory". Space comes back as those are collected, so the instance is asked for
-// again, a few times and later each time, before the request fails. Any other error fails at once.
+// none left, the engine refuses with "Out of memory: Cannot allocate Wasm memory". It collects this thread's own spent
+// instances before it refuses, but not other threads': a replay's worker holds one per vector until it is ended a few
+// seconds later. Space comes back as those end, so the instance is asked for again, a few times and later each time,
+// before the request fails. Any other error fails at once. (What held the most, the page's kernel answering the same
+// requests on a fresh instance each time, now answers each distinct request once: kernel.mjs.)
 const OUT_OF_SPACE = /Out of memory|Cannot allocate Wasm memory/;
 const RETRY_MS = [25, 100, 400, 1000]; // 1.5 s in all, inside the 2 s a request is granted
 async function instantiate() {
