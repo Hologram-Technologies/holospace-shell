@@ -73,6 +73,8 @@ async function browse(name) {
 }
 // A View's own frame: the sandboxed one view.html makes inside the page's #view (view.mjs, mountView).
 const viewFrame = (page) => page.frames().find((f) => /\/view\.html\?view=/.test(f.parentFrame()?.url() ?? ""));
+// Waits for the View's own frame: view.html makes it once its page has loaded.
+const viewFrameOf = async (page) => { for (let i = 0; i < 200; i += 1) { const found = viewFrame(page); if (found) return found; await page.waitForTimeout(100); } return null; };
 // A violation the injection caused: one of its scripts or handlers, or the frame it carried.
 const fromInjection = (v) => /^script-src/.test(v.directive) && (v.blocked === "inline" || /injected/.test(v.sample) || v.where === "srcdoc");
 
@@ -102,7 +104,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(state.error, null);
       assert.equal(state.frame?.shown, true, `the frame was loaded from its blob: and drew itself: ${JSON.stringify(state.frame)}`);
       // The View: its page is view.html under the View's policy, its inline scripts ran (the shim, then the app's own).
-      const view = viewFrame(page);
+      const view = await viewFrameOf(page);
       assert.ok(view, "the View is mounted in view.html's sandboxed frame");
       await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 0, null, { timeout: 20_000 });
       const inside = await view.evaluate(() => ({ origin: self.origin, shim: typeof holospace?.store?.get, text: document.body.innerText.trim().length > 0 }));
@@ -166,6 +168,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(tried.html, "TypeError", "a plain string assigned to innerHTML is refused");
       assert.equal(tried.worker, "TypeError", "and a plain string as a worker's address");
       assert.equal(tried.another, "TypeError", "and no policy the page does not name can be made");
+      // A report is an event the browser queues: waited for, not read at once.
+      await page.waitForFunction(() => (window.__violations ?? []).some((v) => /trusted-types/.test(v.directive)), null, { timeout: 10_000 }).catch(() => {});
       const violations = await page.evaluate(() => window.__violations ?? []);
       assert.ok(violations.some((v) => /trusted-types/.test(v.directive)), `the refusals were reported: ${JSON.stringify(violations)}`);
       assert.deepEqual(errors, []);
@@ -185,7 +189,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
       await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 0, null, { timeout: 20_000 });
-      const view = viewFrame(page);
+      const view = await viewFrameOf(page);
       assert.equal(await view.evaluate(() => typeof holospace?.store?.get), "function", "the View's page came from the worker and wrote the View");
       // WebKit also reports, as the page's error, each fetch that found no network (ide.json, the holo's address, the
       // publisher's card): the page catches every one of them.

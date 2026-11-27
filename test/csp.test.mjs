@@ -4,7 +4,6 @@
 // sink a value through a named Trusted Types policy, is read here from the files; test/csp.browser.test.mjs shows the
 // browsers enforce it.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -52,7 +51,6 @@ function policyOf(html) {
   return { text: meta[1], directives };
 }
 
-const hashOf = (css) => `'sha256-${createHash("sha256").update(css, "utf8").digest("base64")}'`;
 
 test("every page the site publishes opens its head with its policy", async () => {
   const pages = await publishedPages();
@@ -75,7 +73,11 @@ for (const page of SHELL_PAGES) {
     assert.ok(d["script-src"].includes("'self'"));
     for (const loose of ["'unsafe-inline'", "'unsafe-eval'", "'unsafe-hashes'", "'strict-dynamic'", "data:", "*", "https:", "http:"]) assert.ok(!d["script-src"].includes(loose), `script-src has no ${loose}`);
     assert.ok(!d["script-src"].some((source) => /^'(nonce|sha\d+)-/.test(source)), "and no nonce or hash: no script is inline");
-    assert.ok(!d["style-src"].includes("'unsafe-inline'"), "style-src has no 'unsafe-inline'");
+    // Styles inline: xterm (terminal.mjs, on both pages) writes <style> elements of its own as it draws, which no hash
+    // can name ahead. So style-src has 'unsafe-inline', and therefore no hash or nonce, which would switch it off.
+    assert.ok(d["style-src"].includes("'unsafe-inline'"), "style-src lets xterm's own <style> elements apply");
+    assert.ok(!d["style-src"].some((source) => /^'(nonce|sha\d+)-/.test(source)), "and names no hash or nonce, which would switch 'unsafe-inline' off");
+    assert.match(await text("terminal.mjs"), /document\.createElement\("style"\)/, "the terminal is why");
     for (const [name, sources] of Object.entries(d)) assert.ok(!sources.includes("*"), `${name} has no *`);
     assert.deepEqual(d["object-src"], ["'none'"]);
     assert.deepEqual(d["base-uri"], ["'none'"]);
@@ -90,7 +92,6 @@ for (const page of SHELL_PAGES) {
     assert.doesNotMatch(html, /<[^>]+\son[a-z]+\s*=/i, "no inline event handler");
     assert.doesNotMatch(html, /javascript:/i, "no javascript: address");
     // Each inline style is named by its hash, so an edit to it that is not named again is refused, and fails here.
-    for (const [, css] of html.matchAll(/<style>([\s\S]*?)<\/style>/g)) assert.ok(d["style-src"].includes(hashOf(css)), `style-src names the page's <style> as ${hashOf(css)}`);
     assert.doesNotMatch(html, /\sstyle="/, "no style attribute");
   });
 }
@@ -100,8 +101,11 @@ test("index.html: the shell page fetches, frames and starts workers from its own
   // The shell's worker (worker.bundle.mjs) and the machine's (machine-worker.mjs) are files of the site: started by
   // address, each is under its own response's policy (GitHub Pages sends none), not this page's. They fetch the
   // registry and the snapshot, and run the guests and the emulator's WebAssembly; the page itself does none of it.
-  assert.deepEqual(d["script-src"], ["'self'"]);
-  for (const name of ["connect-src", "worker-src", "frame-src", "img-src", "style-src"]) assert.deepEqual(d[name], ["'self'"], name);
+  // blob: for the terminal (terminal.mjs): xterm's modules are imported from the bytes held to their pins, the Linux
+  // machine's console being drawn by it.
+  assert.deepEqual(d["script-src"], ["'self'", "blob:"]);
+  for (const name of ["connect-src", "worker-src", "frame-src", "img-src"]) assert.deepEqual(d[name], ["'self'"], name);
+  assert.deepEqual(d["style-src"], ["'self'", "'unsafe-inline'"]);
   assert.deepEqual(d["form-action"], ["'none'"]);
   assert.deepEqual(d["trusted-types"], ["holospace"]);
 });
@@ -152,9 +156,15 @@ test("view.html: the View's page is under the View's policy alone, and makes the
 // value from a named policy (trusted-types.mjs's scriptURL, the frame's trusted), or is not a browser's sink at all.
 const SINKS = /\.innerHTML\s*\+?=|\.outerHTML\s*=|insertAdjacentHTML\(|\.srcdoc\s*=|setAttribute\(\s*["']srcdoc|document\.write(ln)?\(|parseFromString\(|createContextualFragment\(|setHTMLUnsafe\(|\bnew (Shared)?Worker\(|serviceWorker\.register\(|importScripts\(|\beval\(|new Function\(/;
 const HANDLED = /\b(scriptURL|trusted)\(/;
+// Sinks left plain on purpose, each with its reason.
+const PLAIN = new Map([
+  // holospace.preview without `page`: for a page with no policy. Under Trusted Types the plain srcdoc is refused, as it
+  // should be: such a page passes `page` and the preview is mounted through view.html.
+  ["holospace.mjs", /^\s*if \(page === null\) frame\.srcdoc = html;$/],
+]);
 
 test("every sink that loads or writes script is handed its value through a named Trusted Types policy", async () => {
-  const files = [...(await listed()).filter((file) => /\.m?js$/.test(file) && !file.includes(".bundle.") && !file.startsWith("frame/published/")), "sw.js", "frame/source/frame/frame.mjs", "frame/source/frame/panels.mjs", "frame/source/identity/prism-id.mjs", "frame/mount.mjs", "space-start.mjs", "wasi.mjs", "wasi-worker.mjs", "wasi-jco.mjs"];
+  const files = [...(await listed()).filter((file) => /\.m?js$/.test(file) && !file.includes(".bundle.") && !file.startsWith("frame/published/")), "sw.js", "frame/source/frame/frame.mjs", "frame/source/frame/panels.mjs", "frame/source/identity/prism-id.mjs", "frame/mount.mjs", "space-start.mjs", "wasi.mjs", "wasi-worker.mjs", "wasi-jco.mjs", "wasi-http.mjs", "http.mjs", "process.mjs", "prism-shell.mjs", "terminal.mjs", "dev.mjs", "events.mjs", "signatures.mjs", "holospace.mjs"];
   const seen = [];
   for (const file of [...new Set(files)]) {
     if (!existsSync(join(root, file))) continue;
@@ -162,6 +172,7 @@ test("every sink that loads or writes script is handed its value through a named
     lines.forEach((line, i) => {
       if (!SINKS.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
       seen.push(`${file}:${i + 1}`);
+      if (PLAIN.get(file)?.test(line)) return;
       assert.match(line, HANDLED, `${file}:${i + 1} hands a sink a plain value: ${line.trim().slice(0, 160)}`);
     });
   }

@@ -192,6 +192,11 @@ const server = createServer(async (request, response) => {
       response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
       return response.end(standIn.files.get(path));
     }
+    // A frame that says it is a View (the preview diagnostics test): a page of its own, framed sandboxed by the page.
+    if (pathname === "/forger.html") {
+      response.setHeader("content-type", types[".html"]);
+      return response.end('<!doctype html><meta charset="utf-8"><script>parent.postMessage({ holospaceViewError: { kind: "uncaught-exception", message: "forged by another frame", path: "index.html" } }, "*"); parent.postMessage({ forgedAll: true }, "*");</script>');
+    }
     // A page that is not the shell: it has nothing but an import of the library.
     if (pathname === "/other-page.html") {
       response.setHeader("content-type", types[".html"]);
@@ -1655,7 +1660,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       const page = await browser.newPage();
       const address = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
       const viewErrors = (target) => target.evaluate(() => window.holospace.events.filter((event) => event.type === "view-error"));
-      const viewOf = async (target) => (await target.$("#view")).contentFrame();
+      // The View's own frame: the sandboxed one view.html makes inside the page's #view (view.mjs, mountView).
+      const viewOf = async (target) => { const holder = await (await target.$("#view")).contentFrame(); return (await holder.waitForSelector("iframe", { state: "attached" })).contentFrame(); };
       await page.goto(`${url}space.html#app=${address}&holo=./fixtures/template.proof.holo`);
       await page.waitForFunction(() => window.holospace?.ready === true && window.holospace.shown === true, null, { timeout: 60_000 });
       assert.deepEqual(await page.evaluate(() => window.holospace.events.map((event) => [event.type, event.label])), [["ready", address]]);
@@ -1675,14 +1681,16 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual(told.map((event) => event.message), [muted ? "Script error." : "Error: thrown by the View", "Error: rejected by the View", "logged by the View 42"]);
       assert.ok(told.every((event) => event.path === "index.html"), JSON.stringify(told.map((event) => event.path)));
       assert.deepEqual(told.map((event) => typeof event.stack), [muted ? "undefined" : "string", "string", "undefined"], "a thrown or rejected error carries its stack");
-      // The page itself and another frame on it say they are the View: neither is heard.
+      // The page itself, another frame on it, and the page through view.html (the frame between the page and the View,
+      // which passes on only what its own View says) each say they are the View: none is heard.
       await page.evaluate(() => new Promise((done) => {
         const forged = { kind: "uncaught-exception", message: "forged", path: "index.html" };
         window.postMessage({ holospaceViewError: { ...forged, message: "forged by the page" } }, "*");
+        document.getElementById("view").contentWindow.postMessage({ holospaceViewError: { ...forged, message: "forged through view.html" } }, "*");
         const other = document.createElement("iframe");
         other.setAttribute("sandbox", "allow-scripts");
         addEventListener("message", (event) => { if (event.source === other.contentWindow && event.data?.forgedAll === true) done(); });
-        other.srcdoc = `<script>parent.postMessage({ holospaceViewError: ${JSON.stringify({ ...forged, message: "forged by another frame" })} }, "*"); parent.postMessage({ forgedAll: true }, "*");<\/script>`;
+        other.src = "./forger.html";
         document.body.append(other);
       }));
       // One more from the View itself, after the forgeries: once it is heard, everything sent before it was weighed.
@@ -1761,17 +1769,26 @@ holospace: ${JSON.stringify(seen)}` });
       // What the host is told is what the page told itself, in the same order.
       assert.deepEqual(await space.evaluate(() => window.holospace.events.filter((event) => event.type !== "view-error")), decisions);
 
-      // Reload: the View is mounted again, a new page in the same frame, from the build that runs.
-      const view = await (await space.$("#view")).contentFrame();
+      // Reload: the View is mounted again, a new page in the same frame, from the build that runs. The View's own frame
+      // is the one view.html makes inside #view; each mount is a new view.html, so a new frame of the View's.
+      const viewIn = async () => { const holder = await (await space.$("#view")).contentFrame(); return (await holder.waitForSelector("iframe", { state: "attached" })).contentFrame(); };
+      const view = await viewIn();
       await view.evaluate(() => { window.marked = true; });
       assert.deepEqual(await space.evaluate(() => window.holospace.reload()), { label: address });
-      assert.equal(await view.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
+      const again = await viewIn();
+      assert.equal(await again.evaluate(() => window.marked === undefined && document.body.childElementCount > 0), true);
       // Asked by the host, from the framing window.
-      await view.evaluate(() => { window.marked = true; });
+      await again.evaluate(() => { window.marked = true; });
       await page.evaluate(() => document.getElementById("space").contentWindow.postMessage({ holospaceHostReload: true }, "*"));
-      await view.waitForFunction(() => window.marked === undefined && document.body?.childElementCount > 0, null, { timeout: 20_000 });
+      let third = null;
+      for (let i = 0; i < 200; i += 1) {
+        const at = await viewIn().catch(() => null);
+        if (at && at !== again && !at.isDetached() && (await at.evaluate(() => window.marked === undefined && document.body?.childElementCount > 0).catch(() => false))) { third = at; break; }
+        await page.waitForTimeout(100);
+      }
+      assert.ok(third, "the host's reload mounted the View again");
       // The remounted View's errors still reach the host.
-      await view.evaluate(() => console.error("after the reload"));
+      await third.evaluate(() => console.error("after the reload"));
       await page.waitForFunction(() => window.told.some((event) => event.type === "view-error" && event.message === "after the reload"), null, { timeout: 20_000 });
       assert.equal((await page.evaluate(() => window.told)).filter((event) => event.type === "replace").length, 1, "replace was told once, for the one build that replaced the app");
       assert.deepEqual(errors, []);
