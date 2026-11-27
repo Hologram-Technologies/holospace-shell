@@ -141,21 +141,15 @@ export function extensionLine({ resource, declared, denied, trusted, granted, ta
 /** The file `prism-code init` writes the project's ID into, at the project's root. */
 export const PROJECT_FILE = "prism.project";
 /**
- * The ID in a prism.project's text, or null. The file's rule, as prism-code writes and reads it:
- * comment lines that start with "#", blank lines, and exactly one line id = "<64 lowercase hex>".
- * Anything else, or a second id line, is no ID.
+ * The ID in a prism.project's text, or null: prism-code's own rule (journey/project-id.mjs projectIdOf), so a file
+ * prism-code reads an ID from is read the same here. Line endings as LF, then the first line `id = "<value>"`, whose
+ * value is the ID when it is 64 lowercase hex. Other lines (comments, `prism-code = "<version>"`, which init writes
+ * since 0.11) are not read.
  */
 export function projectIdOf(text) {
   if (typeof text !== "string") return null;
-  let id = null;
-  for (const raw of text.split("\n")) {
-    const line = raw.replace(/\r$/, "").trim();
-    if (line === "" || line.startsWith("#")) continue;
-    const match = /^id\s*=\s*"([0-9a-f]{64})"$/.exec(line);
-    if (!match || id !== null) return null;
-    id = match[1];
-  }
-  return id;
+  const stated = /^id = "([^"\n]*)"$/m.exec(text.replace(/\r\n/g, "\n"))?.[1];
+  return stated && /^[0-9a-f]{64}$/.test(stated) ? stated : null;
 }
 
 /**
@@ -407,11 +401,21 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
          * toolchain's κ; test and verify judge a holo with this library's open(); run hands one to `replace` (a
          * project's own replace() by default), which judges it again before it runs.
          */
-        shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable(), toolchain = null, replace = replaceOf?.() ?? null } = {}) => createShell({
+        shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable(), toolchain = null, replace = replaceOf?.() ?? null, publish = null, download = null } = {}) => createShell({
           workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi,
           prism: {
             open: (holoBytes, options) => open(new Uint8Array(holoBytes), options),
             replace,
+            version: toolchain?.version ?? TOOLCHAIN.prismCode,
+            ...(publish ? { publish } : {}),
+            ...(download ? { download } : {}),
+            // One request to a holo judged here first: prism-code's `run <app.holo> <input>`.
+            answer: async (holoBytes, input) => {
+              const opened = await open(new Uint8Array(holoBytes), { prove: false });
+              if (opened.verdict !== "verified") return { verdict: opened.verdict, answers: [] };
+              const runner = run(opened);
+              try { return { verdict: opened.verdict, answers: await runner.step(input) }; } finally { runner.close(); }
+            },
             ...(toolchain ? {
               lookup: (name) => (TOOLCHAIN_COMMANDS.includes(name) ? toolchain.label : null),
               bytes: (label) => (label === toolchain.label ? toolchain.listingBytes() : null),
@@ -419,7 +423,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
               spawn: async (name, args = [], { cwd: at = "", env: given = {}, terminal: size = null, ...more } = {}) => {
                 const label = TOOLCHAIN_COMMANDS.includes(name) ? toolchain.label : null;
                 const bytes = label === null ? null : await toolchain.listingBytes().catch(() => null);
-                return spawnProcess(bytes, { ...more, stdin: null, open: false, expected: label, name, args, cwd: at, env: given, terminal: size, workspace, decide: kernels.process.decide, imports: kernels.programImports.decide, runner: await toolchain.runner(name), timeoutMs: toolchain.timeoutMs });
+                return spawnProcess(bytes, { ...more, stdin: null, open: false, expected: label, name, args, cwd: at, env: given, terminal: size, workspace, decide: kernels.process.decide, imports: kernels.programImports.decide, runner: await toolchain.runner(name, { open: (holoBytes, options) => open(new Uint8Array(holoBytes), options) }), timeoutMs: toolchain.timeoutMs });
               },
             } : {}),
           },
@@ -795,7 +799,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     /**
      * A project's own holospace, for an app that is being written: named by the project's ID, which
      * `prism-code init` writes into the file prism.project at the project's root (comment lines starting
-     * with "#", then exactly one line id = "<64 lowercase hex>", from 32 random bytes) and never
+     * with "#", a line id = "<64 lowercase hex>" from 32 random bytes, read by prism-code's own rule) and never
      * rewrites. No build reads that file, so the ID is in no holo. `files` are the project's files as
      * they were read, path to bytes, prism.project among them. The ID is read here, not by the caller,
      * and only from the project's own file: a holo is opened by its address (app()), never by an ID.
@@ -811,7 +815,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       let text;
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(marker[1]); } catch { refuse("project.id", `${PROJECT_FILE} is not text`); }
       const id = projectIdOf(text);
-      if (id === null) refuse("project.id", `${PROJECT_FILE} does not hold exactly one line id = "<64 lowercase hex>"; run \`npx prism-code@latest init\` in the folder to report it`);
+      if (id === null) refuse("project.id", `${PROJECT_FILE} states no ID: its first line id = "..." is not "<64 lowercase hex>"; run \`npx prism-code@latest init\` in the folder to report it`);
       let built = null;
       const held = await holospaceOf({ project: id }, "proj", { project: id }, { arch, capabilities, trusted, replaceOf: () => built.replace });
       await held.workspace.writeFiles(entries.map(([path, bytes]) => [path.replace(/^\/+/, ""), bytes]));
@@ -857,15 +861,16 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     toolchain({ pin = TOOLCHAIN, fetchBytes: fetchToolchain, kernelFetch, host, timeoutMs } = {}) {
       let opened = null;
       const load = () => (opened ??= import(/* @vite-ignore */ new URL("./toolchain.mjs", import.meta.url).href).then(async (module) => module.openToolchain({
-        pin, store, fetchBytes: fetchToolchain, host: (await host) ?? module.workerHost(),
+        pin, base, store, fetchBytes: fetchToolchain, host: (await host) ?? module.workerHost(),
         kernel: kernelPins(kernelBase ?? new URL("./lean-kernel/", base)),
         ...(kernelFetch ? { kernelFetch } : fetchBytes ? { kernelFetch: async (url) => new Response(await get(url)) } : {}),
       })).catch((error) => { opened = null; throw error; }));
       return Object.freeze({
         label: pin.label,
+        version: pin.prismCode,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
         listingBytes: async () => (await load()).listingBytes(),
-        runner: async (name) => (await load()).runner(name),
+        runner: async (name, options) => (await load()).runner(name, options),
         opened: load,
       });
     },

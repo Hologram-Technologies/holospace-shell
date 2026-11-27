@@ -62,12 +62,15 @@ test("planted: a holo is opened by its address, never by a project's ID", async 
   assert.equal("project" in space, false);
 });
 
-test("prism.project's rule: comments and blank lines, then exactly one id line", () => {
+test("prism.project's rule is prism-code's: the first line id = \"<64 lowercase hex>\", whatever else the file says", () => {
   const id = "0f".repeat(32);
   assert.equal(projectIdOf(`# a comment\n\nid = "${id}"\n`), id);
-  assert.equal(projectIdOf(`id="${id}"`), id);
   assert.equal(projectIdOf(`id = "${id}"\r\n`), id);
-  for (const bad of ["", "# only a comment", `id = "${id}"\nid = "${id}"`, `id = ${id}`, `name = "x"\nid = "${id}"`, `ID = "${id}"`, `id = "${id.toUpperCase()}"`, null]) assert.equal(projectIdOf(bad), null, JSON.stringify(bad));
+  // As prism-code 0.11 init writes it: the ID, then the version that made the project.
+  assert.equal(projectIdOf(`# The identity of this project.\nid = "${id}"\n# The prism-code that made this project.\nprism-code = "0.11.8"\n`), id);
+  assert.equal(projectIdOf(`name = "x"\nid = "${id}"`), id);
+  assert.equal(projectIdOf(`id = "${id}"\nid = "${"1e".repeat(32)}"`), id);
+  for (const bad of ["", "# only a comment", `id="${id}"`, `id = ${id}`, `ID = "${id}"`, `id = "${id.toUpperCase()}"`, ` id = "${id}"`, null]) assert.equal(projectIdOf(bad), null, JSON.stringify(bad));
 });
 
 test("entering with prism.project alone writes that one file and nothing else, so a page can look before it writes", async () => {

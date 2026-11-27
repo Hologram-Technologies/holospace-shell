@@ -15,6 +15,17 @@ concurrency:
   group: pin
   cancel-in-progress: false
 jobs:
+  # The toolchain the shell's prism-code verbs run is prism-code's npm release: this fails, naming the steps that re-pin
+  # it, when npm has a newer one (toolchain/pin.mjs --check).
+  prism-code:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Is the toolchain's prism-code npm's latest?
+        run: node toolchain/pin.mjs --check
   propose:
     runs-on: ubuntu-24.04
     steps:

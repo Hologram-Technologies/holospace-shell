@@ -1,0 +1,572 @@
+{
+ "schema": "holospace/toolchain/2",
+ "prismCode": {
+  "version": "0.11.8",
+  "tarball": "https://registry.npmjs.org/prism-code/-/prism-code-0.11.8.tgz",
+  "integrity": "sha512-fauWE6AhwLZvLCxq57OWC5UG7tUfMaUIusl0QswYhk5imgTKxZcUNsdS4sUf/eZXVQM9OvMy0wpZJeb2kl6KKw=="
+ },
+ "source": "https://uor-foundation.github.io/prismpm/",
+ "store": "kappa/",
+ "root": "src/",
+ "entries": [
+  "journey/build-core.mjs",
+  "journey/toolchain.mjs",
+  "journey/prove-core.mjs",
+  "journey/lexlean-core.mjs",
+  "journey/model-guest.mjs",
+  "journey/model-eval.mjs",
+  "journey/relock.mjs",
+  "contract-rules.mjs",
+  "design/gate.mjs",
+  "inspect.mjs",
+  "version.mjs"
+ ],
+ "evaluator": "src/journey/guest/evaluator.wasm",
+ "template": "templates/canonical/index.json",
+ "starterPage": "templates/view/",
+ "lexlean": {
+  "file": "lexlean.wasm.gz",
+  "kappa": "blake3:4f302c18e02a46b0d015c57bd389a0754b301ec876aa7a637f786c4562274ecb",
+  "encoding": "gzip"
+ },
+ "files": {
+  "lexlean.wasm.gz": {
+   "kappa": "blake3:7bbfb9fe81bba238b4a1d5559caca067afd38b2e2fb27cd0a98a95f8028f658c",
+   "bytes": 4184824
+  },
+  "src/archive.mjs": {
+   "kappa": "blake3:bbf8c1056f08db0de61777300639bbca574e3b27b992fd43d572c581bfb262f4",
+   "bytes": 48560
+  },
+  "src/attestations.mjs": {
+   "kappa": "blake3:c71ee34182a925887fe6380b1771e7025d856ced3c8d958b92b82535446d892c",
+   "bytes": 13351
+  },
+  "src/blake3.mjs": {
+   "kappa": "blake3:c1e8f4ad64f501c77123929b6260c0aaad555d90dc7f7a31b0cc8059660ba368",
+   "bytes": 10169
+  },
+  "src/canonical/index.js": {
+   "kappa": "blake3:9c2979d0f1b3d9366ff10d61c72e7b6f0ec26212732fa154e1e5c6aa99faf3d8",
+   "bytes": 3594
+  },
+  "src/capabilities.mjs": {
+   "kappa": "blake3:73179252b2cc9b8c084c848dde760e0fee517dc151bdfb47fc077c0fb41aa54f",
+   "bytes": 8102
+  },
+  "src/closure.mjs": {
+   "kappa": "blake3:d8d0f51ca2217fe1fc5577e8ba6c2370328ec442f2675e4256fbd04ae2239327",
+   "bytes": 7224
+  },
+  "src/containers.mjs": {
+   "kappa": "blake3:0a379cb6b1bf9859a7c58f159232c87419acea9a022eafb2296509855a4e144b",
+   "bytes": 18779
+  },
+  "src/contract-rules.mjs": {
+   "kappa": "blake3:019f2e3c2e9670effecfec95b99c9bc8bbb81f3c7eba0e387a854826743f5411",
+   "bytes": 29107
+  },
+  "src/core.mjs": {
+   "kappa": "blake3:dcbaaa74c1d97be5881242fcaf0f8b9a254337eb08362c8e54981d99f7af5e82",
+   "bytes": 4517
+  },
+  "src/design/adopt.mjs": {
+   "kappa": "blake3:83a54b064bc74501e00ffa473e2d2acdc721031776ad5bf24d40bb796fa2f5d8",
+   "bytes": 19011
+  },
+  "src/design/adopted.mjs": {
+   "kappa": "blake3:48bad01a7b7e847146cd7e084b854f19a9dd0ddfecdac0dbe47dfe64c4aea404",
+   "bytes": 644
+  },
+  "src/design/catalogue.mjs": {
+   "kappa": "blake3:b4db041ec9d34cf497488f6087afb67a93d81d2346d95ef9a990c01d6ba484d8",
+   "bytes": 76491
+  },
+  "src/design/compile.mjs": {
+   "kappa": "blake3:56d675fa44f7c87d673db6457455029f56227ff3222d0d771385930a652ffb34",
+   "bytes": 13119
+  },
+  "src/design/gate.mjs": {
+   "kappa": "blake3:85a4661215bad61a3abd5229b98649f6bc3a74abba9e4a35fd5f16b6b0b632ae",
+   "bytes": 18729
+  },
+  "src/design/icons.mjs": {
+   "kappa": "blake3:fbb6c7c8e3277e2faa9bea85e64244da859bffbe21c1cf930358f51379681e20",
+   "bytes": 28505
+  },
+  "src/design/runtime.mjs": {
+   "kappa": "blake3:072a0b3862199887937966ff439ff7684901611f73ff24dc360f7cfa1a4e1332",
+   "bytes": 25098
+  },
+  "src/design/shadcn.mjs": {
+   "kappa": "blake3:4d6c84f317b086f96bae890d53761d9449bce3dd2af1e9f5064904a9903d1331",
+   "bytes": 125386
+  },
+  "src/design/system.mjs": {
+   "kappa": "blake3:3419e65470f5da6d00e41bb1afb6fe697ff7d1b20be4beefb65778c5c4f488b3",
+   "bytes": 17241
+  },
+  "src/design/tokens.mjs": {
+   "kappa": "blake3:95cda2a7eba2d4217807747aafa0beb6a7dd0a65775f32e5820d4fff42da7703",
+   "bytes": 5637
+  },
+  "src/design/utilities.mjs": {
+   "kappa": "blake3:887ba65940f34fb1e6ab753d252a53a8d5934db3bcf8d828f4bc5846bd2ba854",
+   "bytes": 13447
+  },
+  "src/errors-namespace.mjs": {
+   "kappa": "blake3:b2c02a5ef2351a056693c646435e3bdd43768fad940edee1e77a54f38edac4f5",
+   "bytes": 1326
+  },
+  "src/errors.mjs": {
+   "kappa": "blake3:6cfa5480fc4d14570cea8586ab3328d1bc08c67633c8ba0c17504b53a5a7fc8c",
+   "bytes": 20972
+  },
+  "src/index.mjs": {
+   "kappa": "blake3:d74ed50eefba4d2bc0e2e14615c1bec2bfdf10da65d585a76dfab916c230a851",
+   "bytes": 29401
+  },
+  "src/inspect.mjs": {
+   "kappa": "blake3:fa4ecdb815d6b58ca9b26c29274a1cbdabf7f0854399094a1b5650873869ee52",
+   "bytes": 17661
+  },
+  "src/journey/app-view.mjs": {
+   "kappa": "blake3:40391fe271c1fd26164d35016e472735f4146594118ed184c9fee13fc4d91ff4",
+   "bytes": 8734
+  },
+  "src/journey/build-core.mjs": {
+   "kappa": "blake3:848e2baaf728ff2ce1f9db4a1ee72d6216202a1d99b6ebb30332caf66b044bce",
+   "bytes": 12685
+  },
+  "src/journey/frontend.mjs": {
+   "kappa": "blake3:29bc9b380d11c78ff3f43f2fca0fff78a26e002bc1a1fb951d020fe07c90181f",
+   "bytes": 2673
+  },
+  "src/journey/guest/evaluator.wasm": {
+   "kappa": "blake3:1c7808481594cd3ed3966f6a6096a9ccc5a565c990b45365d3b8f43e276e30bc",
+   "bytes": 22709
+  },
+  "src/journey/lexlean-core.mjs": {
+   "kappa": "blake3:a546a691f9e073a5df9de4200f2532d167023eeb5b2d536211cde90a1bfe06d2",
+   "bytes": 6671
+  },
+  "src/journey/model-eval.mjs": {
+   "kappa": "blake3:09211151b138a5c78ae90f99ab64c104fa7795ffcfd385d9ea439a49146351ae",
+   "bytes": 21168
+  },
+  "src/journey/model-guest.mjs": {
+   "kappa": "blake3:aa9b67b168949cd1e91d0a7ffeecde952de120bd1d0bb7d7f9f5f852af289cd2",
+   "bytes": 17962
+  },
+  "src/journey/model-holo.mjs": {
+   "kappa": "blake3:224fa329f6cea057c6b25c2769f3bbe1667b54c6415578f70cf7e8a626f9b0bc",
+   "bytes": 13708
+  },
+  "src/journey/module-source.mjs": {
+   "kappa": "blake3:89b40a3cbe594f44ab153f1bb93c78f95887c1c677977da6621a22a44cd34c29",
+   "bytes": 1066
+  },
+  "src/journey/proof-cache.mjs": {
+   "kappa": "blake3:9cbf1d8eddb0f7a6132b93d509283dda21036f83f7dd08747f3c760aef07e021",
+   "bytes": 7969
+  },
+  "src/journey/proof-hints.mjs": {
+   "kappa": "blake3:f93d9399218d45c9a4e6916a4d29740b5eb8556cb2fa65f17f38931fa96ece93",
+   "bytes": 2580
+  },
+  "src/journey/proof-record.mjs": {
+   "kappa": "blake3:70af887a2c7982576092bb4c6995fa7d9821b826d366e7d45555680864f61571",
+   "bytes": 16049
+  },
+  "src/journey/prove-core.mjs": {
+   "kappa": "blake3:040442da27363a64b885f41deee38776444228cd31c5f67db124a7016c979b54",
+   "bytes": 27233
+  },
+  "src/journey/relock.mjs": {
+   "kappa": "blake3:f540d16fe74425d5f6fcef63e2a38853a70b9ccdb851668798545bb987e6eb48",
+   "bytes": 11954
+  },
+  "src/journey/text-view.mjs": {
+   "kappa": "blake3:bbc285395b954cc37f0bdb6388175829fb34f3029329c918dbbf85c1476bccce",
+   "bytes": 9899
+  },
+  "src/journey/toolchain.mjs": {
+   "kappa": "blake3:beb5367f28258e68efb2c7d6339ec7e61a494ff7ef39c790f9cbbbb05889c7f8",
+   "bytes": 7263
+  },
+  "src/journey/wasi-memory.mjs": {
+   "kappa": "blake3:31310c8259b91c69965c74cf6e2ea375b6532b0a7b3fe3a7388f005088bc5fbe",
+   "bytes": 10151
+  },
+  "src/lock.mjs": {
+   "kappa": "blake3:8862529c153310a157971f6a51634b71386d3cd03729dc6baa26b157ee138889",
+   "bytes": 914
+  },
+  "src/manifest.mjs": {
+   "kappa": "blake3:02c57aa4cdc6232ed57e90d8e1efeff3df766cf1639ff96e3ec0705ffe6c7b94",
+   "bytes": 19165
+  },
+  "src/middleware.mjs": {
+   "kappa": "blake3:9aa7e75a0ff6f13ed8f131da1ac19865819c27ca3649dbfe4b0a4cc33c7a78bf",
+   "bytes": 8763
+  },
+  "src/networks.mjs": {
+   "kappa": "blake3:0b714d60001def2d1726733c7cb5d1e0a689fc2bebf09af36b278c0f593704a5",
+   "bytes": 11769
+  },
+  "src/provenance.mjs": {
+   "kappa": "blake3:c6bcb0878e4b426cb9f5132e4f7817dd75a5c08ccabc09cc0ef89bd8fd0995e7",
+   "bytes": 13626
+  },
+  "src/replay.mjs": {
+   "kappa": "blake3:8d1d33f0afcf87f2969b7d215408cab20eaf5452cf06f78a4cba0307bb1f70fd",
+   "bytes": 21300
+  },
+  "src/session.mjs": {
+   "kappa": "blake3:a7ce5ba6680b92e2f27f7a858832d46a35410b4e992483cedd203d412f461f5b",
+   "bytes": 9681
+  },
+  "src/sha256.mjs": {
+   "kappa": "blake3:8d6b54cbc1ad147758e9ecfef0e3de801ff59aa56e1a18867b02757f51e776ba",
+   "bytes": 2783
+  },
+  "src/system.mjs": {
+   "kappa": "blake3:0713d75791d01affadc40918d5f28eb78773bf062fe09df4c8ca7b261c26dc77",
+   "bytes": 14461
+  },
+  "src/toml.mjs": {
+   "kappa": "blake3:50dad3b8d2f73d7e4c6aa10eac378595aac7fc37d8788e11b4d961f1b378cc07",
+   "bytes": 12796
+  },
+  "src/tracing.mjs": {
+   "kappa": "blake3:53ad09bb4dc1e72d1c9ffc34edbc266b6be443186a9d42f8b65306066cdbe39f",
+   "bytes": 2992
+  },
+  "src/uorc.mjs": {
+   "kappa": "blake3:e45491290bd39507a01178e8fcb3c46efb97f2b8a8f8f93760a30759a891e610",
+   "bytes": 8228
+  },
+  "src/vendor/kernel-path/declarations.mjs": {
+   "kappa": "blake3:9c952a9cbb9b1552944ece7f4cd8e8607efb3682b3694f92a6c7dfe621f8ffb7",
+   "bytes": 6091
+  },
+  "src/vendor/kernel-path/emit.mjs": {
+   "kappa": "blake3:66f2fa0c71cbc0635f738bee36bd04098d0234f975729687d28dfa097a3df180",
+   "bytes": 115431
+  },
+  "src/vendor/kernel-path/lower.mjs": {
+   "kappa": "blake3:c986dc43a4b8ac704cd94652329f861c8da460cc4b2cd083a5430d6a69755ba4",
+   "bytes": 25827
+  },
+  "src/vendor/kernel-path/plan.mjs": {
+   "kappa": "blake3:e419da669107b2276bfc93b1e1d83fe2e0b813dcd2fbba595bdc86497f09e4e4",
+   "bytes": 3331
+  },
+  "src/vendor/spec/assurance-levels.mjs": {
+   "kappa": "blake3:7603d142b660480762b9d1c344391b3c3214337b70230dcdecc9a13b1b6910cc",
+   "bytes": 2828
+  },
+  "src/vendor/spec/constants.mjs": {
+   "kappa": "blake3:9aba2314fda54c89efc9b8c8b93cf367b1f92556d3acb83dba858dd9144d63ce",
+   "bytes": 19588
+  },
+  "src/vendor/verify.mjs": {
+   "kappa": "blake3:c67541f7cb0da5425dbb7c2ed5f1a41dfa5cda70dad6f5ab01bc213f3cbc098a",
+   "bytes": 380412
+  },
+  "src/verify-namespace.mjs": {
+   "kappa": "blake3:7f317a0505656a5181f20449b66e3b49e740e2637583ba58f98b005eb778e5db",
+   "bytes": 8162
+  },
+  "src/verify.mjs": {
+   "kappa": "blake3:3304c2b38da0c2c99f3f61c0d18ce428872ec74cb11bba7525778c622def6423",
+   "bytes": 8564
+  },
+  "src/version.mjs": {
+   "kappa": "blake3:a06f848e75e6c867d92a49a77be651c1c6461c20e642cf5244c6e3843794a2dd",
+   "bytes": 341
+  },
+  "src/view.mjs": {
+   "kappa": "blake3:8aa69096f5b21f5f9ec90f0b7d52f70a818078402ddb95510f6557a8ecf856f6",
+   "bytes": 3635
+  },
+  "src/volumes.mjs": {
+   "kappa": "blake3:68b63c7d43c53298396571791aba0e492cf4e1e4daea9385537ef68490b8538e",
+   "bytes": 14438
+  },
+  "templates/canonical/index.json": {
+   "kappa": "blake3:95e2451d94a7b262a8bf8b83ff75c91b622cd62ba82dc432ac51f55648e663dc",
+   "bytes": 6944,
+   "own": true
+  },
+  "templates/canonical/objects/004fb5c2892c81cebeb36089f6fe7fa166005a215c914456b2f284583c73e6fd": {
+   "kappa": "blake3:004fb5c2892c81cebeb36089f6fe7fa166005a215c914456b2f284583c73e6fd",
+   "bytes": 293,
+   "own": true
+  },
+  "templates/canonical/objects/08caae8b8b501db289a2397e957cd4919e2b7a9f3b896f432e850ca63c1dee59": {
+   "kappa": "blake3:08caae8b8b501db289a2397e957cd4919e2b7a9f3b896f432e850ca63c1dee59",
+   "bytes": 360
+  },
+  "templates/canonical/objects/092b67653262ea9a15c0c69527be1304f9d3e6830fd0b6ced1d0950b1936f33f": {
+   "kappa": "blake3:092b67653262ea9a15c0c69527be1304f9d3e6830fd0b6ced1d0950b1936f33f",
+   "bytes": 1878,
+   "own": true
+  },
+  "templates/canonical/objects/0bcfc8900c4b21d5d15d659e06d3f301caa0fe7e6831ae950a8f5f96709b16af": {
+   "kappa": "blake3:0bcfc8900c4b21d5d15d659e06d3f301caa0fe7e6831ae950a8f5f96709b16af",
+   "bytes": 916,
+   "own": true
+  },
+  "templates/canonical/objects/0e8899379d88cad0125f7d89621b42a427800900823fab8dcc518a9f2250df2e": {
+   "kappa": "blake3:0e8899379d88cad0125f7d89621b42a427800900823fab8dcc518a9f2250df2e",
+   "bytes": 1959,
+   "own": true
+  },
+  "templates/canonical/objects/1b92d391db52bec0a5b8838ca4696e42cb35e6c0617df85e096ec15e2e4f005f": {
+   "kappa": "blake3:1b92d391db52bec0a5b8838ca4696e42cb35e6c0617df85e096ec15e2e4f005f",
+   "bytes": 378
+  },
+  "templates/canonical/objects/261f9eb30e2460990884e7223a8f12095e01bc35b0ab15aabf50c513250c6adf": {
+   "kappa": "blake3:261f9eb30e2460990884e7223a8f12095e01bc35b0ab15aabf50c513250c6adf",
+   "bytes": 113,
+   "own": true
+  },
+  "templates/canonical/objects/27ad817f884bbec3ebc921ad0dafa8c2a56effce574e043451f4db5178611e62": {
+   "kappa": "blake3:27ad817f884bbec3ebc921ad0dafa8c2a56effce574e043451f4db5178611e62",
+   "bytes": 9723,
+   "own": true
+  },
+  "templates/canonical/objects/29f53b734d0bbfef6d18632545e0d443290f493d2388d65f07bb150eac170231": {
+   "kappa": "blake3:29f53b734d0bbfef6d18632545e0d443290f493d2388d65f07bb150eac170231",
+   "bytes": 328,
+   "own": true
+  },
+  "templates/canonical/objects/2b44a18aa9f7236fcb2671bdb6c4386f21a30ba878c8f393e3d5f96aa3cbe6ce": {
+   "kappa": "blake3:2b44a18aa9f7236fcb2671bdb6c4386f21a30ba878c8f393e3d5f96aa3cbe6ce",
+   "bytes": 2505,
+   "own": true
+  },
+  "templates/canonical/objects/334787dad37c6e98362807e80325838b8ec882b14a7dca4d674f4525ce408830": {
+   "kappa": "blake3:334787dad37c6e98362807e80325838b8ec882b14a7dca4d674f4525ce408830",
+   "bytes": 188,
+   "own": true
+  },
+  "templates/canonical/objects/34a90b8c3aae544b714175b0162c00b72345d4d6337327152727113ce98aa6f2": {
+   "kappa": "blake3:34a90b8c3aae544b714175b0162c00b72345d4d6337327152727113ce98aa6f2",
+   "bytes": 349
+  },
+  "templates/canonical/objects/35371daf1aed0d5725dc812adb866120b1a49ed032e72b2d63a82ad6876e322b": {
+   "kappa": "blake3:35371daf1aed0d5725dc812adb866120b1a49ed032e72b2d63a82ad6876e322b",
+   "bytes": 369
+  },
+  "templates/canonical/objects/376d19b54f6ea4c684484fb8ff9c4310ae7f706ff9f743a50f95f622d10cb1f6": {
+   "kappa": "blake3:376d19b54f6ea4c684484fb8ff9c4310ae7f706ff9f743a50f95f622d10cb1f6",
+   "bytes": 359
+  },
+  "templates/canonical/objects/3dd71a2007dfc933147e4fd2014761078c89c8e1eadee53d55d3e788c65e1dcf": {
+   "kappa": "blake3:3dd71a2007dfc933147e4fd2014761078c89c8e1eadee53d55d3e788c65e1dcf",
+   "bytes": 1075,
+   "own": true
+  },
+  "templates/canonical/objects/40c6c6b1da244808b646c526b0277ca63ac450d0450b22ff95248ddee77ef0f3": {
+   "kappa": "blake3:40c6c6b1da244808b646c526b0277ca63ac450d0450b22ff95248ddee77ef0f3",
+   "bytes": 1825,
+   "own": true
+  },
+  "templates/canonical/objects/41641d08691f440a5f6ac61e69bce5a831c69306eca3651efacd39482622aef0": {
+   "kappa": "blake3:41641d08691f440a5f6ac61e69bce5a831c69306eca3651efacd39482622aef0",
+   "bytes": 498,
+   "own": true
+  },
+  "templates/canonical/objects/43c48d94ac315d5856828421b75313ac07a19c04db3bf15e4ec2e42a94166ee9": {
+   "kappa": "blake3:43c48d94ac315d5856828421b75313ac07a19c04db3bf15e4ec2e42a94166ee9",
+   "bytes": 336
+  },
+  "templates/canonical/objects/43fb9df6162cbbd269740235fb4f5eb6cd975aac6de4bdc943882db6aa6492c8": {
+   "kappa": "blake3:43fb9df6162cbbd269740235fb4f5eb6cd975aac6de4bdc943882db6aa6492c8",
+   "bytes": 367
+  },
+  "templates/canonical/objects/4407b00cacaf29e1853b5e8d62e91f1b2cc501f29e29fb528ddfb71b4907f411": {
+   "kappa": "blake3:4407b00cacaf29e1853b5e8d62e91f1b2cc501f29e29fb528ddfb71b4907f411",
+   "bytes": 320,
+   "own": true
+  },
+  "templates/canonical/objects/443cfcdcefd04524e5e698c362a4b3899cea3f09b2b384817f73bdf20a551f32": {
+   "kappa": "blake3:443cfcdcefd04524e5e698c362a4b3899cea3f09b2b384817f73bdf20a551f32",
+   "bytes": 757,
+   "own": true
+  },
+  "templates/canonical/objects/4a4bc16735c757b172894de566d90dba79111b82c84a61d462e98337b8a819eb": {
+   "kappa": "blake3:4a4bc16735c757b172894de566d90dba79111b82c84a61d462e98337b8a819eb",
+   "bytes": 356
+  },
+  "templates/canonical/objects/4f4152fa0d6669a67d1b0649af9532e2cb4c51f10fbdc61b2cdf62985158ece8": {
+   "kappa": "blake3:4f4152fa0d6669a67d1b0649af9532e2cb4c51f10fbdc61b2cdf62985158ece8",
+   "bytes": 1735,
+   "own": true
+  },
+  "templates/canonical/objects/52950b3b48641290ee98f3c8c51ad3b559a95af4b0cbbffc91413d76a4887702": {
+   "kappa": "blake3:52950b3b48641290ee98f3c8c51ad3b559a95af4b0cbbffc91413d76a4887702",
+   "bytes": 337
+  },
+  "templates/canonical/objects/5a9fcb6ce67bc90c23a85894eff6880e32279a38736ce4730c83f89a3e66a801": {
+   "kappa": "blake3:5a9fcb6ce67bc90c23a85894eff6880e32279a38736ce4730c83f89a3e66a801",
+   "bytes": 336
+  },
+  "templates/canonical/objects/5c19851f5484a241558f9f9b3ec607bbf0efdf62e85641d27418766fee1da499": {
+   "kappa": "blake3:5c19851f5484a241558f9f9b3ec607bbf0efdf62e85641d27418766fee1da499",
+   "bytes": 382
+  },
+  "templates/canonical/objects/63fb3fba35235f9462dff49f5fff556c471b77a8ccf18e3b1a48a0e0b4e65d5d": {
+   "kappa": "blake3:63fb3fba35235f9462dff49f5fff556c471b77a8ccf18e3b1a48a0e0b4e65d5d",
+   "bytes": 1412,
+   "own": true
+  },
+  "templates/canonical/objects/64e10d507af387ea5b472587b1f2acd0b6060461b0a8cdcf97415aa5414423bc": {
+   "kappa": "blake3:64e10d507af387ea5b472587b1f2acd0b6060461b0a8cdcf97415aa5414423bc",
+   "bytes": 169
+  },
+  "templates/canonical/objects/6a10848e88ef3f381c50f902e6f8516c0b0185dda06190d61f3f3f5a9295b882": {
+   "kappa": "blake3:6a10848e88ef3f381c50f902e6f8516c0b0185dda06190d61f3f3f5a9295b882",
+   "bytes": 734,
+   "own": true
+  },
+  "templates/canonical/objects/73bfa3aa33d5d071a600fa8984d0b4426cbf9c310fbd03fe415f677a8b9854da": {
+   "kappa": "blake3:73bfa3aa33d5d071a600fa8984d0b4426cbf9c310fbd03fe415f677a8b9854da",
+   "bytes": 1818,
+   "own": true
+  },
+  "templates/canonical/objects/7abe000eb73c98209fc1a121e8f56668c6f6229f8ff8a47b14e12fa2364df9d3": {
+   "kappa": "blake3:7abe000eb73c98209fc1a121e8f56668c6f6229f8ff8a47b14e12fa2364df9d3",
+   "bytes": 303,
+   "own": true
+  },
+  "templates/canonical/objects/7b7df17684b772cb73d597b9b5fa3466dfeaa2910238fa61a1800830328aa6c2": {
+   "kappa": "blake3:7b7df17684b772cb73d597b9b5fa3466dfeaa2910238fa61a1800830328aa6c2",
+   "bytes": 514,
+   "own": true
+  },
+  "templates/canonical/objects/81a1cf00c70c6495e3e2a349b3eb04d61ed2db2ec2b396e529d2b463485e06e1": {
+   "kappa": "blake3:81a1cf00c70c6495e3e2a349b3eb04d61ed2db2ec2b396e529d2b463485e06e1",
+   "bytes": 4138,
+   "own": true
+  },
+  "templates/canonical/objects/82937e4094f09f3d965366ab89bcc78485e1b174e474d1df7f5aa47e8584866a": {
+   "kappa": "blake3:82937e4094f09f3d965366ab89bcc78485e1b174e474d1df7f5aa47e8584866a",
+   "bytes": 5571,
+   "own": true
+  },
+  "templates/canonical/objects/8c30c3bf8c69ffa7d1a9b674d7b7ad74c04aaecba35b2410fd3b1225c0911c9f": {
+   "kappa": "blake3:8c30c3bf8c69ffa7d1a9b674d7b7ad74c04aaecba35b2410fd3b1225c0911c9f",
+   "bytes": 316
+  },
+  "templates/canonical/objects/8ced9654421f1830e138ad6fa293fa30351f47009410c7fcd0ab50f4bd663f29": {
+   "kappa": "blake3:8ced9654421f1830e138ad6fa293fa30351f47009410c7fcd0ab50f4bd663f29",
+   "bytes": 39,
+   "own": true
+  },
+  "templates/canonical/objects/8e88521ae744d278faa06619b06202478d74cfe4fd09645d77d899802950baba": {
+   "kappa": "blake3:8e88521ae744d278faa06619b06202478d74cfe4fd09645d77d899802950baba",
+   "bytes": 339
+  },
+  "templates/canonical/objects/9584e336a413a29d3bb2711c9fcf93410ed82b751cbd16ee4767dd88666fe670": {
+   "kappa": "blake3:9584e336a413a29d3bb2711c9fcf93410ed82b751cbd16ee4767dd88666fe670",
+   "bytes": 1031,
+   "own": true
+  },
+  "templates/canonical/objects/a290811dc62988371714d20b402453bcf93981f28dd27e3d87a6c169ffd23a90": {
+   "kappa": "blake3:a290811dc62988371714d20b402453bcf93981f28dd27e3d87a6c169ffd23a90",
+   "bytes": 1494
+  },
+  "templates/canonical/objects/a97821a267801086f27c546268ed08ab29cf5a2d15de1258094c5f95ace394aa": {
+   "kappa": "blake3:a97821a267801086f27c546268ed08ab29cf5a2d15de1258094c5f95ace394aa",
+   "bytes": 25
+  },
+  "templates/canonical/objects/af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262": {
+   "kappa": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+   "bytes": 0,
+   "own": true
+  },
+  "templates/canonical/objects/b689eb5aecd8df58980c4862af0a7cd412e2505f457fa11f90bbc04102da9c32": {
+   "kappa": "blake3:b689eb5aecd8df58980c4862af0a7cd412e2505f457fa11f90bbc04102da9c32",
+   "bytes": 4659,
+   "own": true
+  },
+  "templates/canonical/objects/b69ffb95eab6bc1d61698824a061e7588b51a328c4abc17e1aabb5f8206b53f9": {
+   "kappa": "blake3:b69ffb95eab6bc1d61698824a061e7588b51a328c4abc17e1aabb5f8206b53f9",
+   "bytes": 359
+  },
+  "templates/canonical/objects/b91625c04c95724a03265184da547f9d3767f9d2e9c7b8e301a78a23252cb6dc": {
+   "kappa": "blake3:b91625c04c95724a03265184da547f9d3767f9d2e9c7b8e301a78a23252cb6dc",
+   "bytes": 360
+  },
+  "templates/canonical/objects/bc4ef869b4d73eba0a35aeafa7a606e2dec0c1c383e5ab3a47e3bab77f008768": {
+   "kappa": "blake3:bc4ef869b4d73eba0a35aeafa7a606e2dec0c1c383e5ab3a47e3bab77f008768",
+   "bytes": 775,
+   "own": true
+  },
+  "templates/canonical/objects/bc6887937582c55467774bc4d215f25fd122351040fb6c1c1279e9c518723583": {
+   "kappa": "blake3:bc6887937582c55467774bc4d215f25fd122351040fb6c1c1279e9c518723583",
+   "bytes": 339
+  },
+  "templates/canonical/objects/bd1d4b5c011463369c77317717631f55506ce7ec0637bb8496be16a237ff4aa2": {
+   "kappa": "blake3:bd1d4b5c011463369c77317717631f55506ce7ec0637bb8496be16a237ff4aa2",
+   "bytes": 358,
+   "own": true
+  },
+  "templates/canonical/objects/cc3f643b0931d9ee398ac302ce07c45d0b0f164706a519c2df504e098c14d68c": {
+   "kappa": "blake3:cc3f643b0931d9ee398ac302ce07c45d0b0f164706a519c2df504e098c14d68c",
+   "bytes": 331,
+   "own": true
+  },
+  "templates/canonical/objects/d418633e309b95d421cf787e713798dfdf6bf5b155b3bd2cda98b43cb538be70": {
+   "kappa": "blake3:d418633e309b95d421cf787e713798dfdf6bf5b155b3bd2cda98b43cb538be70",
+   "bytes": 1739
+  },
+  "templates/canonical/objects/d542a5f258efab7fbab10dd0d63e808b2687e9588034aebc5f5e3a9fc7f144c6": {
+   "kappa": "blake3:d542a5f258efab7fbab10dd0d63e808b2687e9588034aebc5f5e3a9fc7f144c6",
+   "bytes": 305,
+   "own": true
+  },
+  "templates/canonical/objects/d859d7c0aec3441cfc083ae2b996e1127d1a28fe2633c730752338496e54254a": {
+   "kappa": "blake3:d859d7c0aec3441cfc083ae2b996e1127d1a28fe2633c730752338496e54254a",
+   "bytes": 197,
+   "own": true
+  },
+  "templates/canonical/objects/d898f1cc969794979d3ddbfe775c045db610b8cd726d1beeb1e7f3b739e78a50": {
+   "kappa": "blake3:d898f1cc969794979d3ddbfe775c045db610b8cd726d1beeb1e7f3b739e78a50",
+   "bytes": 329
+  },
+  "templates/canonical/objects/e1372441556c1a0147c6c310c80c5a69e935c41bca6bba2719fcb76e78395532": {
+   "kappa": "blake3:e1372441556c1a0147c6c310c80c5a69e935c41bca6bba2719fcb76e78395532",
+   "bytes": 1206,
+   "own": true
+  },
+  "templates/canonical/objects/e385f4f76623755744c71504260115fe27440b26f0a14ad4cc4c727319bd8bd3": {
+   "kappa": "blake3:e385f4f76623755744c71504260115fe27440b26f0a14ad4cc4c727319bd8bd3",
+   "bytes": 128,
+   "own": true
+  },
+  "templates/canonical/objects/e4aae1723653d9946c612c6db3200b8a44a96028afa777658a25e57e8bb4bb14": {
+   "kappa": "blake3:e4aae1723653d9946c612c6db3200b8a44a96028afa777658a25e57e8bb4bb14",
+   "bytes": 317
+  },
+  "templates/canonical/objects/fb32df41e2a4b6e46491965e6077d6c9015510b1455b7ef3e261941a7e83f65e": {
+   "kappa": "blake3:fb32df41e2a4b6e46491965e6077d6c9015510b1455b7ef3e261941a7e83f65e",
+   "bytes": 358
+  },
+  "templates/canonical/objects/fc78ad0d0cd19654ecc8d36fd3b8388ff4143f8e2920f06671fcd65205b112fe": {
+   "kappa": "blake3:fc78ad0d0cd19654ecc8d36fd3b8388ff4143f8e2920f06671fcd65205b112fe",
+   "bytes": 331
+  },
+  "templates/view/app.js": {
+   "kappa": "blake3:c99ce52cbaf92470b149e5d1cd0e1d73987790779cda7c613fc4cc634c9d683b",
+   "bytes": 1349
+  },
+  "templates/view/index.html": {
+   "kappa": "blake3:c77fffe4d29fa02dc76bb0640a53427710e01d2a9fc14e83e590e1e294903a79",
+   "bytes": 3172
+  }
+ }
+}

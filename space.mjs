@@ -296,7 +296,7 @@ async function begin() {
   $("about").hidden = false;
   // The shell's check and build run the toolchain this release pins, loaded on first use; run hands a build to this
   // page's replace(), which judges it as it judges the IDE's.
-  terminalFor(space, { toolchain: h.toolchain(), replace: (holoBytes) => replace(holoBytes) });
+  terminalFor(space, { toolchain: h.toolchain(), replace: (holoBytes) => replace(holoBytes), download: saveFile });
 
   // The running app runs as a container in this holospace: in a worker of its own, under the holospace's
   // limits, every move the lifecycle kernel's, each step saved after its answer and taken up again on the
@@ -600,7 +600,20 @@ async function begin() {
  * is a process whose events the process kernel decides (holospace.mjs: commands, spawn, shell). The control shows and
  * hides it; window.holospace.terminal opens it and reads it.
  */
-function terminalFor(space, { toolchain = null, replace = null } = {}) {
+/** Hands bytes over as a file the person saves (the shell's share, when there is no store they chose to write to). */
+function saveFile(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return true;
+}
+
+function terminalFor(space, { toolchain = null, replace = null, download = null } = {}) {
   const control = $("terminal-open");
   const panel = $("terminal");
   control.hidden = false;
@@ -627,7 +640,7 @@ function terminalFor(space, { toolchain = null, replace = null } = {}) {
       }
     }
     if (session === null) {
-      const shell = space.shell({ toolchain, replace });
+      const shell = space.shell({ toolchain, replace, download });
       session = made.module.shellSession(made.term, shell);
       status.shell = shell;
       session.ended.then(() => { session = null; });
