@@ -36,7 +36,8 @@ const load = () => (bindgen ??= (async () => {
   return { component, errors };
 })());
 
-// The imports and the export that may wait, under JSPI: reading input, polling, blocking on a pollable, and run itself.
+// The imports and the exports that may wait, under JSPI: reading input, polling, blocking on a pollable, and run itself
+// (a program) or handle (a served component).
 const SUSPENDING = ["wasi:io/poll#poll", "wasi:io/poll#[method]pollable.block", "wasi:io/streams#[method]input-stream.blocking-read", "wasi:io/streams#[method]input-stream.blocking-skip", "wasi:io/streams#[method]output-stream.blocking-splice"];
 
 /**
@@ -51,7 +52,7 @@ export async function transpile(bytes, { jspi = false } = {}) {
       name: "program",
       instantiation: { tag: "async" },
       importBindings: { tag: "js" },
-      asyncMode: jspi ? { tag: "jspi", val: { imports: SUSPENDING, exports: ["wasi:cli/run#run"] } } : undefined,
+      asyncMode: jspi ? { tag: "jspi", val: { imports: SUSPENDING, exports: ["wasi:cli/run#run", "wasi:http/incoming-handler#handle"] } } : undefined,
       asyncImportsMayReturnSync: true,
       noTypescript: true,
       noNodejsCompat: true,

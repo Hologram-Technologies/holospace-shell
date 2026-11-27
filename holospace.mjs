@@ -15,6 +15,7 @@
 //                 holospace.app({ address })           an app's own holospace: its identity, files, storage and grants
 //   Events        project.on(type, listener)           what each replace() decided, told once, in order: ready, replace,
 //                                                      kept, error (events.mjs)
+//                 space.on("server-ready", listener)   { space, url } once, when the first serve() starts its server
 //                 serveViewErrors(frame, onError)      a mounted View's own exceptions, rejections and console errors, typed
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
 //                                                      writable in one tab at a time; persist() and persisted()
@@ -24,6 +25,10 @@
 //   Processes     space.commands                       an app's command table: name -> κ of a WASI 0.2 program
 //                 space.spawn(name, args, options)     that program as a process, every event the process kernel's
 //                 space.shell(options)                 the Prism shell on the app's workspace, each command the kernel's
+//   Serve         space.serve(componentBytes)          a holospace's HTTP server at /~/<space κ>/: a component that exports
+//                                                      wasi:http/incoming-handler, started or replaced (http.mjs)
+//                 holospace.request(url, init)         one request to /~/<space κ>/<path>, routed by the kernel (HK-13)
+//                 holospace.preview(space, frame)      a holospace's server shown in a View frame, its fetches bridged
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
@@ -42,13 +47,15 @@ import { workbenchProvider } from "./workbench.mjs";
 import { kappaStore } from "./kappa.mjs";
 import { engine as hashEngine, ready as hashReady } from "./hash.mjs";
 import { LIBRARY_BUILD, RECEIPTS, receiptBook, receiptKey } from "./receipt.mjs";
-import { appStore, viewDocument, viewErrorOf, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
+import { appStore, viewDocument, viewErrorOf, viewFiles, serveHeight, serveHttp, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, VIEW_POLICY } from "./view.mjs";
 import { SPACE_EVENTS, emitter } from "./events.mjs";
 import { liveProcesses, spawnProcess } from "./process.mjs";
 import { BUILTINS, createShell, parse as parseCommandLine } from "./prism-shell.mjs";
 import { jspiAvailable } from "./wasi.mjs";
+import { HTTP_LIMITS, SERVED, httpServers, previewDocument, servedAt, servedPath } from "./http.mjs";
 
 export {
+  HTTP_LIMITS, SERVED, serveHttp, servedAt, servedPath,
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
   SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
   BUILTINS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
@@ -270,6 +277,9 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     denied: (id, resource, target) => given.denied(id, resource, target) || inBook(id, "denied", resource, target),
   } });
   const form = { asBytes, asText };
+  // The page's HTTP servers, one per holospace that serves: every request is put to the kernel's request routing
+  // (HK-13), and every handler is linked by its program-imports word (HK-10). http.mjs.
+  const http = httpServers({ route: kernels.routing.decide, imports: kernels.programImports.decide });
 
   /**
    * The launch verdict for a holo's bytes. `dispatch`, `view` and `open` are there only when it is "verified".
@@ -375,6 +385,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       const folder = storeFolder(store, `${kind}-${hex.slice(0, 62 - kind.length)}`);
       const workspace = Object.assign(Object.create(null), workspaceProvider(folder), { label: folder.label, [STORED]: true });
       const commands = await commandTable(repository, space.id);
+      const events = eventsOf(space.id);
+      let serverTold = false;
       // A program of the table as a process. Its bytes are taken from the store by the κ the table names; they are
       // verified when they hash to that κ (process.mjs), and the process kernel decides each of its events.
       const spawn = async (name, args = [], { cwd = "", env = {}, terminal = null, ...more } = {}) => {
@@ -388,6 +400,26 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
         /** The Prism shell on this holospace's workspace: each command the command kernel's, each program run by spawn. */
         shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable() } = {}) => createShell({ workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi }),
         storage: ownStorage(space),
+        /** Where this holospace's HTTP server is: /~/<its κ>/. */
+        url: servedAt(space.id),
+        /**
+         * Serve a component that exports wasi:http/incoming-handler at url: the first starts the server, each later one
+         * replaces the build that answers (http.mjs server().replace). `grants` are the interface words the person
+         * granted it (httpout for the network); `name` the app's name, which no request is routed by. Answers
+         * { replaced: true, started, label, number, url } or { replaced: false, reason, why, label }.
+         */
+        serve: async (bytes, options) => {
+          const result = await http.server(space.id).replace(bytes, options);
+          // Told once, after the server is started: the first serve() whose build became the current one.
+          if (result.replaced && result.started && !serverTold) { serverTold = true; events.emit("server-ready", { space: space.id, url: result.url }); }
+          return result;
+        },
+        /** Events of this holospace (events.mjs): "server-ready" { space, url }; a project's also ready, replace, kept, error. */
+        on: events.on,
+        /** What this holospace's server runs: { current, candidate, stale }. */
+        serving: () => http.server(space.id).serving(),
+        /** A request from this holospace: a path of its own server, or a /~/ URL (another's is refused). Gives a Response. */
+        request: (input, init) => http.server(space.id).request(input, init),
         grants: Object.freeze({
           list: () => ({ granted: page.granted.map((row) => [...row]), denied: page.denied.map((row) => [...row]) }),
           allow: answer("granted", "denied"),
@@ -453,10 +485,17 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    * replaced the running one, "kept" { label, reason, why? } when the judgement refused it (holo.*, proof.*), and
    * "error" { code, message, label } when a build that was taken could not be run, or judging it failed.
    */
+  // A holospace's events, one emitter per identity: its server's and, for a project, its builds'.
+  const emitters = new Map();
+  const eventsOf = (id) => {
+    if (!emitters.has(id)) emitters.set(id, emitter(["ready", "replace", "kept", "error", "server-ready"]));
+    return emitters.get(id);
+  };
+
   function builds(space) {
     let container = null;
     let queue = Promise.resolve();
-    const events = emitter(["ready", "replace", "kept", "error"]);
+    const events = eventsOf(space.id);
     // One event for one decision, made from its answer: nothing is told before the answer is there.
     const told = (result, from, label) => {
       if (result.replaced) return result.started ? events.emit("ready", { label: result.label }) : events.emit("replace", { from, to: result.label, carried: result.carried });
@@ -668,6 +707,26 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     /** The build label receipts are bound to (null: no receipts), and how labels are taken: hashing() is "wasm" or "js" (hash.mjs). */
     build: receipts === null ? null : build, hashing: hashEngine,
     kernels, store, host, open, run,
+    /**
+     * One request to a served holospace: `url` is /~/<space κ>/<path> (a Request too), `init` { method, headers, body,
+     * from, build }. Routed by the kernel (HK-13) and always answered with a Response: the handler's, or a typed
+     * refusal (http.mjs request). From the page itself, a request names the holospace that answers.
+     */
+    request: (input, init) => http.request(input, init),
+    /**
+     * Show a holospace's server in a View frame: the page its handler answers at `path`, in the frame's opaque sandbox
+     * under the View policy (the frame is given sandbox="allow-scripts allow-forms" if it has none, and refused if its
+     * sandbox would give it an origin), with the page's fetches of its own server bridged to the handler as requests
+     * from `space` (view.mjs serveHttp). `space` is a holospace (app(), project()) or its κ. Gives the remover.
+     */
+    async preview(space, frame, { path = "/", local = {} } = {}) {
+      const id = typeof space === "string" ? space : space?.id;
+      if (!frame.hasAttribute("sandbox")) frame.setAttribute("sandbox", "allow-scripts allow-forms");
+      if (/allow-same-origin/.test(frame.getAttribute("sandbox"))) refuse("view.sandbox", "a preview runs in an opaque sandbox: its frame may not allow-same-origin");
+      const stop = serveHttp(frame, http.request, { from: id, maximum: HTTP_LIMITS.requestBytes });
+      try { frame.srcdoc = await previewDocument(http.request, id, { path, local }); } catch (error) { stop(); throw error; }
+      return stop;
+    },
     /** The store by Hologram's KappaStore contract (kappa.mjs): put by axis, get, pin, iterate, a range, a streaming write. */
     kappa,
     contain,
