@@ -18,3 +18,4 @@ frame/source/node_modules/
 frame/published/
 hash/target/
 terminal/xterm/
+fixtures/http/target/

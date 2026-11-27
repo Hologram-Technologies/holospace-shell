@@ -109,11 +109,11 @@ export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker
  * person has granted this program (only `httpout` needs one); scope is `inside`: the one preopen is the
  * holospace's workspace, and a path outside it is refused on every call.
  */
-export async function link(imports, { decide, grants = [] }) {
+export async function link(imports, { decide, grants = [], serving = false }) {
   if (typeof decide !== "function") refuse("wasi.decide", "linking needs the kernel's decide(line)");
   const answers = new Map();
   for (const name of imports) {
-    const iface = ifaceOf(name);
+    const iface = ifaceOf(name, { serving });
     if (iface === null) refuse("wasi.unsupported", `${name} is not a WASI interface; this host links only WASI's`, { import: name });
     if (!answers.has(iface)) {
       const line = `${iface} yes ${grants.includes(iface) ? "yes" : "no"} inside`;
@@ -265,4 +265,133 @@ export async function runComponent(bytes, options = {}) {
   } catch (error) {
     throw Object.assign(error, { stdout: await stdout, stderr: await stderr });
   }
+}
+
+// ---- 5. Serve: one request to a component that exports wasi:http/incoming-handler. ----
+
+/**
+ * The limits of one request to a served component: the request's body (requestBytes, else http.limit), the
+ * response's body (responseBytes, else the body errors with http.limit), the time to the response's status and
+ * headers (headMs, else engine.time), and the time to the end of its body (totalMs, else the body errors with
+ * engine.time). Each request is a worker of its own, ended when the response is done, however it ends.
+ */
+export const HTTP_LIMITS = Object.freeze({ requestBytes: 16 * 1024 * 1024, responseBytes: 64 * 1024 * 1024, headMs: 10000, totalMs: 60000 });
+const INCOMING_HANDLER = /^wasi:http\/incoming-handler(@|$)/;
+
+/**
+ * A component made ready to serve: transpiled (once per component, as for a run) and linked by the kernel's
+ * imports word, with wasi:http/types asked as `io` and wasi:http/outgoing-handler as `httpout` (wasi-host.mjs
+ * ifaceOf). Refused as http.component when it exports no wasi:http/incoming-handler, and as wasi.refused when
+ * the kernel does not link an interface it imports. Gives { program, linked, address, jspi, worker }.
+ */
+export async function prepareHandler(bytes, { decide, grants = [], jspi = jspiAvailable(), worker = ENTRY() } = {}) {
+  const program = await transpileComponent(bytes, { jspi, worker });
+  if (!program.exports.some((name) => INCOMING_HANDLER.test(name))) refuse("http.component", "the component exports no wasi:http/incoming-handler");
+  const linked = await link(program.imports, { decide, grants, serving: true });
+  return Object.freeze({ program, linked, address: program.address, jspi, worker });
+}
+
+async function collectAtMost(stream, most) {
+  const parts = [];
+  let held = 0;
+  for (const reader = stream.getReader(); ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    held += value.length;
+    if (held > most) { reader.cancel().catch(() => {}); refuse("http.limit", `the request's body is larger than ${most} bytes`); }
+    parts.push(value);
+  }
+  const all = new Uint8Array(held);
+  let at = 0;
+  for (const part of parts) { all.set(part, at); at += part.length; }
+  return all;
+}
+
+/**
+ * One request to a prepared handler (prepareHandler), in a worker of its own. `request` is { method, pathWithQuery,
+ * scheme, authority, headers: [[name, value]], body: bytes | ReadableStream | null }. The request's body streams
+ * into the component where it can be suspended (JSPI); elsewhere it is read whole first, since a read that would
+ * wait is refused there. Gives, once the component has set its response, { status, headers, body, done }: `body` a
+ * ReadableStream of bytes as the component writes them, `done` a promise settled when the worker has ended.
+ * Refuses before a response with http.limit, engine.time, engine.trap, http.error (the component answered an
+ * error code), http.no-response (handle() returned without one) or the worker's own refusal (wasi.refused,
+ * wasi.unsupported, wasi.blocking). After it, the body errors with those codes, or http.body when the component
+ * dropped it unfinished. Cancelling the body ends the worker.
+ */
+export async function serveRequest(prepared, request, { limits = {}, onOutput = null } = {}) {
+  const { jspi, worker } = prepared;
+  const limit = { ...HTTP_LIMITS, ...limits };
+  let given = { chunks: [], closed: true };
+  let streamed = null;
+  if (request.body instanceof ReadableStream) {
+    if (jspi) { streamed = request.body; given = { chunks: [], closed: false }; }
+    else given = { chunks: [await collectAtMost(request.body, limit.requestBytes)], closed: true };
+  } else if (request.body) {
+    if (request.body.length > limit.requestBytes) refuse("http.limit", `the request's body is larger than ${limit.requestBytes} bytes`);
+    given = { chunks: [request.body.slice()], closed: true };
+  }
+
+  const port = await readyWorker(worker);
+  const typed = (code, message) => Object.assign(new Error(message), { code });
+  let resolveHead, rejectHead, resolveDone;
+  const head = new Promise((resolve, reject) => { resolveHead = resolve; rejectHead = reject; });
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+  let controller = null;
+  let headed = false;
+  let settled = false;
+  const timers = [];
+  const end = async (error = null) => {
+    if (settled) return;
+    settled = true;
+    for (const timer of timers) clearTimeout(timer);
+    await port.end();
+    if (!headed) rejectHead(error ?? typed("http.no-response", "the component returned without setting a response"));
+    else if (error) { try { controller.error(error); } catch { /* closed */ } }
+    else { try { controller.close(); } catch { /* closed */ } }
+    resolveDone();
+  };
+  const body = new ReadableStream({ start: (c) => { controller = c; }, cancel: () => end() });
+  timers.push(setTimeout(() => end(typed("engine.time", `the component set no response in ${limit.headMs} ms; it was ended`)), limit.headMs));
+  timers.push(setTimeout(() => end(typed("engine.time", `the response did not end in ${limit.totalMs} ms; it was ended`)), limit.totalMs));
+
+  port.onmessage = (message) => {
+    if (settled) return;
+    if (message.output !== undefined) onOutput?.(message.output, new Uint8Array(message.bytes));
+    else if (message.head) {
+      if (message.head.error) { end(typed("http.error", `the component answered the error ${message.head.error}`)); return; }
+      headed = true;
+      clearTimeout(timers[0]);
+      resolveHead({ status: message.head.status, headers: message.head.headers, body, done });
+    } else if (message.body) controller.enqueue(new Uint8Array(message.body));
+    else if (message.finished) end();
+    else if (message.aborted) end(typed(message.aborted.code, message.aborted.message));
+    else if (message.handled) end(headed ? typed("http.body", "the component returned before finishing the response's body") : null);
+    else if (message.failed) end(typed(message.failed.code, message.failed.message));
+  };
+  port.onerror = (error) => end(typed("engine.trap", `the handler's worker failed: ${error?.message ?? error}`));
+
+  port.post({
+    job: "serve",
+    program: { js: prepared.program.js, modules: prepared.program.modules.map(([name, bytes]) => [name, bytes.slice()]), imports: [...prepared.program.imports] },
+    linked: prepared.linked,
+    request: { method: request.method ?? "GET", pathWithQuery: request.pathWithQuery ?? "/", scheme: request.scheme ?? null, authority: request.authority ?? null, headers: request.headers ?? [] },
+    body: given, limit: limit.responseBytes, jspi,
+  });
+
+  if (streamed) (async () => {
+    let held = 0;
+    const reader = streamed.getReader();
+    try {
+      for (;;) {
+        const { done: over, value } = await reader.read();
+        if (over || settled) break;
+        held += value.length;
+        if (held > limit.requestBytes) { reader.cancel().catch(() => {}); end(typed("http.limit", `the request's body is larger than ${limit.requestBytes} bytes`)); return; }
+        const copy = value.slice();
+        port.post({ input: copy }, [copy.buffer]);
+      }
+      if (!settled) port.post({ end: true });
+    } catch (error) { end(typed("http.request", `the request's body failed: ${error?.message ?? error}`)); }
+  })();
+  return head;
 }

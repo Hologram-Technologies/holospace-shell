@@ -1,0 +1,20 @@
+{
+ "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+ "target": "wasm32-wasip2",
+ "crates": {
+  "wasip2": "1.0.4+wasi-0.2.12",
+  "wit-bindgen": "0.57.1",
+  "bitflags": "2.13.1"
+ },
+ "command": "cargo build --release --locked --target wasm32-wasip2 [--features two]",
+ "components": {
+  "one.wasm": {
+   "blake3": "blake3:b4411cad7aceb84d4e89086b72fb9a34a950d614d9f69e313648148d81b3ea8d",
+   "size": 100267
+  },
+  "two.wasm": {
+   "blake3": "blake3:af9ce3870298da39f8b2d7d627fcc9f9822a1153338f98f2c6006551ec4a9357",
+   "size": 100267
+  }
+ }
+}
