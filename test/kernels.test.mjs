@@ -57,6 +57,14 @@ test("the kernel is refused unless its bytes are the pinned, verified ones", asy
   await assert.rejects(openKernels({ holoBytes: altered, pin: await sha256(altered) }));
 });
 
+// The release check a visit relies on: a page that opens the pinned bytes takes kernel.json's vector count
+// instead of replaying the vectors (holospace.mjs). This replays them all, under this build, on every run.
+test("the pinned kernel passes exactly as many of its own vectors as its pin records", async () => {
+  assert.ok(Number.isSafeInteger(pinned.vectors) && pinned.vectors > 0, `kernel.json records ${pinned.vectors} vectors`);
+  const opened = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
+  assert.equal(opened.vectors, pinned.vectors);
+});
+
 test("a kernel decision is within the 1 ms budget", async () => {
   const started = performance.now();
   for (let i = 0; i < 500; i++) await kernels.launchVerdict.decide("intact match consistent passed absent");

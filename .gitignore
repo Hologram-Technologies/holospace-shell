@@ -3,11 +3,17 @@ corpus/
 precache.json
 worker.bundle.mjs
 holospace.bundle.mjs
+space.bundle.mjs
 store-worker.bundle.mjs
 session-worker.bundle.mjs
+wasi-worker.bundle.mjs
+wasi-jco.bundle.mjs
+wasi/jco/
+fixtures/wasi/target/
 library.json
 machine/cache/
 machine/dist/
 spike/v64/cache/
 frame/source/node_modules/
 frame/published/
+hash/target/

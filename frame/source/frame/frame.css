@@ -373,6 +373,8 @@ svg.gh, svg.fill { fill: currentColor; stroke: none; }
 .trust-badge svg { width: 1.25rem; height: 1.25rem; }
 .trust-sub { color: var(--muted-foreground); }
 
+/* What the app runs in, at the foot of the panel: small and quiet, under the checks. */
+.trust-runtime { margin: var(--space-2) 0 0; color: var(--muted-foreground); font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
 /* The checks: a mark in its state's colour, the check's name, what it found. */
 .checks { margin: 0; padding: var(--space-2) 0; list-style: none; }
 
@@ -420,6 +422,40 @@ svg.gh, svg.fill { fill: currentColor; stroke: none; }
 @keyframes spin { to { transform: rotate(1turn); } }
 /* Immersive keeps the chrome as it is: the photo is the app's, drawn inside
  * the window only (the frame publishes the window's edges; see watchWindow). */
+
+/* A suggestion's mark (frame.mjs, markFor): the app's glyph, or its initials, in white on a tile shaded in the
+ * app's own hue, lit from the top left, with a hairline of light inside its edge and a soft contact shadow, the way
+ * a well-made app icon reads at 24 px. Every value is relative to the hue, so each app keeps one colour. */
+.opt-icon .opt-mark {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.4375rem;
+  background: linear-gradient(145deg, oklch(0.66 0.13 var(--tile-hue, 250)), oklch(0.5 0.14 calc(var(--tile-hue, 250) + 22)));
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.16), inset 0 1px 0 oklch(1 0 0 / 0.22), 0 1px 2px oklch(0 0 0 / 0.18);
+  color: oklch(1 0 0);
+}
+:host([dark]) .opt-icon .opt-mark {
+  background: linear-gradient(145deg, oklch(0.6 0.12 var(--tile-hue, 250)), oklch(0.44 0.12 calc(var(--tile-hue, 250) + 22)));
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.12), inset 0 1px 0 oklch(1 0 0 / 0.16), 0 1px 2px oklch(0 0 0 / 0.4);
+}
+.opt-icon .opt-mark svg {
+  width: 0.9375rem;
+  height: 0.9375rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.opt-icon .opt-mark.initials {
+  font-family: var(--font-display);
+  font-size: 0.625rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
 
 /* Read by screen readers, not shown. */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

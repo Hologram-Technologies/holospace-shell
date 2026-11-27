@@ -304,7 +304,7 @@ const ready = (async () => {
   const pinned = await json("./kernels/kernel.json");
   const holoBytes = await bytesOf(`./${pinned.holo}`);
   timings.fetched = Math.round(performance.now());
-  kernels = await openKernels({ holoBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null });
+  kernels = await openKernels({ holoBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null, vectors: pinned.vectors ?? null });
   timings.kernels = Math.round(performance.now());
   store = openStore(await bestBacking(), kernels);
   host = createHost(kernels, { store });

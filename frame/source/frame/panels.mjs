@@ -352,6 +352,8 @@ export function panel(frame, core) {
 // id's log with Prism id's own verifyAction, here and for anyone the app
 // shows a signature to. A failed check is an IdentityError naming which.
 const SESSION_ACTION = "prism/session/1";
+// The name of an app a page hosts: an https origin under holospace.invalid (a reserved name, RFC 6761), so it is never a real site.
+const HOSTED = /^https:\/\/[a-z0-9-]{1,63}\.holospace\.invalid$/;
 const MAX_SESSION_MS = 8 * 24 * 60 * 60 * 1000;
 const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -596,6 +598,11 @@ const KIND_LABEL = { browser: "Browser", native: "App", mobile: "Phone", embedde
 const glyph = (d, cls = "") => `<svg class="glyph ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${d}</svg>`;
 const [USER, LOCK, COPY, SHIELD, CHEVRON, CHECK, BACK] = ['<circle cx="12" cy="12" r="10"/><circle cx="12" cy="10" r="4"/><path d="M18 20a6 6 0 0 0-12 0"/>', '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>', '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>', '<path d="m9 18 6-6-6-6"/>', '<path d="M20 6 9 17l-5-5"/>', '<path d="m15 18-6-6 6-6"/>'];
 const [LAPTOP, PLUS, LOGIN, USERS, BUOY, HEART, KEY] = ['<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>', '<path d="M5 12h14M12 5v14"/>', '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"/>', '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>', '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m4.93 4.93 4.24 4.24m5.66 0 4.24-4.24m-4.24 9.9 4.24 4.24m-9.9-4.24-4.24 4.24"/>', '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>', '<path d="M2.59 17.41A2 2 0 0 0 2 18.83V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.17a2 2 0 0 0 1.41-.59l.82-.81a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5"/>'];
+// Lucide's id-card and share-2: the visitor's details, and what each app may see of them.
+const [IDCARD, SHARED] = ['<path d="M16 10h2M16 14h2"/><path d="M6.17 15a3 3 0 0 1 5.66 0"/><circle cx="9" cy="11" r="2"/><rect x="2" y="5" width="20" height="14" rx="2"/>', '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/>'];
+// The details a Prism ID may hold, each optional: the key an app asks by, and the words the visitor reads.
+const DETAILS = [["name", "Name", "text", "name"], ["birthDate", "Date of birth", "date", "bday"], ["address", "Address", "text", "street-address"], ["email", "Email", "email", "email"], ["phone", "Phone", "tel", "tel"]];
+const DETAIL = Object.fromEntries(DETAILS.map(([key, label]) => [key, label]));
 // One choice: what it does, and in a line, why you would want it.
 const row = (id, icon, what, why, hidden = false) => `<button id="account-${id}" class="row" type="button"${hidden ? " hidden" : ""}>${glyph(icon)}<span><b>${what}</b><small>${why}</small></span>${glyph(CHEVRON, "chevron")}</button>`;
 
@@ -606,6 +613,9 @@ const ACCOUNT_PANEL = `
 <div id="account-view-held" class="account-in" hidden>
   <div class="account-card">${glyph(USER, "account-avatar")}<span class="account-who"><code id="account-id"></code><small>${glyph(LOCK)}<span id="account-held"></span></small></span><button id="account-copy" class="account-icon" type="button" aria-label="Copy your Prism ID" title="Copy">${glyph(COPY)}</button></div>
   <div id="account-kit" class="account-kit" hidden>${glyph(SHIELD)}<span><b>Save your recovery kit</b><small>If you lose every device, it brings your ID back. Whoever holds it can take your ID, so keep it offline.</small><button id="account-kit-save" class="primary" type="button">Save recovery kit</button></span></div>
+  <p class="account-group">You</p>
+  ${row("details", IDCARD, "Your details", "Name, birthday, address: private until you share them")}
+  ${row("shared", SHARED, "Shared with apps", "What each app may see, and stop it", true)}
   <p class="account-group">Devices</p>
   ${row("devices", LAPTOP, "Your devices", "See where your ID is, or remove a device")}
   ${row("link", PLUS, "Add a device", "A phone, a computer or another Prism app")}
@@ -656,6 +666,19 @@ const ACCOUNT_PANEL = `
     <button id="account-help-release" class="primary" type="button">Release my share</button>
   </div>
 </div>
+<div id="account-view-details" class="account-in" hidden>
+  ${DETAILS.map(([key, label, type, auto]) => `<label>${label} <input id="account-d-${key}" type="${type}" autocomplete="${auto}" /></label>`).join("\n  ")}
+  <button id="account-d-save" class="primary" type="button">Save</button>
+</div>
+<div id="account-view-shared" class="account-in" hidden>
+  <ul id="account-shared-list" class="account-devices"></ul>
+</div>
+<div id="account-view-request" class="account-in" hidden>
+  <p id="account-request-why"></p>
+  <div id="account-request-fields" class="account-in"></div>
+  <button id="account-request-share" class="primary" type="button">Share</button>
+  <button id="account-request-no" class="text" type="button">Don't share</button>
+</div>
 <div id="account-view-devices" class="account-in" hidden>
   <ul id="account-device-list" class="account-devices"></ul>
 </div>
@@ -672,6 +695,9 @@ const TITLES = {
   guard: ["Add a guardian", "Your new kit then needs them too, so a lost or copied kit alone cannot bring your ID back."],
   guardian: ["Be someone's guardian", ""],
   help: ["Help someone recover", ""],
+  details: ["Your details", "Private, sealed to your Prism ID on your devices. An app sees one only if you share it."],
+  shared: ["Shared with apps", "Stop an app, and it asks again the next time it needs something."],
+  request: ["", "Only what you tick is shared. You can stop it at any time in Prism ID."],
 };
 
 // The account panel, drawn in the frame. Every step is stitch's Prism id
@@ -689,6 +715,8 @@ export function accounts(frame, core) {
   let guarding = [];
   let guarded = false;
   let working = false;
+  let mine = null; // the visitor's details and what each app may see of them: { at, fields, grants }, kept sealed to the id
+  let asking = null; // an app's request the panel is showing: { app, title, keys, done }
 
   const say = (words) => {
     frame.$("bar-status").textContent = words;
@@ -700,17 +728,18 @@ export function accounts(frame, core) {
   };
   function paint() {
     core.paint();
-    for (const name of ["held", "offer", "join", "recover", "devices", "guard", "guardian", "help"]) $(`view-${name}`).hidden = name !== view;
-    const [title, sub] = TITLES[view];
+    for (const name of ["held", "offer", "join", "recover", "devices", "guard", "guardian", "help", "details", "shared", "request"]) $(`view-${name}`).hidden = name !== view;
+    const [title, sub] = view === "request" ? [asking ? `Share with ${asking.title}?` : "", TITLES.request[1]] : TITLES[view];
     $("title").textContent = title;
     $("sub").textContent = sub;
     $("sub").hidden = !sub;
     $("kit").hidden = !kit;
-    for (const name of ["link", "devices", "guardian"]) $(name).hidden = !held;
+    for (const name of ["link", "devices", "guardian", "details"]) $(name).hidden = !held;
+    $("shared").hidden = !held || !Object.keys(mine?.grants ?? {}).length;
     // A kit of one paper share can gain a guardian; one that has one cannot change it without them.
     $("guard").hidden = !held || guarded;
     $("help").hidden = !held || !guarding.length;
-    $("back").hidden = view === "held";
+    $("back").hidden = view === "held" || view === "request";   // a request is answered, Share or Don't share, never left
     $("id").textContent = held ? short(held.prism) : "Making your Prism ID";
     $("id").title = held?.prism ?? "";
     $("held").textContent = working ? "Your ID and your work, sealed on your devices" : "Held only on your devices";
@@ -1152,8 +1181,190 @@ export function accounts(frame, core) {
     const stop = bus(Prism).subscribe(topic, (bytes) => Prism.openPrivate(held, parse(bytes)).then(listen, () => {}));
     return { send: async (value) => bus(Prism).publish(topic, json((await Prism.sealPrivate(held, value)).sealed)), stop };
   };
+  // A hosted app's session. A page that runs other apps (Prism Foundry, through a holospace) signs for
+  // them with the visitor's one Prism ID, but never as itself: each app gets a session of its own, its own
+  // key and its own audience, named https://<name>.holospace.invalid, a name no real site can have. The
+  // host names the app; this page cannot mint a session for a real origin, its own included. The session
+  // is kept for the id and the app, and made again a day before it expires or when the id changes.
+  const hostedSessions = new Map();
+  const hostedSession = async (app) => {
+    if (typeof app !== "string" || !HOSTED.test(app)) deny("app", "Only a hosted app's name gets a session");
+    const Prism = await prismId();
+    await quietly();
+    if (!held) deny("unsupported", "There is no Prism ID here yet");
+    const name = `hosted ${held.prism} ${app}`;
+    let saved = hostedSessions.get(name) ?? (await store("readonly", (s) => s.get(name)));
+    if (!saved?.delegation?.envelope || saved.expires <= Date.now() + 864e5) {
+      const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+      const sessionKey = b64u(await crypto.subtle.exportKey("raw", keys.publicKey));
+      const expires = Date.now() + SESSION_DAYS * 864e5;
+      const envelope = await Prism.signAction(held, SESSION_ACTION, { sessionKey, expires }, { now: Date.now(), audience: app });
+      const delegation = { app, envelope, records: [...held.log.values()] };
+      saved = { ...(await verifySession(delegation, { hear: false })), delegation, privateKey: keys.privateKey };
+      await store("readwrite", (s) => s.put(saved, name));
+    }
+    hostedSessions.set(name, saved);
+    return saved;
+  };
+  // What a hosted app is given: its account, and data signed with its own session key. Never the key.
+  const hosted = async (app, data) => {
+    const saved = await hostedSession(app);
+    const account = { id: saved.account, key: saved.key, expires: saved.expires };
+    if (data === undefined) return { account, delegation: saved.delegation };
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, saved.privateKey, data);
+    return { account, signature: b64u(signature), delegation: saved.delegation };
+  };
+  // A hosted app's workspace key: 32 bytes of its own, derived one way from this page's workspace key
+  // (HKDF-SHA-256, named by the app), so the app seals what it keeps to the visitor's Prism ID without ever
+  // holding this page's key, and every device of the id derives the same. It is never replaced from here.
+  const hostedWorkspace = async (app) => {
+    if (typeof app !== "string" || !HOSTED.test(app)) deny("app", "Only a hosted app's name gets a workspace key");
+    const base = await crypto.subtle.importKey("raw", await workspace(), "HKDF", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new TextEncoder().encode("prism/hosted-workspace/1"), info: new TextEncoder().encode(app) }, base, 256);
+    return new Uint8Array(bits);
+  };
+  // ---- The visitor's details. One record per Prism ID, { at, fields, grants }, sealed under the id's private boundary key and
+  // kept with the device, so only a device of the id opens it. Every change is published, sealed, on a topic only the id's devices
+  // derive (appTopic, named prism:details, which no app origin can be), and each device takes the newest record it hears; on
+  // loading it publishes what it holds, so a device that was away longer than the relay keeps messages (30 minutes) catches up
+  // from any other that is open. grants[app] is { title, shared, refused, at }: what that app may see, and what was refused it.
+  const detailsTopic = (Prism) => appTopic(Prism, held, "prism:details");
+  const sealDetails = async (Prism, value) => ({ prism: held.prism, sealed: (await Prism.sealPrivate(held, value)).sealed });
+  const openDetails = async (Prism, kept) => (kept?.prism === held.prism ? Prism.openPrivate(held, kept.sealed).catch(() => null) : null);
+  let listening = null;
+  const loadDetails = async (Prism) => {
+    if (mine?.prism === held.prism) return mine;
+    let best = await openDetails(Prism, await deviceStore("readonly", (s) => s.get("details")).catch(() => null));
+    const topic = await detailsTopic(Prism);
+    for (const bytes of await bus(Prism).retained(topic).catch(() => [])) {
+      const heard = await openDetails(Prism, { prism: held.prism, sealed: parse(bytes) }).catch(() => null);
+      if (heard?.at > (best?.at ?? 0)) best = heard;
+    }
+    mine = { prism: held.prism, at: 0, fields: {}, grants: {}, ...best };
+    if (best) {
+      const kept = await sealDetails(Prism, best);
+      await deviceStore("readwrite", (s) => s.put(kept, "details"));
+      await bus(Prism).publish(topic, json(kept.sealed)).catch(() => {});
+    }
+    listening ??= bus(Prism).subscribe(topic, (bytes) => openDetails(Prism, { prism: held.prism, sealed: parse(bytes) }).then(async (heard) => {
+      if (!(heard?.at > (mine?.at ?? 0))) return;
+      mine = { prism: held.prism, ...heard };
+      await deviceStore("readwrite", (s) => s.put({ prism: held.prism, sealed: parse(bytes) }, "details")).catch(() => {});
+      paint();
+    }, () => {}));
+    return mine;
+  };
+  const keepDetails = async (Prism, next) => {
+    mine = { prism: held.prism, ...next, at: Math.max(Date.now(), (mine?.at ?? 0) + 1) };
+    const { prism, ...value } = mine;
+    const kept = await sealDetails(Prism, value);
+    await deviceStore("readwrite", (s) => s.put(kept, "details"));
+    await bus(Prism).publish(await detailsTopic(Prism), json(kept.sealed)).catch(() => {});
+    paint();
+  };
+  const clean = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([key, value]) => DETAIL[key] && typeof value === "string" && value.trim() && value.length <= 400).map(([key, value]) => [key, value.trim()]));
+  // The page's own details, for this page alone (no app is in between).
+  const details = async () => {
+    const Prism = await prismId();
+    await quietly();
+    if (!held) deny("unsupported", "There is no Prism ID here yet");
+    return { ...(await loadDetails(Prism)).fields };
+  };
+  const setDetails = async (fields) => {
+    const Prism = await prismId();
+    await quietly();
+    if (!held) deny("unsupported", "There is no Prism ID here yet");
+    await loadDetails(Prism);
+    await keepDetails(Prism, { ...mine, fields: { ...mine.fields, ...clean(fields) } });
+  };
+  // A hosted app asks for some details. What it was granted before is given at once; anything not yet decided is put to the
+  // visitor in the panel, who ticks what to share (and may fill in a detail there and then), or shares nothing. Closing the panel
+  // decides nothing. The app gets only shared details that are filled in: { name: "…" }, never the rest.
+  const hostedDetails = async (app, title, keys, why) => {
+    if (typeof app !== "string" || !HOSTED.test(app)) deny("app", "Only a hosted app may ask for details");
+    keys = [...new Set((Array.isArray(keys) ? keys : []).filter((key) => DETAIL[key]))];
+    title = String(title ?? "").trim().slice(0, 60) || "An app";
+    const Prism = await prismId();
+    await quietly();
+    if (!held) deny("unsupported", "There is no Prism ID here yet");
+    await loadDetails(Prism);
+    const given = () => { const grant = mine.grants[app]; return Object.fromEntries(keys.filter((key) => grant?.shared.includes(key) && mine.fields[key]).map((key) => [key, mine.fields[key]])); };
+    const grant = mine.grants[app];
+    if (!keys.length || keys.every((key) => grant?.shared.includes(key) || grant?.refused.includes(key))) return given();
+    if (asking) asking.done(null);
+    const answer = await new Promise((done) => {
+      asking = { app, title, keys, done };
+      $("request-why").textContent = `${title} asks for your ${keys.map((key) => DETAIL[key].toLowerCase()).join(", ")}.${why ? " " + String(why).slice(0, 200) : ""}`;
+      $("request-fields").replaceChildren(...keys.map((key) => {
+        const [, label, type, auto] = DETAILS.find(([k]) => k === key);
+        const line = Object.assign(document.createElement("label"), { className: "account-share" });
+        const tick = Object.assign(document.createElement("input"), { type: "checkbox", checked: true });
+        tick.dataset.key = key;
+        const value = Object.assign(document.createElement("input"), { type, autocomplete: auto, value: mine.fields[key] ?? "", placeholder: label });
+        value.dataset.value = key;
+        line.append(tick, ` ${label}`, value);
+        return line;
+      }));
+      if (!panel.matches(":popover-open")) panel.showPopover();
+      show("request");
+    });
+    asking = null;
+    if (panel.matches(":popover-open") && view === "request") panel.hidePopover();
+    if (!answer) return given();
+    await keepDetails(Prism, {
+      ...mine,
+      fields: { ...mine.fields, ...clean(answer.fields) },
+      grants: { ...mine.grants, [app]: { title, at: Date.now(), shared: [...new Set([...(grant?.shared ?? []).filter((key) => !answer.refused.includes(key)), ...answer.shared])], refused: [...new Set([...(grant?.refused ?? []).filter((key) => !answer.shared.includes(key)), ...answer.refused])] } },
+    });
+    return given();
+  };
+  const answer = (share) => {
+    if (!asking) return;
+    const ticks = [...$("request-fields").querySelectorAll("input[data-key]")];
+    const fields = Object.fromEntries([...$("request-fields").querySelectorAll("input[data-value]")].map((input) => [input.dataset.value, input.value]));
+    const shared = share ? ticks.filter((tick) => tick.checked && fields[tick.dataset.key]?.trim()).map((tick) => tick.dataset.key) : [];
+    asking.done({ fields: share ? fields : {}, shared, refused: asking.keys.filter((key) => !shared.includes(key)) });
+  };
+  $("request-share").addEventListener("click", () => answer(true));
+  $("request-no").addEventListener("click", () => answer(false));
+  panel.addEventListener("toggle", (event) => { if (event.newState === "closed" && asking) asking.done(null); });
+  $("details").addEventListener("click", () =>
+    run(async (Prism) => {
+      await loadDetails(Prism);
+      for (const [key] of DETAILS) $(`d-${key}`).value = mine.fields[key] ?? "";
+      show("details");
+      $("d-name").focus();
+    }),
+  );
+  $("d-save").addEventListener("click", () =>
+    run(async (Prism) => {
+      await loadDetails(Prism);
+      const fields = Object.fromEntries(DETAILS.map(([key]) => [key, $(`d-${key}`).value]));
+      await keepDetails(Prism, { ...mine, fields: clean(fields) });
+      say("Saved to your Prism ID");
+      show("held");
+    }),
+  );
+  const listShared = () =>
+    $("shared-list").replaceChildren(...Object.entries(mine?.grants ?? {}).map(([app, grant]) => {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.append(grant.title, " ", Object.assign(document.createElement("small"), { textContent: grant.shared.length ? grant.shared.map((key) => DETAIL[key]).join(", ") : "Nothing shared" }));
+      const stop = Object.assign(document.createElement("button"), { type: "button", className: "text", textContent: "Stop" });
+      stop.addEventListener("click", () =>
+        run(async (Prism) => {
+          const { [app]: gone, ...grants } = mine.grants;
+          await keepDetails(Prism, { ...mine, grants });
+          listShared();
+          if (!Object.keys(grants).length) show("held");
+        }),
+      );
+      item.append(label, stop);
+      return item;
+    }));
+  $("shared").addEventListener("click", () => run(async (Prism) => (await loadDetails(Prism), listShared(), show("shared"))));
   reach();
-  return { reach, workspace, channel };
+  return { reach, workspace, channel, hosted, hostedWorkspace, details, setDetails, hostedDetails };
 }
 
 // The theme panel's contents, which the frame puts in its empty panel.

@@ -4,8 +4,10 @@
 //   node frame/build.mjs        writes frame/published/: current.json, <sha256>/prism-frame.mjs,
 //                               <sha256>/prism-panels.mjs, <sha256>/prism-id.mjs and backdrops/
 //
-// The sources are UOR-Foundation/template's frame at the commit SOURCE.md names, byte for byte, except
-// frame.mjs, which adds two attributes for a page that hosts apps (ide="here" and open). Terser is the
+// The sources in frame/source/ are the frame's home since template/2 left it (UOR-Foundation/template's last frame is
+// cb45b67), recorded by frame/source/frame.lock. Beyond the template's: frame.mjs adds two attributes for a page that
+// hosts apps (ide="here" and open) and draws each suggestion's mark from what the app is called, frame.css styles that
+// mark, and the Prism ID signs a hosted app's own session (sessionFor, signFor). Terser is the
 // version the template pins, so the same sources always give the same bytes. The frame fetches its
 // panels from where it is published: this site's frame/published/, or PRISM_FRAME_HOST for a test.
 import { execFileSync } from "node:child_process";

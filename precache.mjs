@@ -15,7 +15,7 @@ const TREES = ["kernels", "vendor/xterm"];
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is
 // answered only from a whole release. The store's worker is started by address, so it is named here.
-const HOST_PAGE = ["space.html", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
+const HOST_PAGE = ["space.html", "space.bundle.mjs", "space.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
 // The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
 // immersive photos are fetched only when that theme is chosen, and are not kept ahead.
@@ -54,9 +54,17 @@ export async function listed() {
 export async function precache() {
   const files = await listed();
   const hash = createHash("sha256");
-  for (const file of files) hash.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
+  // The SHA-256 of each file, by the name it is kept under: a later release copies from a held one
+  // every file whose bytes have not changed, and fetches only the rest.
+  const sums = {};
   // "./" is the page under the name a visitor navigates to.
-  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)] };
+  const name = (file) => (file === "index.html" ? "./" : `./${file}`);
+  for (const file of files) {
+    const bytes = await readFile(join(root, file));
+    hash.update(file).update("\0").update(bytes).update("\0");
+    sums[name(file)] = createHash("sha256").update(bytes).digest("hex");
+  }
+  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)], sums };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

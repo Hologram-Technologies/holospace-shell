@@ -27,6 +27,8 @@
   html.ide-open #ide { height: 100%; border: 0; border-radius: 0; }
   html.ide-open body { overflow: hidden; }
   html:not(.ide-open) #ide-mount { display: none; }
+  /* Warmed (asked for before it is shown): the IDE boots out of sight, at full size, so the press that shows it is instant. */
+  html.ide-warm:not(.ide-open) #ide-mount:not([hidden]) { display: block; position: fixed; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
   /* The machines an app offers, one button each: its name, and a line on what it is. */
   #machines h2 { font-family: var(--font-display); letter-spacing: var(--tracking-display); margin: 0 0 1rem; }
   #machine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
@@ -57,7 +59,34 @@
   /* Framed (frame/): the bar is the header. The app's name and Edit stay in the page for assistive technology and
      scripts, out of sight; the page sits in the frame's window, under the bar. */
   html.framed main { padding-top: calc(var(--prism-window-top, 4rem) + 1rem); }
+  /* Embedded (space.mjs, #embed=1): the host draws the bar, so there is none here. The app fills the whole page, edge
+     to edge, and the host's window gives the corners. The holospace paints no ground of its own in any theme: the
+     host's window, as its theme draws it (light, dark or immersive's photo), is always what shows behind the app.
+     Its colour scheme is normal, as the host's frame must be too (the contract is in space.mjs): a browser paints an
+     opaque ground behind a framed page whose scheme differs from its frame's. The theme still sets the text colours. */
+  html.framed.embedded, html.framed.embedded.dark { color-scheme: normal; }
+  html.embedded, html.embedded body { background: transparent; }
+  html.embedded #mount:not([hidden]) { inset: 0; border-radius: 0; background: transparent; }
+  /* Embedded there is no bar above it: the IDE takes the whole window the host gives. */
+  html.embedded.ide-open #ide-mount:not([hidden]) { inset: 0; }
+  /* The same rule one frame down: the app's page declares the theme's scheme (light, or dark for dark and immersive),
+     so the app's frame is given that scheme, and an app that draws itself for immersive shows the host's photo. */
+  html.embedded.dark #view { color-scheme: dark; }
+  html.embedded:not(.dark) #view { color-scheme: light; }
+  html.embedded main { padding-top: 1rem; }
   html.framed header { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* Last, so it holds over the framed and embedded rules above. Open in a window wide enough, as vscode.dev with its preview beside the editor: the IDE at the left and the running
+     app at the right, live, each IDE build shown there as it is proved; the divider between them moves, and is kept. */
+  #split { display: none; }
+  @media (min-width: 900px) {
+    html.framed.ide-open #ide-mount:not([hidden]) { right: var(--preview, 42%); }
+    html.framed.ide-open #mount:not([hidden]) { left: calc(100% - var(--preview, 42%)); border-radius: 0; z-index: 4; }
+    html.framed.ide-open #split { display: block; position: fixed; top: var(--prism-window-top, 3.5rem); bottom: 0; right: calc(var(--preview, 42%) - 3px); width: 6px; z-index: 6; cursor: col-resize; touch-action: none; }
+    html.framed.embedded.ide-open #split { top: 0; }
+    html.framed.ide-open #split::after { content: ""; position: absolute; inset: 0 2px; background: color-mix(in srgb, var(--foreground) 12%, transparent); transition: background-color 0.15s; }
+    html.framed.ide-open #split:is(:hover, :focus-visible, .moving)::after { background: color-mix(in srgb, var(--foreground) 35%, transparent); }
+    html.splitting iframe { pointer-events: none; }
+  }
 </style>
 </head>
 <body>
@@ -85,13 +114,15 @@
     <canvas id="screen" title="The machine's display: click it to type into it"></canvas>
   </section>
   <section id="mount" hidden aria-label="The app">
-    <iframe id="view" sandbox="allow-scripts allow-forms" title="The app" referrerpolicy="no-referrer"></iframe>
+    <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
   <output id="ide-state" aria-live="polite"></output>
+  <div id="split" role="separator" aria-orientation="vertical" aria-label="Between the IDE and the app's preview" tabindex="0"></div>
   <section id="ide-mount" hidden aria-label="The IDE, on this app">
     <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
   </section>
 </main>
-<script type="module" src="./space.mjs"></script>
+<!-- The page as one module (bundle.mjs). A checkout that has not built it runs space.mjs and its imports as they are. -->
+<script type="module">import("./space.bundle.mjs").catch((error) => (error instanceof TypeError && /module|fetch/i.test(error.message) ? import("./space.mjs") : Promise.reject(error)));</script>
 </body>
 </html>

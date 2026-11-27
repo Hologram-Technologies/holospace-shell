@@ -2,7 +2,7 @@
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
 import { workspaceProvider } from "./workspace.mjs";
-import { serveIntents, viewDocument } from "./view.mjs";
+import { appStore, serveIntents, serveStore, viewDocument } from "./view.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
@@ -111,15 +111,20 @@ async function open(source) {
   $("ask").hidden = !runs;
   showSpace(opened.holospace);
   if (verified && opened.view) {
-    // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
+    // The View runs in a sandboxed frame; its requests to the app are answered here, by the verified app, and its
+    // store is kept here under the app's own label.
     try {
       const frame = $("view");
-      stopServing = serveIntents(frame, async (payload) => {
+      const kept = appStore(opened.label);
+      const local = await kept.entries("local").catch(() => ({}));
+      const stopIntents = serveIntents(frame, async (payload) => {
         window.holospace.intents += 1;
         try { return await call("dispatch", { request: payload }); } finally { refreshSpace(); }
       });
+      const stopStore = serveStore(frame, kept);
+      stopServing = () => { stopIntents(); stopStore(); };
       frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
-      frame.srcdoc = viewDocument(opened.view);
+      frame.srcdoc = viewDocument(opened.view, { local });
       $("mount").hidden = false;
     } catch (error) {
       window.holospace.viewError = error.code ?? error.message;
@@ -219,6 +224,8 @@ let machine = null;
 let machineNext = 0;
 const machineWaiting = new Map();
 const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+  // A suspended machine has no worker (see the suspend below): nothing runs to answer.
+  if (machine === null) return reject(Object.assign(new Error("the machine is not running"), { code: "machine.not-running" }));
   const id = ++machineNext;
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
@@ -473,6 +480,11 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
         if (!screen) print(machinePrompt);
         note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
       }
+      // A suspended machine holds no memory. Its state is in the store, and the emulator's WebAssembly memory
+      // (over a gigabyte at its peak, and never given back while its worker lives) goes with the worker. A
+      // resume starts a new one. Kept alive, it stayed until collected, and in WebKit on a CI runner the next
+      // page's resume or suspend found no memory left and the emulator stopped (`unreachable`).
+      if (life.answer === "paused") stopMachineWorker();
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
       if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false; }
