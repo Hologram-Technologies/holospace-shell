@@ -19,7 +19,7 @@
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
 import { devMode, followDisk, mirroredWorkspace, readProject } from "./dev.mjs";
-import { STORE_LOCK, appStore, emitter, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
+import { STORE_LOCK, appStore, emitter, errorDiagnostics, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
 import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
@@ -130,13 +130,16 @@ new MutationObserver(report).observe(frame, { attributes: true, attributeFilter:
 
 // What this holospace decided, told after it is decided and never before (events.mjs): "ready" { label, name } when
 // the app opened verified and runs, "replace" { from, to, carried } when a build proved here replaced it, "kept"
-// { label, reason, why? } when a build was refused, "error" { code, message, label? } when something failed that is
-// not a decision, and "view-error" { kind, message, stack?, path } for the View's own errors (view.mjs). Each is told
+// { label, reason, why?, diagnostics } when a build was refused, "error" { code, message, label?, diagnostics } when
+// something failed that is not a decision, and "view-error" { kind, message, stack?, path } for the View's own errors (view.mjs). Each is told
 // once, in order, to window.holospace.on(type, listener), kept in window.holospace.events, and, embedded, posted to
 // the host as { holospaceEvent: event }. Nothing a listener or the host does changes what was decided.
+// Each diagnostic is { code, message, severity, source: { path, start: { line, column }, end } | null }: where in the
+// model's source a refusal applies, when the holo carries that (diagnostics.mjs); an error with none of its own has one.
 const events = emitter();
 state.on = events.on;
 function tell(type, detail) {
+  if (type === "error" && !detail.diagnostics) detail = { ...detail, diagnostics: errorDiagnostics(detail.code, detail.message) };
   const event = events.emit(type, detail);
   state.events.push(event);
   if (embedded) window.parent.postMessage({ holospaceEvent: event }, "*");
@@ -284,7 +287,7 @@ async function begin() {
   frame.setAttribute("verdict", opened.verdict === "verified" ? "good" : "bad");
   runtimeSaid();
   if (opened.verdict !== "verified") {
-    tell("error", { code: `holo.${opened.verdict}`, message: $("verdict").textContent, label: address });
+    tell("error", { code: `holo.${opened.verdict}`, message: $("verdict").textContent, label: address, diagnostics: opened.diagnostics ?? undefined });
     return;
   }
   const space = await h.app({ address });
@@ -400,13 +403,13 @@ async function begin() {
     const from = running.label;
     let judgedApp;
     try { judgedApp = await h.open(copy); } catch (error) {
-      tell("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label });
+      tell("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label, diagnostics: errorDiagnostics(error?.code ?? "replace.failed", String(error?.message ?? error), error?.diagnostics) });
       throw error;
     }
     const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
     let result;
-    if (judgedApp.verdict !== "verified") result = { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
-    else if (judgedApp.proved !== true) result = { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+    if (judgedApp.verdict !== "verified") result = { replaced: false, reason: `holo.${judgedApp.verdict}`, judged, diagnostics: judgedApp.diagnostics };
+    else if (judgedApp.proved !== true) result = { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}), diagnostics: judgedApp.reproved ? judgedApp.diagnostics : errorDiagnostics("proof.unjudged", "no re-prover was given, so the proof record was not judged") };
     else if (!container) {
       // A holo older than v5 ran in this page, not as a container (above). A build that verifies and is proved here
       // is a holo a container takes, so it starts as this app's first container and answers from now on, as a
@@ -425,7 +428,7 @@ async function begin() {
         running = { label: container.label, app: judgedApp };
         say("run-state", "It runs as a container: its own worker, held to the holospace's limits.");
         say("container", `Replaced by the build ${container.label.slice(0, 19)}…, proved here; it now runs as a container${reset ? `, and ${reset}` : ""}.`);
-      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error), diagnostics: errorDiagnostics(error?.code ?? "replace.failed", String(error?.message ?? error), error?.diagnostics) }; }
     } else {
       try {
         const swapped = await container.replace(copy, judgedApp);
@@ -433,7 +436,7 @@ async function begin() {
         result = { replaced: true, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
         running = { label: swapped.label, app: judgedApp };
         say("container", swapped.reset ? `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here. ${swapped.reset}.` : `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here${swapped.carried ? `, its session carried over ${swapped.carried} steps` : ""}.`);
-      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+      } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error), diagnostics: errorDiagnostics(error?.code ?? "replace.failed", String(error?.message ?? error), error?.diagnostics) }; }
     }
     state.replaced.push(result);
     // The frame names the build that runs now: its address, its name and its own examples, as it named the first.
@@ -444,8 +447,8 @@ async function begin() {
     }
     // Told once the answer is there: one event for the one decision.
     if (result.replaced) tell("replace", { from, to: result.label, carried: result.carried });
-    else if (/^(holo|proof)\./.test(result.reason)) tell("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });
-    else tell("error", { code: result.reason, message: result.why ?? result.reason, label });
+    else if (/^(holo|proof)\./.test(result.reason)) tell("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}), diagnostics: result.diagnostics ?? [] });
+    else tell("error", { code: result.reason, message: result.why ?? result.reason, label, diagnostics: result.diagnostics });
     return result;
   }
 
@@ -535,7 +538,7 @@ async function begin() {
           const tried = await h.open(holoBytes);
           const handle = ++nextRun;
           if (tried.verdict === "verified") runs.set(handle, h.run(tried));
-          return { handle, verdict: tried.verdict, address: tried.address ?? null, name: tried.name ?? null, view: tried.verdict === "verified" && tried.view ? viewFiles(tried.view) : null };
+          return { handle, verdict: tried.verdict, address: tried.address ?? null, name: tried.name ?? null, view: tried.verdict === "verified" && tried.view ? viewFiles(tried.view) : null, diagnostics: tried.diagnostics ?? [] };
         },
         dispatch: async (handle, request) => (await (runs.get(handle) ?? refuse("ide.refused", `no build ${handle} is open for the IDE`)).step(request)).at(-1) ?? "",
         close: async (handle) => { runs.delete(handle); return null; },

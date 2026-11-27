@@ -168,9 +168,14 @@ test("a project's builds tell ready, kept and replace once per decision, in orde
   await project.replace(probe);
   await project.step("ab");
   await project.replace(probe);
+  // Each kept event says why, as diagnostics (diagnostics.mjs): here nothing the holo carries places either.
+  const said = (code, message) => [{ code, message, severity: "error", source: null }];
   assert.deepEqual(heard, [
-    { type: "kept", label, reason: "proof.refused", why: "the kernel refused t" },
-    { type: "kept", label: labelOf(altered), reason: "holo.blocked" },
+    { type: "kept", label, reason: "proof.refused", why: "the kernel refused t", diagnostics: said("proof.refused", "the kernel refused t") },
+    { type: "kept", label: labelOf(altered), reason: "holo.blocked", diagnostics: [
+      ...said("holo.seal", "The holo's seal does not hold over its bytes."), ...said("holo.members", "The holo's members are not the bytes its manifest names."),
+      ...said("holo.provenance", "The holo's provenance does not agree with its manifest."), ...said("signature.unjudged", "The holo's signed statements are unjudged."),
+    ] },
     { type: "ready", label },
     { type: "replace", from: label, to: label, carried: 1 },
   ]);

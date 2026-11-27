@@ -108,7 +108,9 @@ test("a replay in a worker of its own gives the counts a replay here gives, and 
     const holoBytes = await bytes(holo);
     const here = await inspect(holoBytes, { replayer: null });
     const there = await inspect(holoBytes, { replayer: replayInWorker });
-    assert.deepEqual([there.facts.vectors, there.replay], [here.facts.vectors, here.replay], holo);
+    assert.deepEqual([there.facts.vectors, there.replay, there.failedVectors], [here.facts.vectors, here.replay, here.failedVectors], holo);
+    // Which vectors failed is said by index from either side (diagnostics.mjs places them): none here.
+    assert.deepEqual(there.failedVectors, []);
     assert.ok(here.replay.total > 0, `${holo} carries vectors`);
   }
   // A replayer that finds a failing vector, or that cannot run, leaves the vectors fact "failed", and the kernel blocks.
