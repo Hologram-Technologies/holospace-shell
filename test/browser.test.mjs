@@ -472,10 +472,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       }
       assert.match(await page.textContent("#verdict-line"), /claims no signer/);
 
-      // A holo that carries signed statements is blocked: nothing can judge them yet.
+      // A holo whose signed statements do not verify is blocked: these are placeholder bytes naming no key it was given.
       const signed = await open(page, "./fixtures/Calculator.v5.signed.holo");
-      assert.deepEqual([signed.verdict, signed.facts.signature, signed.error], ["blocked", "unjudged", "signature.unjudged"]);
-      assert.match(await page.textContent("#verdict-line"), /signed statement.*no reader can check/);
+      assert.deepEqual([signed.verdict, signed.facts.signature, signed.error], ["blocked", "invalid", "signature.key.unknown"]);
+      assert.match(await page.textContent("#verdict-line"), /signed statement.*does not verify \(signature\.key\.unknown\)/);
       assert.equal(await page.isVisible("#ask"), false);
 
       const game = await open(page, "./fixtures/game.holo");
