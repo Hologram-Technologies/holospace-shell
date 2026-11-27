@@ -29,6 +29,21 @@
   html:not(.ide-open) #ide-mount { display: none; }
   /* Warmed (asked for before it is shown): the IDE boots out of sight, at full size, so the press that shows it is instant. */
   html.ide-warm:not(.ide-open) #ide-mount:not([hidden]) { display: block; position: fixed; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+  /* The machines an app offers, one button each: its name, and a line on what it is. */
+  #machines h2 { font-family: var(--font-display); letter-spacing: var(--tracking-display); margin: 0 0 1rem; }
+  #machine-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+  #machine-list button { display: grid; gap: 0.25rem; width: 100%; padding: 1rem 1.25rem; text-align: left; font: inherit; color: var(--foreground); background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; transition: border-color var(--duration) var(--ease); }
+  #machine-list button:hover { border-color: var(--ring); }
+  #machine-list span { color: var(--muted-foreground); }
+  #machine-list small { display: block; padding: 0.375rem 1.25rem 0; color: var(--muted-foreground); }
+  #machine-list small a { color: inherit; }
+  #screen { display: block; width: 100%; max-width: 1024px; height: auto; aspect-ratio: 4 / 3; cursor: none; }
+  /* A machine with a display: its screen is the app, filling the window the frame leaves, scaled to fit. */
+  html.display #mount { display: none; }
+  html.framed.display #display-mount:not([hidden]) { position: fixed; top: var(--prism-window-top, 3.5rem); right: var(--prism-window-right, 0px); bottom: var(--prism-window-bottom, 0px); left: var(--prism-window-left, 0px); border-radius: var(--prism-window-radius, 0px); overflow: hidden; z-index: 1; background: var(--background); display: flex; align-items: center; justify-content: center; }
+  html.framed.display #screen { width: 100%; height: 100%; max-width: none; aspect-ratio: auto; object-fit: contain; }
+  /* A screen of few pixels (a PC's text and VGA modes) is enlarged pixel for pixel, so its text stays sharp. */
+  #screen[data-small] { image-rendering: pixelated; }
   /* Framed, the bar's shield says the verdict and its panel the details, so the page above the app says nothing more:
      no verdict line, no account of the holospace, no account of the IDE's files. What went wrong is still said. */
   html.framed #verdict[data-state="good"], html.framed #about, html.framed #ide-state[data-state="good"] { display: none; }
@@ -98,6 +113,13 @@
   <section id="choose" hidden>
     <label for="pick">This browser does not hold the app, and the link does not say where it is published. Choose its .holo file, or drop it here. It is opened only if it is the app this link names.</label>
     <input id="pick" type="file" accept=".holo,application/octet-stream">
+  </section>
+  <section id="machines" hidden aria-labelledby="machines-title">
+    <h2 id="machines-title">Choose an operating system</h2>
+    <ul id="machine-list"></ul>
+  </section>
+  <section id="display-mount" hidden aria-label="The machine's display">
+    <canvas id="screen" title="The machine's display: click it to type into it"></canvas>
   </section>
   <section id="mount" hidden aria-label="The app">
     <iframe id="view" sandbox="allow-scripts allow-forms" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
