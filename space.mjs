@@ -434,6 +434,12 @@ async function begin() {
       } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
     }
     state.replaced.push(result);
+    // The frame names the build that runs now: its address, its name and its own examples, as it named the first.
+    if (result.replaced) {
+      frame.setAttribute("fingerprint", result.label.slice("blake3:".length));
+      if (judgedApp.name) frame.setAttribute("name", judgedApp.name);
+      if (judgedApp.replay) frame.setAttribute("examples", `${judgedApp.replay.passed}/${judgedApp.replay.total}`);
+    }
     // Told once the answer is there: one event for the one decision.
     if (result.replaced) tell("replace", { from, to: result.label, carried: result.carried });
     else if (/^(holo|proof)\./.test(result.reason)) tell("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });

@@ -1569,6 +1569,24 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: once another build replaces the app, the frame names that build, not the first`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const first = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const next = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${first}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const fingerprint = () => page.evaluate(() => document.querySelector("prism-frame").getAttribute("fingerprint"));
+      assert.equal(await fingerprint(), first.slice(7));
+      const answer = await page.evaluate(async () => { const r = await window.holospace.replace(new Uint8Array(await (await fetch("./fixtures/template.proof.holo")).arrayBuffer())); return [r.replaced, r.label, r.reason ?? null, r.why ?? null]; });
+      assert.deepEqual(answer.slice(0, 2), [true, next], JSON.stringify(answer));
+      assert.equal(await fingerprint(), next.slice(7));
+    } finally { await browser.close(); }
+  });
+}
+
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {
     const browser = await playwright[name].launch();
     try {
