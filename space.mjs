@@ -10,20 +10,17 @@
 //
 // The app is fetched once, taken only if it is its label, and judged by the launch verdict before
 // anything of it runs. Its holospace is named by that label (holospace.mjs, app()): its files, its
-// own storage and the user's answers are kept under it. "Edit" loads Prism IDE by the IDE's own
-// label (ide.mjs) into a frame of this page and hands it this app's things, and nothing else:
-//
-//   window.holospaceHost = { space, app, files, run, view, replace, store }
-//   app: { address, name, holo, from }: `from` is where the link says the app is published, or null
-//
-// The framed page reads it as parent.holospaceHost. It is the same origin as this page, so what it
-// is handed is least authority by construction and not a wall: the IDE, admitted by its label, is
-// inside this origin's trust. An app's own View is not: it runs in a sandboxed frame, as ever.
+// own storage and the user's answers are kept under it. "Edit" frames Prism IDE from its own site, by
+// the IDE's label, and the browser walls it off from this page. It reaches this app's files, builds
+// and its own settings over one channel (holospace-ide/1, ide-bridge.mjs), each call answered only
+// when the kernel's IDE boundary (HK-09) and the capability gate allow it. An app's own View runs in
+// a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
 import { STORE_LOCK, appStore, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
-import { chooseIde, openIde, serveAdmissions } from "./ide.mjs";
+import { chooseIde } from "./ide.mjs";
+import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
@@ -137,6 +134,22 @@ const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : n
 // The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
 const storesAsked = [];
 const LABEL = /^blake3:[0-9a-f]{64}$/;
+// An app's name, <owner>/<repository>, as the whole of the hash or as #app=: the app the Prism registry lists under
+// that name (names/<owner>/<repo>.json, prism/name/1; which app holds a name is the registry kernel's decision). The
+// record only says which label and where: begin() takes the bytes only if they are that label, as for every link.
+const NAMES = "https://uor-foundation.github.io/prism-registry/names/";
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+const bare = holoLink ? "" : decodeURIComponent(location.hash.slice(1));
+const nameAsked = NAME.test(bare) ? bare : NAME.test(asked.get("app") ?? "") ? asked.get("app") : null;
+if (nameAsked) {
+  const lower = nameAsked.toLowerCase();
+  const record = await fetch(`${NAMES}${lower}.json`).then((response) => (response.ok ? response.json() : null)).catch(() => null);
+  if (record?.spec === "prism/name/1" && record.name === lower && LABEL.test(record.address ?? "") && typeof record.holo?.url === "string") {
+    asked.delete(bare);
+    asked.set("app", record.address);
+    asked.set("holo", record.holo.url);
+  }
+}
 // The app's bytes start on their way at once, beside the worker, the origin check and the kernel, none of which
 // needs them: a first open no longer waits for all three before its download begins. The browser may answer from
 // its own cache, since nothing is taken for where it came from: begin() takes these bytes only if they are the
@@ -162,7 +175,7 @@ async function begin() {
   // where the link says, taken only if its bytes are that name, then named by its BLAKE3 label like every holospace.
   const bySha = pulled === null && /^sha256:[0-9a-f]{64}$/.test(asked.get("app") ?? "") ? await fetchBySha256(asked.get("app"), asked.get("holo")) : null;
   const address = pulled?.holo ?? bySha?.label ?? asked.get("app");
-  if (!LABEL.test(address ?? "")) refuse("app.address", "this page opens one app, named by its BLAKE3 label: #app=blake3:…");
+  if (!LABEL.test(address ?? "")) refuse("app.address", nameAsked ? `the Prism registry lists no app under ${nameAsked}` : "this page opens one app, named by its BLAKE3 label or by <owner>/<repository>: #app=blake3:…");
   if (pulled && asked.get("app") && asked.get("app") !== address) refuse("app.altered", `the bundle's app is ${address}, not the ${asked.get("app")} this link names`);
   // One origin per holospace, where the shell is published at a domain that serves every subdomain
   // (origin.json): the page goes to the app's own origin before it opens anything, and a page at a
@@ -380,17 +393,6 @@ async function begin() {
   // For a test or a person at the console: the same call the IDE is handed.
   window.holospace.replace = replace;
 
-  const host = Object.freeze({
-    space: Object.freeze({ id: space.id, address, workspace: space.workspace, storage: space.storage, grants: space.grants }),
-    app: Object.freeze({ address, name: opened.name, holo: bytes, from: published }),
-    files: Object.freeze({ workbench: (provider, options) => h.workbench(provider, options) }),
-    run: Object.freeze({ open: (holoBytes) => h.open(holoBytes), runner: (app) => h.run(app) }),
-    view: Object.freeze({ viewFiles, viewDocument, serveIntents }),
-    replace,
-    // What this holospace grants the running app, for a page that shows it: null where the app is not a container.
-    limits: container ? container.limits : null,
-    store: Object.freeze({ get writable() { return h.store.writable; }, onWritable: (listener) => h.store.onWritable(listener), persisted: () => h.store.persisted(), persist: () => h.store.persist() }),
-  });
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.
   // The link's own, or else this page's default (ide.json, published beside it).
@@ -413,6 +415,7 @@ async function begin() {
   // Loaded once: asked for again while it loads (warmed, then shown), the same load is awaited. `show: false` boots it
   // out of sight (ide-warm), so the press that shows it is instant.
   let loading = null;
+  let stopIde = null;
   window.holospace.edit = async ({ show = true } = {}) => {
     loading ??= load().finally(() => { if (!state.ide?.label) loading = null; });
     await loading;
@@ -439,29 +442,42 @@ async function begin() {
           state.source = { error: String(error?.message ?? error) };
         }
       }
-      await worker;   // the IDE's files are served by the service worker
-      const ide = await openIde({ label: chosen.label, source: chosen.source, byLabel: chosen.byLabel });
-      serveAdmissions(ide);
-      // What this browser holds is checked again before any of it is opened.
-      const checked = await ide.check();
-      if (checked.altered.length > 0) refuse("ide.altered", `${checked.altered.length} of the IDE's files kept here were not the files it lists (${checked.altered.slice(0, 3).join(", ")}); they were discarded and the IDE was not opened. Open it again to fetch them afresh.`);
-      const part = ide.parts.workbench ? await ide.admitPart("workbench") : { files: 1, bytes: (await ide.admit(ide.entry.slice(ide.base.length))).bytes, fetched: null };
-      window.holospaceHost = host;
+      // Prism IDE behind a wall (holospace-ide/1, A1). It is framed from its own published site, by the label this page
+      // pins, whose service worker serves each of its files only as the bytes that label's listing names. The browser
+      // keeps it out of this page, its storage, its caches and its service worker; what it needs from this holospace
+      // crosses one channel, and each call is answered only when the kernel's IDE boundary (HK-09) and the capability
+      // gate allow it (ide-bridge.mjs). An IDE served from this page's own origin would share its trust, so it is not
+      // opened at all.
+      const ideOrigin = new URL(chosen.source).origin;
+      if (ideOrigin === location.origin) refuse("ide.shared", `the IDE at ${chosen.source} is served from this page's own origin, so it would share its trust; it is not opened`);
+      const entry = new URL(`b/${chosen.label.slice("blake3:".length)}/edit/ide/index.html#host=${IDE_PROTOCOL}`, chosen.source).href;
       const frame = $("ide");
-      // Who the visitor is, for every app run here, is their Prism ID (servePrism), so the workbench's own Accounts
-      // control has nothing to offer: it is not shown. The IDE is served from this origin, so its page is reachable.
-      frame.addEventListener("load", () => {
-        try {
-          const style = frame.contentDocument.createElement("style");
-          style.textContent = ".activitybar .action-item:has(> .codicon-accounts-view-bar-icon) { display: none !important; }";
-          frame.contentDocument.head.append(style);
-        } catch { /* another origin's page: left as it is */ }
+      // A build the IDE opens to try is run here, for the IDE, under the holospace's own judgement; the IDE holds only a number.
+      const runs = new Map();
+      let nextRun = 0;
+      const build = {
+        replace: (holoBytes) => replace(holoBytes),
+        open: async (holoBytes) => {
+          const tried = await h.open(holoBytes);
+          const handle = ++nextRun;
+          if (tried.verdict === "verified") runs.set(handle, h.run(tried));
+          return { handle, verdict: tried.verdict, address: tried.address ?? null, name: tried.name ?? null, view: tried.verdict === "verified" && tried.view ? viewFiles(tried.view) : null };
+        },
+        dispatch: async (handle, request) => (await (runs.get(handle) ?? refuse("ide.refused", `no build ${handle} is open for the IDE`)).step(request)).at(-1) ?? "",
+        close: async (handle) => { runs.delete(handle); return null; },
+      };
+      stopIde?.();
+      stopIde = serveIde({
+        frame, ideOrigin, kernels: h.kernels, build,
+        space: { workspace: space.workspace, storage: space.storage },
+        connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
+        onWritable: (listener) => h.store.onWritable(listener),
       });
-      frame.src = ide.entry;
+      frame.src = entry;
       $("ide-mount").hidden = false;
-      state.ide = { label: ide.label, entry: ide.entry, checked: checked.checked, files: part.files, bytes: part.bytes, fetched: part.fetched };
+      state.ide = { label: chosen.label, entry, origin: ideOrigin, walled: true };
       runtimeSaid();
-      say("ide-state", `The IDE ${ide.label.slice(0, 19)}… is open on this app: ${part.files} files, ${part.bytes} bytes, each the file its listing names.`);
+      say("ide-state", `The IDE ${chosen.label.slice(0, 19)}… is open on this app, from ${ideOrigin}, walled off from this page: it reaches this app's files, builds and its own settings only, as the holospace's kernel allows.`);
       $("ide-state").dataset.state = "good";
     } catch (error) {
       state.ide = { error: error?.code ?? "ide.failed", message: String(error?.message ?? error) };
