@@ -12,6 +12,7 @@
 // is what the machine printed before it was back at its prompt. An app that answers the question with
 // anything else is an ordinary app, and nothing here runs.
 import { labelOf } from "./store.mjs";
+import { scriptURL } from "./trusted-types.mjs";
 
 export const MACHINE_QUESTION = "holospace.machine";
 const ANSWER = /^machine (blake3:[0-9a-f]{64})$/;
@@ -122,7 +123,7 @@ export function echoEnd(seen, line) {
  *                  bytes (the end is kept), or what it had printed when `timeoutMs` passed
  */
 export async function startMachine(machine, { worker = new URL("./machine-worker.mjs", import.meta.url), maximum = 16384, timeoutMs = 30_000, fetchOut = null, blocks = null, compiled = true } = {}) {
-  const process = new Worker(worker, { type: "module" });
+  const process = new Worker(scriptURL(worker), { type: "module" });
   const moduleUrl = URL.createObjectURL(new Blob([machine.module], { type: "text/javascript" }));
   const waiting = new Map();
   const listeners = new Set();
