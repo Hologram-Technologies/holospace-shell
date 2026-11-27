@@ -64,6 +64,9 @@ test("the page is one module, and opening an app waits for no service worker", a
   assert.match(html, /import\("\.\/space\.mjs"\)/, "and a checkout without it the page's modules");
   const space = await source("space.mjs");
   assert.doesNotMatch(space, /await navigator\.serviceWorker/, "nothing before the app waits for the worker");
-  assert.match(space, /await worker;\s*\/\/ the IDE's files are served by the service worker\n\s*const ide = await openIde\(/, "only the IDE does");
+  // Nor does the IDE: it is framed from its own site, whose worker serves it, and is handed nothing of this page.
+  assert.doesNotMatch(space, /await worker;/, "the IDE waits for no worker of this page");
+  assert.doesNotMatch(space, /holospaceHost\s*=/, "nothing of this page is handed to the IDE's frame");
+  assert.match(space, /serveIde\(\{/, "the IDE is served over its channel");
   assert.match(await source("bundle.mjs"), /\["space\.mjs", "space\.bundle\.mjs"\]/);
 });

@@ -27,6 +27,27 @@ jobs:
           npm install --no-save --no-package-lock --prefix frame/source playwright@1.62.1
           frame/source/node_modules/.bin/playwright install --with-deps chromium
           npm run test:frame
+
+  # Each browser on a runner of its own. Run one after another in one job, the Linux machine's tests in WebKit (the
+  # last of the three) failed a different test on each run, the emulator out of memory as it resumed its 540 MB
+  # snapshot ("unreachable" in workspace_resume_devcontainer), on main as on every branch; the same WebKit suite alone,
+  # in Playwright's own Linux image, passed 29 of 29. A fresh runner per browser gives each the whole machine.
+  browsers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    name: ${{ matrix.browser }}, online and offline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Collect the compatibility corpus
+        run: npm run collect
+      - name: Build the Linux machine's snapshot, which must be the pinned one
+        run: npm run machine
       # The IDE the loop test runs is the one ide.json pins, fetched by label from where it is published. Kept between
       # runs under its label, so a run asks the network only for a newly pinned IDE; the page still checks every file.
       - name: Keep the pinned Prism IDE
@@ -34,9 +55,11 @@ jobs:
         with:
           path: /tmp/holospace-real-ide
           key: real-ide-${{ hashFiles('ide.json') }}
-      - name: Install browsers
+      - name: Install the browser
         run: |
           npm install -g playwright@1.56.1
-          npx playwright install --with-deps chromium firefox webkit
-      - name: Chromium, Firefox and WebKit, online and offline
+          npx playwright install --with-deps ${{ matrix.browser }}
+      - name: The browser tests, in ${{ matrix.browser }}
+        env:
+          BROWSERS: ${{ matrix.browser }}
         run: npm run test:browser
