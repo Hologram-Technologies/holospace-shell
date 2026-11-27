@@ -19,6 +19,9 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/ja
 // A stand-in for Prism IDE as it is published: a listing of its files by BLAKE3 label, its own label the label of that
 // listing. It is served from another origin (ideSite, below), as the IDE's own site serves it, and does what an IDE
 // inside a holospace does: it asks over holospace-ide/1 and records what it was answered.
+// The project on disk of a holospace served for editing (dev.mjs), as prism-code's serve() lists it at
+// /_hologram/workspace.json and takes a write of one file of it there: what was written, and from which site.
+const disk = { files: [{ path: "README.md", text: "# a project" }, { path: "app/lexlean.toml", text: 'entrypoints = ["src/App.lex.tex"]' }, { path: "app/src/App.lex.tex", text: "on disk" }], posted: [] };
 const standIn = await (async () => {
   const { labelOf } = await import("../store.mjs");
   const enc = new TextEncoder();
@@ -133,6 +136,14 @@ const server = createServer(async (request, response) => {
     }
     // The page's default IDE is answered from here, never from the repository's own ide.json: a test
     // neither depends on the label the repository pins nor writes or removes that file.
+    if (pathname === "/_hologram/workspace.json") {
+      response.setHeader("content-type", "application/json");
+      if (request.method !== "POST") return response.end(JSON.stringify({ schema: "prism/template-workspace/1", model: "app", files: disk.files, skipped: [] }));
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      disk.posted.push({ ...JSON.parse(Buffer.concat(chunks).toString("utf8")), type: request.headers["content-type"], site: request.headers["sec-fetch-site"] ?? null });
+      return response.end(JSON.stringify({ written: true }));
+    }
     if (pathname.startsWith("/store/")) {
       const bytes = storeObjects.get(pathname.slice("/store/".length));
       if (!bytes) { response.statusCode = 404; return response.end("not in the store"); }
@@ -932,6 +943,34 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 
 // Phase 3, interfaces 6 to 8: an app in its own holospace, and the IDE loaded into it by one label.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: served on this machine for editing (&dev&edit), the holospace opens with the IDE shown on the project from disk, and each save the IDE makes is written back to the disk`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const holo = new Uint8Array(await readFile(join(root, "fixtures/evaluator-loan.holo")));
+      const address = standIn.labelOf(holo);
+      disk.posted.length = 0;
+      await page.goto(`${url}space.html#app=${address}&holo=./fixtures/evaluator-loan.holo&ide=${standIn.label}&source=${ideUrl}stand-in/&dev&edit`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      // &edit: the IDE opens shown, with no press.
+      await page.waitForFunction(() => window.holospace.ide?.label || window.holospace.ide?.error, null, { timeout: 60_000 });
+      const shown = await page.evaluate(() => ({ ide: window.holospace.ide, open: document.documentElement.classList.contains("ide-open"), source: window.holospace.source ?? null }));
+      assert.equal(shown.ide.error, undefined, JSON.stringify(shown.ide));
+      assert.equal(shown.open, true);
+      let frame = null;
+      for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().startsWith(`${ideUrl}stand-in/`)) ?? null; if (!frame) await page.waitForTimeout(100); }
+      assert.ok(frame, "the IDE's frame");
+      await frame.waitForFunction(() => window.result?.done === true, null, { timeout: 60_000 });
+      const result = await frame.evaluate(() => JSON.parse(JSON.stringify(window.result)));
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      // The project from disk is the workspace the IDE opened: its tree, with the model in its own folder.
+      assert.deepEqual(result.listed.map(([n]) => n).sort(), ["README.md", "app", "src"]);
+      // The IDE's save went to the disk, from this page's own origin, as { path, text } JSON; its settings did not.
+      assert.deepEqual(disk.posted.map(({ path, text, type }) => ({ path, text, type })), [{ path: "src/App.lex.tex", text: "edited in the IDE", type: "application/json" }]);
+      assert.ok(disk.posted.every(({ site }) => site === null || site === "same-origin"), JSON.stringify(disk.posted));
+    } finally { await browser.close(); }
+  });
+
   test(`${name}: an app's holospace opens it verified, and "Edit" frames the IDE from its own site, walled off, answering only what the IDE boundary allows`, async () => {
     const browser = await playwright[name].launch();
     try {
@@ -1529,6 +1568,24 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 }
 
 // replace(): a build is proved again here, by Lean's kernel from the package's pins, before it replaces what runs.
+for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
+  test(`${name}: once another build replaces the app, the frame names that build, not the first`, async () => {
+    const browser = await playwright[name].launch();
+    try {
+      const page = await browser.newPage();
+      const first = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/loan.v6.holo"))));
+      const next = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.proof.holo"))));
+      await page.goto(`${url}space.html#app=${first}&holo=./fixtures/loan.v6.holo`);
+      await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
+      const fingerprint = () => page.evaluate(() => document.querySelector("prism-frame").getAttribute("fingerprint"));
+      assert.equal(await fingerprint(), first.slice(7));
+      const answer = await page.evaluate(async () => { const r = await window.holospace.replace(new Uint8Array(await (await fetch("./fixtures/template.proof.holo")).arrayBuffer())); return [r.replaced, r.label, r.reason ?? null, r.why ?? null]; });
+      assert.deepEqual(answer.slice(0, 2), [true, next], JSON.stringify(answer));
+      assert.equal(await fingerprint(), next.slice(7));
+    } finally { await browser.close(); }
+  });
+}
+
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
   test(`${name}: a build handed to replace() is proved again here by Lean's kernel, and only then replaces the running app`, async () => {
     const browser = await playwright[name].launch();
