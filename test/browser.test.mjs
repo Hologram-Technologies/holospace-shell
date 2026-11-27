@@ -13,6 +13,22 @@ import test from "node:test";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
 const playwright = await import(pathToFileURL(moduleAt).href);
+// WASM_COUNT=1: each Chromium page logs how many WebAssembly memories its threads hold ("WASM COUNT", "WASM BY";
+// wasm-count.mjs). Each reserves about 10 GiB of the renderer's address space, which runs out at about a hundred.
+if (process.env.WASM_COUNT) {
+  const { wasmCountScript } = await import("./wasm-count.mjs");
+  const watch = async (context) => { await context.addInitScript(wasmCountScript); context.on("page", (p) => p.on("console", (m) => { if (m.text().startsWith("WASM")) console.log(m.text()); })); return context; };
+  for (const name of ["chromium"]) {
+    const launch = playwright[name].launch.bind(playwright[name]);
+    playwright[name].launch = async (...args) => {
+      const browser = await launch(...args);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (...a) => watch(await newContext(...a));
+      browser.newPage = async (...a) => (await browser.newContext(...a)).newPage();
+      return browser;
+    };
+  }
+}
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".gz": "application/gzip", ".holo": "application/octet-stream" };
 
