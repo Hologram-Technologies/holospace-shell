@@ -355,7 +355,7 @@
     {
       "id": "sectorforth",
       "name": "sectorforth",
-      "line": "A Forth in a 512-byte boot sector",
+      "line": "A Forth in a 512-byte boot sector; the screen starts blank: type key emit, then any key",
       "from": "pc-sectorforth",
       "source": [
         "https://github.com/cesarblum/sectorforth"
@@ -365,7 +365,7 @@
     {
       "id": "sectorlisp",
       "name": "SectorLISP",
-      "line": "LISP in a 512-byte boot sector",
+      "line": "LISP in a 512-byte boot sector; the screen starts blank: type (QUOTE A)",
       "from": "pc-sectorlisp",
       "source": [
         "https://github.com/jart/sectorlisp"
@@ -792,7 +792,7 @@
         "bytes": 512,
         "sha256": "d3eb189451081566f1074db787c4df47e279a93e681d8064be6ba70dadd10332",
         "name": "sectorforth",
-        "line": "A Forth in a 512-byte boot sector",
+        "line": "A Forth in a 512-byte boot sector; the screen starts blank: type key emit, then any key",
         "boot": [
           {
             "wait": 3000
@@ -815,7 +815,7 @@
         "bytes": 512,
         "sha256": "2b71dffae9900f3aa280ad6eb3bb2752dffb589a8d9a5463515683d03e7021d8",
         "name": "SectorLISP",
-        "line": "LISP in a 512-byte boot sector",
+        "line": "LISP in a 512-byte boot sector; the screen starts blank: type (QUOTE A)",
         "boot": [
           {
             "wait": 3000
