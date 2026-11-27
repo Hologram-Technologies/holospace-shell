@@ -156,9 +156,9 @@ function isLabel(bytes) {
  * Parse an archive. Structural errors throw; integrity results are returned in
  * `verification` so a caller can decide what an unverified archive is worth.
  */
-export function parseArchive(source) {
+export function parseArchive(source, options = {}) {
   const bytes = asBytes(source);
-  if (isUorc(bytes)) return parseArchiveV5(bytes);
+  if (isUorc(bytes)) return parseArchiveV5(bytes, options.snapshotSha256 ?? sha256HexSync);
   if (bytes.length < HEADER_LENGTH + FOOTER_LENGTH) fail('archive.bounds', 'archive shorter than header and footer');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
@@ -302,9 +302,14 @@ const hexOf = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0'
  * the model extension and the attestation object the attestation extension.
  * A v6 holo is a v5 holo whose seal is BLAKE3 and whose every κ is `blake3:` (ADR-018).
  */
-function parseArchiveV5(bytes) {
-  const { format, objects, sealed, seal, preimage } = layout(bytes);
-  const kappa = (object) => labelOf(format, object);
+function parseArchiveV5(bytes, snapshotSha256) {
+  const { format, objects, sealed, seal, preimage, label } = layout(bytes);
+  // Each object is labelled once, however many checks read its label.
+  const objectLabels = new Map();
+  const kappa = (index) => {
+    if (!objectLabels.has(index)) objectLabels.set(index, labelOf(format, objects[index].bytes));
+    return objectLabels.get(index);
+  };
   // A v6 may carry the optional snapshot and sources after `model`; its manifest's rows say which (ADR-018).
   let optional = [];
   if (format === 6 && objects.length > 0) {
@@ -340,7 +345,7 @@ function parseArchiveV5(bytes) {
   const layer = (kind) => (Array.isArray(holoManifest.layers) ? holoManifest.layers.find((l) => l.kind === kind) : undefined);
   const labels = [holoManifest.requires, layer('wasm')?.kappa, layer('view')?.kappa];
   // The capability set, guest, view and model, then the optional objects: each a blob a statement may name.
-  const blobs = [3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ label: kappa(objects[index].bytes), content: objects[index].bytes, section: index }));
+  const blobs = [3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ label: kappa(index), content: objects[index].bytes, section: index }));
   const extensions = [
     { name: MODEL_EXTENSION, payload: objects[2].bytes, text: text(objects[2].bytes, 'the provenance object'), section: 2 },
   ];
@@ -350,7 +355,7 @@ function parseArchiveV5(bytes) {
   }
   const metadataText = text(objects[1].bytes, 'the source manifest');
   const listed = Array.isArray(holoManifest.objects) ? holoManifest.objects : [];
-  const expected = [1, 3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ role: roles[index], kappa: kappa(objects[index].bytes), length: objects[index].length }));
+  const expected = [1, 3, 4, 5, 6, ...optional.map((_, i) => ROLES_V5.length + i)].map((index) => ({ role: roles[index], kappa: kappa(index), length: objects[index].length }));
   const labelMismatches = expected
     .filter((row, i) => listed[i]?.role !== row.role || listed[i]?.kappa !== row.kappa || listed[i]?.length !== row.length)
     .map((row) => ({ section: roles.indexOf(row.role), label: listed.find((l) => l.role === row.role)?.kappa ?? null, actual: row.kappa }));
@@ -370,9 +375,9 @@ function parseArchiveV5(bytes) {
     blobs,
     footer: fingerprint,
     fingerprint: sealed ? fingerprint : null,
-    kappa: kappa(bytes),
+    kappa: label ?? labelOf(format, bytes),
     optional,
-    optionalProblem: optionalProblemOf(optional, objects, metadataText),
+    optionalProblem: optionalProblemOf(optional, objects, metadataText, snapshotSha256),
     verification: {
       footer: sealed,
       seal: sealed,
@@ -382,8 +387,11 @@ function parseArchiveV5(bytes) {
   };
 }
 
-/** The problem with a v6's optional objects, or null: the snapshot is the source manifest's row, the sources object holds. */
-function optionalProblemOf(optional, objects, metadataText) {
+/**
+ * The problem with a v6's optional objects, or null: the snapshot is the source manifest's row, the sources object holds.
+ * `snapshotSha256` gives the snapshot's SHA-256 as hex, or null when it is compared later (parseArchiveAsync).
+ */
+function optionalProblemOf(optional, objects, metadataText, snapshotSha256 = sha256HexSync) {
   const at = (role) => (optional.includes(role) ? objects[ROLES_V5.length + optional.indexOf(role)].bytes : null);
   const snapshot = at('snapshot');
   if (snapshot) {
@@ -394,7 +402,8 @@ function optionalProblemOf(optional, objects, metadataText) {
       row = undefined;
     }
     if (!row) return `the holo carries a snapshot, and its source manifest names no ${SNAPSHOT_SOURCE_KIND}`;
-    if (row.sha256 !== sha256HexSync(snapshot)) return `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
+    const digest = snapshotSha256(snapshot);
+    if (digest !== null && row.sha256 !== digest) return SNAPSHOT_MISMATCH;
   }
   const sources = at('sources');
   if (sources) {
@@ -405,6 +414,37 @@ function optionalProblemOf(optional, objects, metadataText) {
     }
   }
   return null;
+}
+
+const SNAPSHOT_MISMATCH = `the snapshot object's sha256 is not the source manifest's ${SNAPSHOT_SOURCE_KIND}`;
+
+/**
+ * parseArchive, with a holo v6's snapshot hashed by WebCrypto where there is one: begun when the parse
+ * meets the snapshot, beside the rest of it, and compared before this settles. The checks and the result are parseArchive's.
+ */
+export async function parseArchiveAsync(source) {
+  const bytes = asBytes(source);
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || !isUorc(bytes)) return parseArchive(bytes);
+  let pending = null;
+  const parsed = parseArchive(bytes, {
+    snapshotSha256: (snapshot) => {
+      pending = subtle.digest('SHA-256', snapshot).then((digest) => hexOf(new Uint8Array(digest)));
+      return null;
+    },
+  });
+  if (pending !== null) {
+    const digest = await pending;
+    let row;
+    try {
+      row = JSON.parse(parsed.metadata.text)?.files?.find((file) => file.kind === SNAPSHOT_SOURCE_KIND);
+    } catch {
+      row = undefined;
+    }
+    // The snapshot's problem comes before the sources', as in parseArchive.
+    if (row && row.sha256 !== digest) parsed.optionalProblem = SNAPSHOT_MISMATCH;
+  }
+  return parsed;
 }
 
 function blake3HexOf(bytes) {
