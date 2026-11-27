@@ -613,6 +613,54 @@ const sameBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte =
  * holds it; in Node, session-worker.mjs, which needs no build.
  */
 const SESSION_ENTRY = () => new URL(typeof Worker === "function" ? "./session-worker.bundle.mjs" : "./session-worker.mjs", import.meta.url).href;
+
+/**
+ * Replay a holo's acceptance vectors in a worker of their own, which is ended when they are done.
+ *
+ * Every vector runs on a fresh instance of the guest (the package's acceptance), and the engine keeps each
+ * instance's memory reserved until it is collected: about 10 GiB of address space apiece, against roughly a
+ * terabyte for the whole browser process. Replayed on a page's own thread, on every open and every proved build,
+ * they piled up there (123 in one run of the edit loop) until another thread of the page, an app's guest, could
+ * get no instance at all ("Out of memory: Cannot allocate Wasm memory for new instance"). Ending the worker gives
+ * all of it back at once, whatever the collector has done. Gives { total, passed, failed }, `failed` a count.
+ *
+ * The bytes are the ones the caller has just read and judged (seal, members, provenance); the worker reads them
+ * again only to run them. `entry` is what the worker imports the package's reader from (session-worker.mjs).
+ */
+const REPLAY_GUEST = `
+on(async (message) => {
+  try {
+    const { loadArchive } = await import(message.entry);
+    const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
+    const result = await app.acceptance();
+    post({ done: true, total: result.total, passed: result.passed, failed: result.failed.length });
+  } catch (error) { post({ done: false, code: error && error.code, message: String(error && error.message || error) }); }
+});
+`;
+// One worker per replay, started when it is needed. A worker kept warm in advance was faster to reopen an app from
+// the store, but WebKit on Linux lost some of those workers' answers, and its tests failed; this way passed in every
+// engine there. A replay that does not answer in REPLAY_MS is stopped.
+const REPLAY_MS = 60000;
+/** Throws `engine.setup` when no worker could be started here; the caller then replays on its own thread. */
+export async function replayInWorker(holo, { entry = SESSION_ENTRY() } = {}) {
+  let port;
+  try { port = await guestWorker(REPLAY_GUEST, { module: true }); } catch (error) { throw Object.assign(new Error(`no worker for the replay: ${error?.message ?? error}`), { code: "engine.setup" }); }
+  port.hold();
+  try {
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`the replay's worker did not answer in ${REPLAY_MS} ms`), { code: "engine.time" })), REPLAY_MS);
+      port.onmessage = (message) => { clearTimeout(timer); resolve(message); };
+      port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`the replay's worker failed: ${error?.message ?? error}`), { code: "engine.trap" })); };
+      const copy = holo.slice();
+      port.post({ holo: copy, entry }, [copy.buffer]);
+    });
+    if (!reply.done) throw Object.assign(new Error(reply.message), { code: reply.code ?? "engine.trap" });
+    return { total: reply.total, passed: reply.passed, failed: reply.failed };
+  } finally {
+    port.release();
+    port.end();
+  }
+}
 export function sessionEngine({ entry = SESSION_ENTRY(), now = () => performance.now() } = {}) {
   const save = (instance) => (instance.writing = instance.writing.then(async () => {
     if (instance.pending.length === 0) return;
