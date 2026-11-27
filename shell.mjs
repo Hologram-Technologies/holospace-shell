@@ -381,7 +381,8 @@ try {
   if (seen.phase === "provisioned") $("linux-open").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
-  say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");
+  const later = Object.values(opened.kernels).filter((k) => k.source !== "holo").length;
+  say("status", `Kernel open: ${Object.keys(opened.kernels).length - later} kernels in one proved holo, ${opened.vectors} of its own vectors replayed${later ? `; ${later} more opened when first asked` : ""}`, "good");
 } catch (error) {
   say("status", `The kernels did not open, so nothing can be opened: ${error.code ?? error.message}`, "bad");
 }

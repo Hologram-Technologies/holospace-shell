@@ -1,6 +1,6 @@
 // The shell's worker: the kernels and every guest live here. Only facts,
 // verdicts and answers cross to the page; no guest bytes are trusted from it.
-import { openKernels, sha256 } from "./kernel.mjs";
+import { onDemandOf, openKernels, sha256 } from "./kernel.mjs";
 import { openApp, fetchByName, nameOf } from "./open.mjs";
 import { viewFiles } from "./view.mjs";
 import { ARCHITECTURES, createHost } from "./host.mjs";
@@ -171,12 +171,16 @@ const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.lif
 // bytes fetched, the kernel checked and open, the store open.
 const timings = { modules: Math.round(performance.now()) };
 const ready = (async () => {
+  // The store's backing opens while the kernel is fetched and checked: it needs nothing of the kernel.
+  const backed = bestBacking();
+  backed.catch(() => {});
   const pinned = await json("./kernels/kernel.json");
   const holoBytes = await bytesOf(`./${pinned.holo}`);
   timings.fetched = Math.round(performance.now());
-  kernels = await openKernels({ holoBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null, vectors: pinned.vectors ?? null });
+  // The on-demand kernels are fetched and opened when one of their words is first asked, not here.
+  kernels = await openKernels({ holoBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null, vectors: pinned.vectors ?? null, onDemand: onDemandOf(pinned, (path) => bytesOf(`./${path}`)) });
   timings.kernels = Math.round(performance.now());
-  store = openStore(await bestBacking(), kernels);
+  store = openStore(await backed, kernels);
   host = createHost(kernels, { store });
   timings.store = Math.round(performance.now());
 })();

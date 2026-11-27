@@ -183,6 +183,18 @@ const early = LABEL.test(asked.get("app") ?? "") && asked.get("holo")
 // the worker's install (every file of the release, kept ahead) would otherwise come before the app. Only the IDE waits for it.
 const worker = "serviceWorker" in navigator ? navigator.serviceWorker.register(scriptURL("./sw.js")).then(() => navigator.serviceWorker.ready).catch(() => {}) : Promise.resolve();
 
+// Points of the open path a measurement reads (performance.getEntriesByName): the kernels open, the app's bytes in hand,
+// its verdict, and its View drawn.
+const mark = (name) => { try { performance.mark(`holospace:${name}`); } catch { /* a browser without marks */ } };
+// The kernel's files as space-start.mjs began to fetch them, else fetched now. Any bytes are held to the pin.
+const kernelBytes = async (url) => {
+  const ahead = await (globalThis.holospaceAhead?.(url) ?? null);
+  if (ahead) return new Uint8Array(ahead);
+  const response = await fetch(url);
+  if (!response.ok) refuse("load.fetch", `${url} answered ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+};
+
 async function begin() {
   // Pulled from a Prism store (a folder of objects named by their labels, as prism-code push writes it):
   // #bundle=<κ of an app bundle>&from=<store>, or #app=<κ of a holo>&from=<store>. Every object is held to its label.
@@ -223,7 +235,8 @@ async function begin() {
   let adopting = published ? adoptedView(published) : Promise.resolve(null);
   // Builds handed to replace() are proved again here, by Lean's kernel opened from the package's own pins. Receipts:
   // an app this browser has judged before, by the same kernel and build, is not replayed again (receipt.mjs).
-  const h = await openHolospace({ reprove: "pinned", receipt: !shared, lock: appLock, stores: () => storesAsked, ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
+  const h = await openHolospace({ reprove: "pinned", receipt: !shared, lock: appLock, stores: () => storesAsked, fetchBytes: kernelBytes, ...(shared ? { backing: memoryBacking(), locks: null } : {}) });
+  mark("kernel");
   // The app's bytes: from this browser if it holds them, else from where the link says, once.
   let bytes = bySha?.bytes ?? (await h.store.getBlob(address).catch(() => null));
   // Whether this page has itself seen these bytes at that address: the app's own store is named by it (ownerOf).
@@ -270,8 +283,10 @@ async function begin() {
     if (h.store.writable !== false) await h.store.putBlob(bytes);
   }
   // The app as published is judged by its verdict; it is not proved again to be shown (that costs the kernel).
+  mark("holo");
   const opened = await h.open(bytes, { prove: false, receipt: true });
   state.verdict = opened.verdict;
+  mark("verdict");
   say("verdict", opened.verdict === "verified" ? `Verified: ${opened.replay.passed} of ${opened.replay.total} of its own examples give their recorded answer.` : `Not run: judged ${opened.verdict}${opened.error ? ` (${opened.error})` : ""}.`);
   $("verdict").dataset.state = opened.verdict === "verified" ? "good" : "bad";
   if (opened.name) { say("name", opened.name); document.title = opened.name; }
@@ -355,6 +370,7 @@ async function begin() {
       if (event.source !== view.contentWindow || !Number.isFinite(event.data?.holospaceHeight)) return;
       removeEventListener("message", drawn);
       state.shown = true;
+      mark("view");
       report();
     };
     addEventListener("message", drawn);

@@ -49,7 +49,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag exists"
           else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Library at ${GITHUB_SHA:0:7}"               --notes "The Holospace library as published from commit ${GITHUB_SHA}: library.json names each file by its BLAKE3 label and size. Asset names are flat; library.json gives each file's path (kernel.json and holospace-kernel.holo belong in kernels/). These addresses do not change."               library.json holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs kernels/kernel.json kernels/holospace-kernel.holo
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Library at ${GITHUB_SHA:0:7}"               --notes "The Holospace library as published from commit ${GITHUB_SHA}: library.json names each file by its BLAKE3 label and size. Asset names are flat; library.json gives each file's path (kernel.json and the kernel holos belong in kernels/). These addresses do not change."               library.json holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs kernels/kernel.json kernels/*.holo
           fi
       - uses: actions/upload-pages-artifact@v3
         with:
