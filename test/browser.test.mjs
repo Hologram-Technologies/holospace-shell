@@ -261,11 +261,14 @@ const ideSite = createServer(async (request, response) => {
     }
     const real = /^\/real\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
     if (real && realIde.store) {
-      const listing = JSON.parse(new TextDecoder().decode(await realIdeFile(realIde.store + real[1])));
+      // A local site may carry no store (tools/build-kappa-store.mjs is a step of its own): its listing is then its
+      // offline.json, and each file is the one at its path. The page holds every file to its label either way.
+      const local = (path, fallback) => realIdeFile(realIde.store + path).catch((error) => { if (!realIde.site) throw error; return readFile(resolve(realIde.site, fallback)); });
+      const listing = JSON.parse(new TextDecoder().decode(await local(real[1], "offline.json")));
       const file = listing.files?.[real[2]];
       if (file) {
         response.setHeader("content-type", types[extname(real[2])] ?? "application/octet-stream");
-        return response.end(await realIdeFile(realIde.store + file.kappa.slice(7)));
+        return response.end(await local(file.kappa.slice(7), real[2]));
       }
     }
     response.writeHead(404).end();
