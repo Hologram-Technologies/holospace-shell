@@ -2,7 +2,7 @@
 // visitor names, and shows an app only when the launch verdict kernel says
 // "verified". Guest work runs in worker.mjs; this page only shows results.
 import { workspaceProvider } from "./workspace.mjs";
-import { serveIntents, viewDocument } from "./view.mjs";
+import { appStore, serveIntents, serveStore, viewDocument } from "./view.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text, state) => { $(id).textContent = text; if (state) $(id).dataset.state = state; };
@@ -44,8 +44,11 @@ const FACTS = {
   members: ["match", "Every member matches its identity", "A member does not match its identity"],
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
-  signature: ["absent", "It carries no signed statements, so it claims no signer", "It carries signed statements that no reader can check yet"],
+  signature: ["absent", "It carries no signed statements, so it claims no signer", "A signed statement it carries does not verify"],
 };
+// Who signed, as the statements say: a certificate's identity and issuer, or a key's hint. Data, not a policy.
+const signersOf = (opened) => [...new Set((opened.signatures ?? []).map((s) => s.signer?.kind === "certificate" ? `${s.signer.identity ?? "an unnamed identity"} (${s.signer.issuer ?? "no issuer"})` : `the key ${String(s.signer?.keyId ?? "unnamed").slice(0, 16)}`))].join(", ");
+const signerLine = (opened) => (opened.facts.signature === "valid" ? `Signed by ${signersOf(opened)}; nothing here says whether that signer is one to trust.` : "It claims no signer.");
 let stopServing = null;
 // The holospace the open app runs in: its identity, its phase and how much it has journaled.
 function showSpace(holospace) {
@@ -77,18 +80,21 @@ async function open(source) {
   window.holospace.opened = { ...opened, ms: Math.round(performance.now() - started) };
   $("facts").replaceChildren(...Object.entries(FACTS).map(([key, [good, yes, no]]) => {
     const li = document.createElement("li");
-    const ok = opened.facts[key] === good;
+    const ok = opened.facts[key] === good || (key === "signature" && opened.facts.signature === "valid");
     li.dataset.state = ok ? "good" : "bad";
-    li.textContent = ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
+    li.textContent = key === "signature" && opened.facts.signature === "valid" ? `Every signed statement it carries verifies: signed by ${signersOf(opened)}`
+      : key === "signature" && opened.facts.signature === "unjudged" ? "Its signed statements could not be checked here"
+      : ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
     return li;
   }));
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
-    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
-    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. It claims no signer. It keeps state between steps, and runs as a session.`
-    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
+    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and they could not be checked here. A signature that cannot be judged is not passed off as good. It does not run.`
+    : opened.error?.startsWith("signature.") ? `Blocked: a signed statement it carries about its build does not verify (${opened.error}). It does not run.`
+    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. ${signerLine(opened)} It keeps state between steps, and runs as a session.`
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. ${signerLine(opened)} It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
   window.holospace.runs = runs;
@@ -111,15 +117,20 @@ async function open(source) {
   $("ask").hidden = !runs;
   showSpace(opened.holospace);
   if (verified && opened.view) {
-    // The View runs in a sandboxed frame with no network; its one request is answered here, by the verified app.
+    // The View runs in a sandboxed frame; its requests to the app are answered here, by the verified app, and its
+    // store is kept here under the app's own label.
     try {
       const frame = $("view");
-      stopServing = serveIntents(frame, async (payload) => {
+      const kept = appStore(opened.label);
+      const local = await kept.entries("local").catch(() => ({}));
+      const stopIntents = serveIntents(frame, async (payload) => {
         window.holospace.intents += 1;
         try { return await call("dispatch", { request: payload }); } finally { refreshSpace(); }
       });
+      const stopStore = serveStore(frame, kept);
+      stopServing = () => { stopIntents(); stopStore(); };
       frame.addEventListener("load", () => { window.holospace.mounted = true; }, { once: true });
-      frame.srcdoc = viewDocument(opened.view);
+      frame.srcdoc = viewDocument(opened.view, { local });
       $("mount").hidden = false;
     } catch (error) {
       window.holospace.viewError = error.code ?? error.message;
@@ -219,17 +230,56 @@ let machine = null;
 let machineNext = 0;
 const machineWaiting = new Map();
 const machineCall = (kind, payload = {}, transfer = []) => new Promise((resolve, reject) => {
+  // A suspended machine has no worker (see the suspend below): nothing runs to answer.
+  if (machine === null) return reject(Object.assign(new Error("the machine is not running"), { code: "machine.not-running" }));
   const id = ++machineNext;
   machineWaiting.set(id, { resolve, reject });
   machine.postMessage({ id, kind, ...payload }, transfer);
 });
-// A plain rendering of the console: control sequences are dropped, backspace and newlines are honoured.
+// The console is drawn by xterm (terminal.mjs: loaded when the machine is first shown, each file held to its pinned
+// label), so a program that moves the cursor looks as it should, and what is typed in it goes to the machine. Until it
+// has loaded, and where it cannot, the console is plain text. `screen` is the plain reading of everything written
+// (control sequences dropped, backspace and newlines honoured), for a page or a test to read.
 let screen = "";
+let xterm = null;
+let pending = "";
+let xtermLoading = null;
+let xtermFailed = false;
+function loadConsole() {
+  if (xtermLoading === null) $("term").textContent = "";
+  xtermLoading ??= import(/* @vite-ignore */ new URL("./terminal.mjs", import.meta.url).href)
+    .then(async (terminal) => {
+      const term = await terminal.openTerminal($("term"), { convertEol: false });
+      term.onData((data) => { machineCall("input", { text: data }).catch(() => {}); });
+      $("term").dataset.xterm = terminal.VERSION;
+      term.write(pending);
+      pending = "";
+      xterm = term;
+      window.holospace.linux.xterm = terminal.VERSION;
+    })
+    .catch((error) => { xtermFailed = true; window.holospace.linux.xterm = { error: error?.code ?? "terminal.failed", message: String(error?.message ?? error) }; plain(); });
+  return xtermLoading;
+}
+const plain = () => { $("term").textContent = screen; $("term").scrollTop = $("term").scrollHeight; };
+// Printing wakes whoever waits on it (window.holospace.linux.printed), and a machine that boots is ready
+// once its prompt shows.
+let printWaiters = [];
+let bootingSince = null;
+let booting = { prompt: /root@holo:\S*# $/, name: "Holo Linux" };
+const BOOTS = { holo: { prompt: /root@holo:\S*# $/, name: "Holo Linux" }, v64: { prompt: /localhost:~# $/, name: "x86-64 Linux" } };
 // A carriage return alone means "back to the start of this line": the guest's line editor redraws the
 // line after one. It is held until the next piece shows which it was, since a wrapped line sends one
 // before its line feed.
 let returned = false;
+// The machine buttons open the console and bring it into view: xterm draws nothing while it is off screen.
+const terminal = () => loadConsole();
+function showTerminal() {
+  $("term").scrollIntoView({ block: "nearest" });
+  xterm?.focus();
+}
 function print(text) {
+  if (xterm) xterm.write(text);
+  else pending = (pending + text).slice(-40000);
   for (const part of text.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*\u0007|\u001b[@-_]/g, "").split(/(\r\n|\n|\r|\u0008|\u0007)/)) {
     if (part === "") continue;
     if (part === "\r") { returned = true; continue; }
@@ -240,26 +290,39 @@ function print(text) {
     else if (part !== "\r" && part !== "\u0007") screen += part;
   }
   if (screen.length > 40000) screen = screen.slice(-30000);
-  $("term").textContent = screen;
-  $("term").scrollTop = $("term").scrollHeight;
+  if (!xterm && (xtermLoading === null || xtermFailed)) plain();
   window.holospace.linux.screen = screen;
-  window.holospace.linux.printedAt = performance.now();
+  for (const done of printWaiters.splice(0)) done();
+  if (bootingSince !== null && booting.prompt.test(screen.slice(-80))) {
+    const readyMs = Math.round(performance.now() - bootingSince);
+    bootingSince = null;
+    window.holospace.linux.readyMs = readyMs;
+    say("linux-state", `running, ${booting.name} ready in ${(readyMs / 1000).toFixed(1)} s`, "good");
+  }
 }
 function showLinux(holospace, note = "") {
   window.holospace.linux.space = holospace;
   const running = holospace?.phase === "running";
+  if (holospace && holospace.phase !== "provisioned") loadConsole();
   const snapshot = holospace?.saved > 0 ? `, latest snapshot ${holospace.saved}` : "";
   say("linux-state", holospace ? `${holospace.phase}${snapshot}${note}` : note, running ? "good" : "wait");
   $("linux-running").hidden = !holospace || holospace.phase === "provisioned";
   $("term-in").disabled = !running;
-  $("linux-open").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
+  $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = Boolean(holospace) && holospace.phase !== "provisioned";
 }
 // The machine's /workspace as a file system provider: what an editor attaches to. This page has no editor.
-window.holospace.linux = { space: null, screen: "", timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }) };
+window.holospace.linux = { space: null, screen: "", xterm: null, timings: null, fs: workspaceProvider((kind, payload) => machineCall(kind, payload)), write: (name, text) => machineCall("write", { name, text }), read: (name) => machineCall("read", { name }),
+  // What a key does, without a keyboard: for a test that times the way back.
+  type: (text) => machineCall("input", { text }),
+  printed: () => new Promise((done) => printWaiters.push(done)) };
 
-// Start the machine's worker and give it and the shell's worker the two ends of one channel.
-async function startMachineWorker() {
-  machine = new Worker("./machine-worker.mjs", { type: "module" });
+// Start the machine's worker and give it and the shell's worker the two ends of one channel. The
+// x86-64 machine has a worker of its own, which takes the same requests.
+let machineKindSeen = null;
+// The prompt the open machine waits at, printed when it is resumed: a resumed machine does not draw it again.
+let machinePrompt = "holospace:/workspace# ";
+async function startMachineWorker(kind = "riscv64") {
+  machine = new Worker(kind === "v64" ? "./machine-v64-worker.mjs" : "./machine-worker.mjs", { type: "module" });
   machine.onmessage = ({ data }) => {
     if (data.kind === "output") return print(data.text);
     if (data.kind === "halted") return say("linux-answer", "The machine powered off.");
@@ -287,19 +350,113 @@ $("linux-open").addEventListener("click", async () => {
   try {
     const started = performance.now();
     await startMachineWorker();
+    machineKindSeen = "riscv64";
     const opened = await call("machine-open");
     if (opened.answer !== "started") {
       stopMachineWorker();
       return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
     }
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
-    print("holospace:/workspace# ");
     showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
-    $("term-in").focus();
+    await terminal();
+    print("holospace:/workspace# ");
+    showTerminal();
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
-    $("linux-open").disabled = false;
+    $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
+  }
+});
+
+// Holo Linux: booted here, its kernel's messages shown as it comes up.
+$("linux-boot").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching Linux and Debian by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    $("linux-running").hidden = false;
+    await terminal();
+    await startMachineWorker();
+    machineKindSeen = "riscv64";
+    booting = BOOTS.holo;
+    bootingSince = started;
+    const booted = await call("machine-boot");
+    if (booted.answer !== "started") {
+      bootingSince = null;
+      stopMachineWorker();
+      return showLinux(booted.holospace, booted.answer ? `: start was ${booted.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: booted.fetchMs, checkMs: booted.checkMs, loadMs: booted.loadMs, assembleMs: booted.assembleMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
+    if (bootingSince !== null) showLinux(booted.holospace, ", booting");
+    else showLinux(booted.holospace, `, Holo Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
+    showTerminal();
+  } catch (error) {
+    bootingSince = null;
+    stopMachineWorker();
+    say("linux-state", `Could not boot Holo Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
+  }
+});
+
+// x86-64 Linux on Hologram's own core: resumed from its published snapshot, at its prompt. It runs in
+// the same worker the riscv64 machine does; the worker is told which machine the snapshot is of.
+$("linux-x64").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching the Alpine snapshot by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    // The terminal is loaded while the snapshot is fetched, so neither waits for the other.
+    const drawn = terminal();
+    await startMachineWorker("x64");
+    machineKindSeen = "x64";
+    const opened = await call("machine-open-x64");
+    if (opened.answer !== "started") {
+      stopMachineWorker();
+      return showLinux(opened.holospace, opened.answer ? `: start was ${opened.answer}` : "");
+    }
+    await drawn;
+    machinePrompt = opened.prompt ?? "holospace:/workspace# ";
+    print(machinePrompt);
+    window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
+    showLinux(opened.holospace, `, Alpine Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
+    showTerminal();
+  } catch (error) {
+    stopMachineWorker();
+    say("linux-state", `Could not open Alpine Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = false;
+  }
+});
+
+// x86-64 Linux on v64: Alpine booted here from its official ISO, logged in as root on its console.
+$("linux-v64").addEventListener("click", async () => {
+  $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = true;
+  say("linux-state", "Asking the kernel, then fetching v64 and Alpine by name", "wait");
+  navigator.storage?.persist?.().catch(() => {});
+  try {
+    const started = performance.now();
+    $("linux-running").hidden = false;
+    await terminal();
+    await startMachineWorker("v64");
+    machineKindSeen = "v64";
+    booting = BOOTS.v64;
+    bootingSince = started;
+    const booted = await call("machine-boot-v64");
+    if (booted.answer !== "started") {
+      bootingSince = null;
+      stopMachineWorker();
+      return showLinux(booted.holospace, booted.answer ? `: start was ${booted.answer}` : "");
+    }
+    window.holospace.linux.timings = { fetchMs: booted.fetchMs, loadMs: booted.loadMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
+    if (bootingSince !== null) showLinux(booted.holospace, ", booting");
+    else showLinux(booted.holospace, `, x86-64 Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
+    showTerminal();
+  } catch (error) {
+    bootingSince = null;
+    stopMachineWorker();
+    say("linux-state", `Could not boot x86-64 Linux: ${error.code ?? error.message}`, "bad");
+    $("linux-boot").disabled = $("linux-open").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   }
 });
 
@@ -308,27 +465,6 @@ $("term-form").addEventListener("submit", async (event) => {
   const line = $("term-in").value;
   $("term-in").value = "";
   try { await machineCall("input", { text: line + "\n" }); } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
-});
-// Keys typed with the terminal itself focused go to the guest's tty as they are pressed: the guest
-// echoes, edits the line, completes on Tab and recalls history. The text block shows lines, not a
-// screen, so a full-screen program (an editor, a pager) is not drawn correctly.
-const KEYS = { Enter: "\r", Backspace: "\u007f", Tab: "\t", Escape: "\u001b", ArrowUp: "\u001b[A", ArrowDown: "\u001b[B", ArrowRight: "\u001b[C", ArrowLeft: "\u001b[D", Home: "\u001b[H", End: "\u001b[F", Delete: "\u001b[3~" };
-function keyBytes(event) {
-  if (event.metaKey || event.altKey || event.isComposing) return null;
-  if (event.ctrlKey) return /^[a-z]$/i.test(event.key) ? String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64) : null;
-  return KEYS[event.key] ?? (event.key.length === 1 ? event.key : null);
-}
-$("term").addEventListener("keydown", (event) => {
-  const text = keyBytes(event);
-  if (text === null || machine === null || $("term-in").disabled) return;
-  event.preventDefault();
-  machineCall("input", { text }).catch(() => {});
-});
-$("term").addEventListener("paste", (event) => {
-  const text = event.clipboardData?.getData("text");
-  if (!text || machine === null || $("term-in").disabled) return;
-  event.preventDefault();
-  machineCall("input", { text: text.replace(/\r?\n/g, "\r") }).catch(() => {});
 });
 $("term-interrupt").addEventListener("click", () => machineCall("input", { text: "\u0003" }).catch(() => {}));
 
@@ -340,7 +476,7 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
     try {
       const started = performance.now();
       // After a reload there is no machine worker yet; a resume needs one to run in.
-      if (action === "resume" && machine === null) await startMachineWorker();
+      if (action === "resume" && machine === null) { await terminal(); await startMachineWorker(machineKindSeen ?? "riscv64"); }
       const life = await call("machine-life", { action });
       let note = "";
       if (life.kept) {
@@ -348,12 +484,17 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
         note = `, ${Math.round(life.kept.storedBytes / 1e5) / 10} MB new of ${Math.round(life.kept.bytes / 1e6)} MB, ${life.kept.durable ? "stored" : "in memory"} in ${Math.round(performance.now() - started)} ms`;
       }
       if (life.answer === "resumed") {
-        if (!screen) print("holospace:/workspace# ");
+        if (!screen) print(machinePrompt);
         note = `, resumed from the store in ${Math.round(performance.now() - started)} ms`;
       }
+      // A suspended machine holds no memory. Its state is in the store, and the emulator's WebAssembly memory
+      // (over a gigabyte at its peak, and never given back while its worker lives) goes with the worker. A
+      // resume starts a new one. Kept alive, it stayed until collected, and in WebKit on a CI runner the next
+      // page's resume or suspend found no memory left and the emulator stopped (`unreachable`).
+      if (life.answer === "paused") stopMachineWorker();
       say("linux-answer", `${action}: ${life.answer}`);
       showLinux(life.holospace, note);
-      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = false; }
+      if (life.answer === "ended") { stopMachineWorker(); $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false; }
     } catch (error) { say("linux-answer", `refused: ${error.code ?? error.message}`); }
   });
 }
@@ -363,8 +504,10 @@ try {
   window.holospace.store = window.holospace.kernels.store;
   $("registry-load").disabled = false;
   // A machine suspended before a reload is still there: show it, ready to resume.
-  const seen = (await call("machine-state")).holospace;
-  if (seen.phase === "provisioned") $("linux-open").disabled = false;
+  const state = await call("machine-state");
+  const seen = state.holospace;
+  machineKindSeen = state.kind;
+  if (seen.phase === "provisioned") $("linux-open").disabled = $("linux-boot").disabled = $("linux-v64").disabled = $("linux-x64").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;
   say("status", `Kernel open: one proved holo, ${Object.keys(opened.kernels).length} kernels, ${opened.vectors} of its own vectors replayed`, "good");

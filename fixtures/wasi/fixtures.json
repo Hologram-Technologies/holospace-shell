@@ -1,0 +1,19 @@
+{
+ "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+ "target": "wasm32-wasip2",
+ "command": "cargo build --release --locked --target wasm32-wasip2",
+ "components": {
+  "probe.wasm": {
+   "blake3": "blake3:1599dbd96485f313c34f98b76433e6d53d47a57d85a4aae03f0bfb1e848bcdf8",
+   "size": 138796
+  },
+  "sockets.wasm": {
+   "blake3": "blake3:4991934b46c5e27bc9e2a171e8002d7a125fee3752ab6309b7b986631a057773",
+   "size": 125580
+  },
+  "tty.wasm": {
+   "blake3": "blake3:f9a8e8338e7d25fd7dca71f894e1d5f345a30b59b7066e1428ff6c1f0af0c85e",
+   "size": 84898
+  }
+ }
+}

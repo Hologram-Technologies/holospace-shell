@@ -1,3 +1,10 @@
 * text=auto eol=lf
 *.holo binary
 *.gz binary
+*.wasm binary
+*.bin binary
+vendor/v64/libv86.mjs -text
+vendor/v64/v86-bochs-vga.js -text
+trust/trusted_root.json -text
+fixtures/sigstore/** -text
+fixtures/signed/*.pem -text

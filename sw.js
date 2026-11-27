@@ -1,64 +1,116 @@
 // The service worker. precache.json (written by precache.mjs) lists every
-// file of the shell and a version that is the hash of them all. Install keeps
-// the whole list, so one visit is enough to open the shell with no network:
-// the page and its modules load before any worker controls them, and would
-// otherwise never pass through here. Apps are kept as they pass.
+// file of the shell, the SHA-256 of each, and a version that is the hash of
+// them all. Install keeps the whole list, so one visit is enough to open the
+// shell with no network: the page and its modules load before any worker
+// controls them, and would otherwise never pass through here. Apps are kept
+// as they pass.
 //
-// A returning visit is answered from the release this browser holds, with no
-// network at all. While the page loads, precache.json is read in the
-// background; a version not held is kept whole beside the one in use and the
-// page is told, and the next navigation moves to it. A page never mixes two
-// releases: the one it started with stays until it is left. Nothing here
-// decides anything about an app.
+// A navigation is where a page begins, so it is where a release is chosen.
+// It asks the site for precache.json, waiting a moment at most. A version not
+// held is kept whole first, copying from a held release every file whose
+// bytes it already has, so only what changed is fetched; the page then opens
+// on it, so a deploy is seen on the next load. With no network, or no answer
+// in time, the page opens on the newest whole release held, and a newer one
+// is looked for in the background and the page told. A page never mixes two
+// releases: everything it and its workers ask for is answered from the one
+// it opened on, and a release is dropped only once no page known to use it
+// is open. Nothing here decides anything about an app.
 const MANIFEST = "./precache.json";
 const PREFIX = "holospace-shell-";
-let current = null;
+// How long a navigation waits for precache.json before it opens on what is held.
+const ASK = 3000;
+// A release is whole once this entry is in its cache; one that is still being kept is never used.
+// The entry holds the release's manifest, so a later release can tell which files it shares.
+const WHOLE = "./__whole";
 
-async function manifest() {
-  const response = await fetch(MANIFEST, { cache: "no-store" });
+let current = null;
+/** Each page (and worker a page started) by client id, to the release it opened on. */
+const releaseOf = new Map();
+/** Releases being kept now, by cache name. */
+const keeping = new Map();
+
+async function manifest(wait) {
+  const response = await fetch(MANIFEST, { cache: "no-store", ...(wait === undefined ? {} : { signal: AbortSignal.timeout(wait) }) });
   if (!response.ok) throw new Error(`precache.json: HTTP ${response.status}`);
   return response.json();
 }
 
-// A release is whole once this entry is in its cache; one that is still being kept is never used.
-const WHOLE = "./__whole";
-
-/** Keep every file of a release beside the others. Returns its cache's name. */
-async function keep({ version, files }) {
-  const name = PREFIX + version;
-  const cache = await caches.open(name);
-  if (!(await cache.match(WHOLE))) {
-    await cache.addAll(files.map((file) => new Request(file, { cache: "no-store" })));
-    await cache.put(WHOLE, new Response(version));
-  }
-  return name;
+/** The manifest a whole release was kept from, or null when it is not whole. A release kept by an earlier worker holds only its version: it lists nothing. */
+async function wholeManifest(name) {
+  if (!(await caches.has(name))) return null;
+  const entry = await (await caches.open(name)).match(WHOLE);
+  if (!entry) return null;
+  const text = await entry.text();
+  try { const kept = JSON.parse(text); if (kept && Array.isArray(kept.files)) return kept; } catch { /* the earlier form */ }
+  return { version: text, files: null, sums: {} };
 }
 
-/** The newest whole release held, or null. With `settle`, it becomes the one in use and the others are dropped. */
-async function newest({ settle = false } = {}) {
-  let found = null;
+const address = (file) => { const url = new URL(file, location.href); return url.origin + url.pathname; };
+
+/** A copy of `file` from a held release whose bytes are `sum`, or null. */
+async function copyOf(file, sum) {
   for (const name of await caches.keys()) {
-    if (name.startsWith(PREFIX) && (await (await caches.open(name)).match(WHOLE))) found = name;
+    if (!name.startsWith(PREFIX)) continue;
+    const kept = await wholeManifest(name);
+    if (kept?.sums?.[file] !== sum) continue;
+    const response = await (await caches.open(name)).match(file);
+    if (response) return response;
   }
-  if (settle && found !== null) {
-    current = found;
-    for (const other of await caches.keys()) if (other.startsWith(PREFIX) && other !== found) await caches.delete(other);
+  return null;
+}
+
+/** Keep every file of a release beside the others. Returns its cache's name. */
+function keep(release) {
+  const name = PREFIX + release.version;
+  if (!keeping.has(name)) {
+    keeping.set(name, (async () => {
+      const cache = await caches.open(name);
+      if (await cache.match(WHOLE)) return name;
+      const sums = release.sums ?? {};
+      await Promise.all(release.files.map(async (file) => {
+        const copy = typeof sums[file] === "string" ? await copyOf(file, sums[file]) : null;
+        if (copy) return cache.put(file, copy);
+        const response = await fetch(new Request(file, { cache: "no-store" }));
+        if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
+        await cache.put(file, response);
+      }));
+      await cache.put(WHOLE, new Response(JSON.stringify({ version: release.version, files: release.files, sums }), { headers: { "content-type": "application/json" } }));
+      return name;
+    })().finally(() => keeping.delete(name)));
   }
+  return keeping.get(name);
+}
+
+/** The newest whole release held, or null. */
+async function newest() {
+  let found = null;
+  for (const name of await caches.keys()) if (name.startsWith(PREFIX) && (await wholeManifest(name))) found = name;
   return found;
 }
 
-async function cacheName() {
-  current ??= (await newest()) ?? (await keep(await manifest()));
-  return current;
+/** Drop every release no open page is known to use, and none being kept. `fresh` is a page just opened, not yet among the clients. */
+async function drop(fresh) {
+  const open = new Set((await self.clients.matchAll({ type: "all", includeUncontrolled: true })).map((client) => client.id));
+  for (const id of [...releaseOf.keys()]) if (id !== fresh && !open.has(id)) releaseOf.delete(id);
+  const used = new Set([current, ...releaseOf.values(), ...keeping.keys()]);
+  for (const name of await caches.keys()) if (name.startsWith(PREFIX) && !used.has(name)) await caches.delete(name);
 }
 
 /** Read precache.json; a release not held is kept whole, and every page is told it is there. */
 async function lookForRelease() {
   const latest = await manifest();
   const name = PREFIX + latest.version;
-  if (name === (await newest())) return;
+  if (name === current || (await wholeManifest(name))) return;
   await keep(latest);
   for (const client of await self.clients.matchAll({ includeUncontrolled: true })) client.postMessage({ holospaceRelease: latest.version });
+}
+
+/** The release a request is answered from: its page's, or else the one in use. */
+async function releaseFor(clientId) {
+  const mine = releaseOf.get(clientId) ?? current;
+  if (mine !== null && mine !== undefined && (await wholeManifest(mine))) return mine;
+  current = (await newest()) ?? (await keep(await manifest()));
+  return current;
 }
 
 self.addEventListener("install", (event) => event.waitUntil(manifest().then(keep).then(() => self.skipWaiting())));
@@ -97,25 +149,58 @@ async function ideFile(request, hex, path) {
   return kept ?? new Response("not a file of this IDE, or not held and not reachable now", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 
+async function navigate(event) {
+  const { request } = event;
+  let name = null;
+  try {
+    name = await keep(await manifest(ASK));
+  } catch {
+    // No network, no answer in time, or a file of the new release not reachable: what is held stands, and a newer one is looked for.
+    name = await newest();
+    event.waitUntil(lookForRelease().catch(() => { /* no network: the held release stands */ }));
+  }
+  if (name === null) return fetch(request);
+  current = name;
+  if (event.resultingClientId) releaseOf.set(event.resultingClientId, name);
+  event.waitUntil(drop(event.resultingClientId).catch(() => {}));
+  return (await (await caches.open(name)).match(request, { ignoreSearch: true })) ?? fetch(request);
+}
+
+// A file the release does not list (an app, ide.json, origin.json) is kept as it passes. A setting the page asks to
+// revalidate (no-cache, reload: ide.json, origin.json) is fetched fresh, and the kept copy answers only when there is
+// no network; a file the release lists never is. Bytes asked for no-store are checked against their label by the page,
+// so a kept copy is as good as the site's and is answered first, as it always was.
+const FRESH = new Set(["no-cache", "reload"]);
+async function answer(event) {
+  const { request } = event;
+  const name = await releaseFor(event.clientId);
+  // A worker a page starts runs on that page's release.
+  if (event.resultingClientId) releaseOf.set(event.resultingClientId, name);
+  const cache = await caches.open(name);
+  const files = (await wholeManifest(name))?.files;
+  const listed = Array.isArray(files) && files.some((file) => address(file) === address(request.url));
+  const kept = await cache.match(request);
+  const keepIt = (response) => { if (response.ok && !request.url.endsWith("/precache.json")) return cache.put(request, response.clone()); };
+  if (listed || !Array.isArray(files) || !FRESH.has(request.cache)) {
+    if (kept) return kept;
+    const response = await fetch(request);
+    await keepIt(response);
+    return response;
+  }
+  let response;
+  try { response = await fetch(request); } catch (error) { if (kept) return kept; throw error; }
+  if (response.status === 404) await cache.delete(request);
+  else await keepIt(response);
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET" || new URL(request.url).origin !== location.origin) return;
-  const ide = IDE.exec(new URL(request.url).pathname);
+  // The local prism-code server's own answers (its project listing, its live events: dev.mjs) are its, now, never kept:
+  // an event stream kept here would never end.
+  if (new URL(request.url).pathname.startsWith("/_hologram/")) return;
+  const ide =IDE.exec(new URL(request.url).pathname);
   if (ide) return event.respondWith(ideFile(request, ide[1], ide[2]));
-  event.respondWith((async () => {
-    if (request.mode === "navigate") {
-      // A navigation is where a page begins, so it is where the newest whole release is taken up.
-      const name = await newest({ settle: true });
-      const kept = name === null ? undefined : await (await caches.open(name)).match(request, { ignoreSearch: true });
-      event.waitUntil(lookForRelease().catch(() => { /* no network: the held release stands */ }));
-      if (kept) return kept;
-      return fetch(request);
-    }
-    const cache = await caches.open(await cacheName());
-    const kept = await cache.match(request);
-    if (kept) return kept;
-    const response = await fetch(request);
-    if (response.ok && !request.url.endsWith("/precache.json")) cache.put(request, response.clone());
-    return response;
-  })());
+  event.respondWith(request.mode === "navigate" ? navigate(event) : answer(event));
 });

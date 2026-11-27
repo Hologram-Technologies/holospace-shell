@@ -202,9 +202,14 @@ export function containerRuntime({ store, engine, names = null }) {
   }
 
   return Object.freeze({
-    /** Store the code, the initial state and the parameters, then the manifest. Its κ is the container's id. */
+    /**
+     * Store the code, the initial state and the parameters, then the manifest. Its κ is the container's id.
+     * `code` may be the κ of code the store already holds, which is then neither read nor written again: the
+     * id is a function of the labels alone. Code the store does not hold is refused (runtime.absent).
+     */
     async provision({ code, initialState = new Uint8Array(), parameters = new Uint8Array() }) {
-      return put(containerManifestBytes({ code: await put(code), initialState: await put(initialState), parameters: await put(parameters) }));
+      const codeKappa = typeof code === "string" ? ((await store.contains(code)) ? code : refuse("runtime.absent", `the code ${code} is not in the store`)) : await put(code);
+      return put(containerManifestBytes({ code: codeKappa, initialState: await put(initialState), parameters: await put(parameters) }));
     },
     /** Store a capability set. Its κ is the authority a container is spawned under. */
     grant: (caps) => put(capabilitySetBytes(caps)),
@@ -402,6 +407,23 @@ export async function journalFrom(store, state, { containerId = null } = {}) {
  */
 const GUEST = `
 let compiled = null;
+// A new instance reserves its memory's address space, about 10 GiB, from the whole browser process. When the process has
+// none left, the engine refuses with "Out of memory: Cannot allocate Wasm memory". It collects this thread's own spent
+// instances before it refuses, but not other threads': a replay's worker holds one per vector until it is ended a few
+// seconds later. Space comes back as those end, so the instance is asked for again, a few times and later each time,
+// before the request fails. Any other error fails at once. (What held the most, the page's kernel answering the same
+// requests on a fresh instance each time, now answers each distinct request once: kernel.mjs.)
+const OUT_OF_SPACE = /Out of memory|Cannot allocate Wasm memory/;
+const RETRY_MS = [25, 100, 400, 1000]; // 1.5 s in all, inside the 2 s a request is granted
+async function instantiate() {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return new WebAssembly.Instance(compiled, {}); }
+    catch (error) {
+      if (!(error instanceof RangeError) || !OUT_OF_SPACE.test(String(error.message)) || attempt >= RETRY_MS.length) throw error;
+      await new Promise((done) => setTimeout(done, RETRY_MS[attempt]));
+    }
+  }
+}
 on(async (message) => {
   if (message.code) {
     try { compiled = await WebAssembly.compile(message.code); post({ ready: true }); }
@@ -409,7 +431,7 @@ on(async (message) => {
     return;
   }
   try {
-    const exports = new WebAssembly.Instance(compiled, {}).exports;
+    const exports = (await instantiate()).exports;
     const request = message.request;
     const at = exports.holo_alloc(request.length) >>> 0;
     new Uint8Array(exports.memory.buffer).set(request, at);
@@ -424,11 +446,11 @@ on(async (message) => {
 const NODE_PORT = `const port = require("node:worker_threads").parentPort; const on = (take) => port.on("message", take); const post = (message, transfer) => port.postMessage(message, transfer);`;
 const PAGE_PORT = `const on = (take) => { self.onmessage = (event) => take(event.data); }; const post = (message, transfer) => self.postMessage(message, transfer || []);`;
 const SETUP_MS = 10000;
-/** A worker running GUEST, as { post, end, onmessage, onerror }: a page's Worker, or Node's. */
-async function guestWorker() {
+/** A worker running `source` (GUEST by default), as { post, end, onmessage, onerror }: a page's Worker, or Node's. */
+async function guestWorker(source = GUEST, { module = false } = {}) {
   if (typeof Worker === "function" && typeof Blob === "function" && typeof URL?.createObjectURL === "function") {
-    const address = URL.createObjectURL(new Blob([PAGE_PORT, GUEST], { type: "text/javascript" }));
-    const worker = new Worker(address);
+    const address = URL.createObjectURL(new Blob([PAGE_PORT, source], { type: "text/javascript" }));
+    const worker = module ? new Worker(address, { type: "module" }) : new Worker(address);
     const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { worker.terminate(); URL.revokeObjectURL(address); }, hold() {}, release() {}, onmessage: null, onerror: null };
     worker.onmessage = (event) => port.onmessage?.(event.data);
     worker.onerror = (event) => { event.preventDefault?.(); port.onerror?.(new Error(event.message ?? "the guest's worker failed")); };
@@ -436,7 +458,7 @@ async function guestWorker() {
   }
   const threads = "node:worker_threads";
   const { Worker: NodeWorker } = await import(/* @vite-ignore */ threads);
-  const worker = new NodeWorker(NODE_PORT + GUEST, { eval: true });
+  const worker = new NodeWorker(NODE_PORT + source, { eval: true });
   const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { worker.terminate(); }, hold: () => worker.ref(), release: () => worker.unref(), onmessage: null, onerror: null };
   worker.on("message", (message) => port.onmessage?.(message));
   worker.on("error", (error) => port.onerror?.(error));
@@ -546,6 +568,216 @@ export function prismEngine({ now = () => performance.now(), journal = "step" } 
     /** Wait for everything answered so far to be saved; refused with the store's own error if it cannot be. */
     async flush(instance) { await save(instance); if (instance.pending.length > 0) throw instance.failed ?? Object.assign(new Error("the journal could not be saved"), { code: "engine.state" }); },
     /** The journal as it stands: [[request κ, answer κ]]. */
+    journalOf: (instance) => instance.journal.map((step) => [...step]),
+  });
+}
+
+// ── the engine for an app that keeps a session ─────────────────────────────────────────────────
+/**
+ * The guest of a session-world app runs in a worker of its own as well, but a session is the package's
+ * to run (prism-code's loadArchive(...).open()), so the worker loads the package's reader and the holo
+ * itself. Before the holo is read there, the worker's WebAssembly.compile is bound to capMemory, so
+ * every module the package compiles in it is held to the holospace's memory limit.
+ */
+const SESSION_GUEST = `
+let session = null;
+on(async (message) => {
+  if (message.holo) {
+    try {
+      const { capMemory, loadArchive } = await import(message.entry);
+      if (message.memory) {
+        const compile = WebAssembly.compile.bind(WebAssembly);
+        WebAssembly.compile = (bytes) => compile(capMemory(new Uint8Array(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes), BigInt(message.memory)));
+      }
+      const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
+      session = await app.open();
+      post({ ready: true });
+    } catch (error) { post({ ready: false, code: error && error.code, message: String(error && error.message || error) }); }
+    return;
+  }
+  try {
+    const answers = (await session.dispatch(message.request)).map((answer) => answer.slice());
+    post({ id: message.id, answers }, answers.map((answer) => answer.buffer));
+  } catch (error) { post({ id: message.id, ended: (error && error.code) || "session.failed", message: String(error && error.message || error) }); }
+});
+`;
+/** The most steps a session keeps: past it, it takes no more (session.full), as run() does. */
+export const SESSION_STEPS_MAXIMUM = 10_000;
+// A session step's answer, as one value: 0, then the answers, each with its length; or 1, then the code of what ended it.
+const answersBytes = (answers) => join([Uint8Array.of(0), u32(answers.length), ...answers.flatMap((answer) => [u32(answer.length), answer])]);
+const endedBytes = (code) => join([Uint8Array.of(1), enc.encode(String(code))]);
+function answersOf(bytes) {
+  if (bytes[0] === 1) return { ended: dec.decode(bytes.subarray(1)) };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const answers = [];
+  let at = 5;
+  for (let i = 0, count = view.getUint32(1, true); i < count; i++) { const length = view.getUint32(at, true); answers.push(bytes.slice(at + 4, at + 4 + length)); at += 4 + length; }
+  return { answers };
+}
+const sameBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+/**
+ * The engine for an app that keeps a session (hologram:guest/core-wasm@2). Its code is the whole holo:
+ * the package opens the session from it. Its state is its journal, as for prismEngine, with each step's
+ * answers (or the code of what ended the session) as the answer. No guest memory is ever saved: a
+ * session is rebuilt by giving a fresh one the same requests in the same order, and each rebuilt answer
+ * must be the journaled one, or the session is refused (session.diverged). So after a reload, after a
+ * suspend, and after a request that ran out of time and took its worker with it, the session is where
+ * the journal says it was. A step that fails ends the session, and that end is journaled.
+ *
+ * `entry` is the address of what the worker imports (session-worker.mjs: the package's reader and
+ * capMemory). By default, in a page, session-worker.bundle.mjs beside this module or the bundle that
+ * holds it; in Node, session-worker.mjs, which needs no build.
+ */
+const SESSION_ENTRY = () => new URL(typeof Worker === "function" ? "./session-worker.bundle.mjs" : "./session-worker.mjs", import.meta.url).href;
+
+/**
+ * Replay a holo's acceptance vectors in a worker of their own, which is ended when they are done.
+ *
+ * Every vector runs on a fresh instance of the guest (the package's acceptance), and the engine keeps each
+ * instance's memory reserved until it is collected: about 10 GiB of address space apiece, against roughly a
+ * terabyte for the whole browser process. Replayed on a page's own thread, on every open and every proved build,
+ * they piled up there (123 in one run of the edit loop) until another thread of the page, an app's guest, could
+ * get no instance at all ("Out of memory: Cannot allocate Wasm memory for new instance"). Ending the worker gives
+ * all of it back at once, whatever the collector has done. Gives { total, passed, failed }, `failed` a count.
+ *
+ * The bytes are the ones the caller has just read and judged (seal, members, provenance); the worker reads them
+ * again only to run them. `entry` is what the worker imports the package's reader from (session-worker.mjs).
+ */
+const REPLAY_GUEST = `
+on(async (message) => {
+  try {
+    const { loadArchive } = await import(message.entry);
+    const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
+    const result = await app.acceptance();
+    post({ done: true, total: result.total, passed: result.passed, failed: result.failed.length });
+  } catch (error) { post({ done: false, code: error && error.code, message: String(error && error.message || error) }); }
+});
+`;
+// One worker per replay, started when it is needed. A worker kept warm in advance was faster to reopen an app from
+// the store, but WebKit on Linux lost some of those workers' answers, and its tests failed; this way passed in every
+// engine there. A replay that does not answer in REPLAY_MS is stopped.
+const REPLAY_MS = 60000;
+/** Throws `engine.setup` when no worker could be started here; the caller then replays on its own thread. */
+export async function replayInWorker(holo, { entry = SESSION_ENTRY() } = {}) {
+  let port;
+  try { port = await guestWorker(REPLAY_GUEST, { module: true }); } catch (error) { throw Object.assign(new Error(`no worker for the replay: ${error?.message ?? error}`), { code: "engine.setup" }); }
+  port.hold();
+  try {
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`the replay's worker did not answer in ${REPLAY_MS} ms`), { code: "engine.time" })), REPLAY_MS);
+      port.onmessage = (message) => { clearTimeout(timer); resolve(message); };
+      port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`the replay's worker failed: ${error?.message ?? error}`), { code: "engine.trap" })); };
+      const copy = holo.slice();
+      port.post({ holo: copy, entry }, [copy.buffer]);
+    });
+    if (!reply.done) throw Object.assign(new Error(reply.message), { code: reply.code ?? "engine.trap" });
+    return { total: reply.total, passed: reply.passed, failed: reply.failed };
+  } finally {
+    port.release();
+    port.end();
+  }
+}
+export function sessionEngine({ entry = SESSION_ENTRY(), now = () => performance.now() } = {}) {
+  const save = (instance) => (instance.writing = instance.writing.then(async () => {
+    if (instance.pending.length === 0) return;
+    const steps = instance.pending;
+    instance.pending = [];
+    try {
+      const head = await instance.store.put("blake3", journalBytes({ containerId: instance.containerId, previous: instance.head, steps }));
+      instance.head = head;
+      instance.saved += steps.length;
+      instance.failed = null;
+      await instance.onSaved?.({ state: enc.encode(head), saved: instance.saved });
+    } catch (error) {
+      instance.pending = [...steps, ...instance.pending];
+      instance.failed = error;
+    }
+  }));
+  const ask = (port, message, ms, code = "engine.time") => new Promise((resolve, reject) => {
+    const timer = ms > 0 ? setTimeout(() => reject(Object.assign(new Error(`the guest did not answer in the ${ms} ms this holospace grants one request; it was stopped`), { code, limitMs: ms })), ms) : null;
+    const settle = (work) => { if (timer !== null) clearTimeout(timer); work(); };
+    port.onmessage = (reply) => { if (message.id !== undefined && reply.id !== message.id) return; settle(() => resolve(reply)); };
+    port.onerror = (error) => settle(() => reject(Object.assign(new Error(`the guest stopped: ${error?.message ?? error}`), { code: "engine.trap", lost: true })));
+    port.post(message);
+  });
+  // A worker holding a session at the journal's last step: opened, then given every journaled request again.
+  const ready = (instance) => (instance.worker ??= (async () => {
+    const port = await guestWorker(SESSION_GUEST, { module: true });
+    port.hold();
+    try {
+      const opened = await ask(port, { holo: instance.code, entry, memory: instance.memory }, SETUP_MS);
+      if (!opened.ready) refuse(opened.code === "engine.memory" ? "engine.memory" : "engine.module", `the session did not open: ${opened.message}`);
+      for (const [index, step] of instance.history.entries()) {
+        const expected = answersOf(step.answer);
+        if (expected.ended !== undefined) break;
+        const reply = await ask(port, { id: ++instance.asked, request: step.request.slice() }, instance.cpuLimitMs);
+        if (reply.ended !== undefined || reply.answers.length !== expected.answers.length || reply.answers.some((answer, i) => !sameBytes(answer, expected.answers[i]))) refuse("session.diverged", `step ${index + 1} does not answer now what the journal says it answered`);
+      }
+    } catch (error) { port.end(); instance.worker = null; throw error; }
+    port.release();
+    return port;
+  })());
+  const drop = async (instance) => { const worker = instance.worker; instance.worker = null; if (worker) try { (await worker).end(); } catch { /* it never started */ } };
+  const record = (instance, request, answer) => {
+    const step = { request: request.slice(), answer };
+    instance.history.push(step);
+    instance.journal.push([labelOf(step.request), labelOf(answer)]);
+    instance.pending.push(step);
+    save(instance);
+  };
+  return Object.freeze({
+    async instantiate(code, { capabilities: grant, store, onSaved = null, containerId }) {
+      const instance = { code: code.slice(), store, containerId, memory: grant.memoryMaxBytes === 0n ? null : String(grant.memoryMaxBytes), cpuLimitMs: Number(grant.cpuTimePerEventMs), history: [], journal: [], pending: [], head: null, saved: 0, failed: null, writing: Promise.resolve(), onSaved, ended: null, last: null, worker: null, asked: 0, queue: Promise.resolve() };
+      await ready(instance);
+      return instance;
+    },
+    async init(instance, state) { if (state.length !== 0) refuse("engine.state", "a session starts with no state"); },
+    /** One request in; its answers out, as an array. A step that fails ends the session, and is journaled as its end. */
+    event(instance, request) {
+      const turn = instance.queue.then(async () => {
+        if (instance.ended !== null) refuse("session.closed", `the session has ended (${instance.ended}); terminate the holospace to begin a new one`);
+        if (instance.history.length >= SESSION_STEPS_MAXIMUM) refuse("session.full", `the session has taken ${SESSION_STEPS_MAXIMUM} steps, the most it keeps`);
+        const port = await ready(instance);
+        const started = now();
+        port.hold();
+        let reply;
+        try { reply = await ask(port, { id: ++instance.asked, request: request.slice() }, instance.cpuLimitMs); }
+        catch (error) { if (error?.code === "engine.time" || error?.lost) await drop(instance); throw error; }
+        finally { if (instance.worker !== null) port.release(); instance.last = { ms: now() - started }; }
+        if (reply.ended !== undefined) {
+          instance.ended = reply.ended;
+          record(instance, request, endedBytes(reply.ended));
+          await drop(instance);
+          refuse(reply.ended, `the step failed, which ended the session: ${reply.message}`);
+        }
+        record(instance, request, answersBytes(reply.answers));
+        return reply.answers;
+      });
+      instance.queue = turn.catch(() => {});
+      return turn;
+    },
+    dispose: (instance) => drop(instance),
+    savedOf: (instance) => ({ steps: instance.journal.length, saved: instance.saved, failed: instance.saved < instance.journal.length ? instance.failed : null }),
+    async flush(instance) { await save(instance); if (instance.pending.length > 0) throw instance.failed ?? Object.assign(new Error("the journal could not be saved"), { code: "engine.state" }); },
+    async state(instance) {
+      await save(instance);
+      if (instance.pending.length > 0) throw instance.failed ?? Object.assign(new Error("the journal could not be saved"), { code: "engine.state" });
+      return instance.head === null ? new Uint8Array() : enc.encode(instance.head);
+    },
+    async restore(instance, bytes) {
+      const steps = await journalFrom(instance.store, bytes, { containerId: instance.containerId });
+      instance.history = steps.map(({ request, answer }) => ({ request, answer }));
+      instance.journal = steps.map((step) => step.labels);
+      instance.pending = [];
+      instance.saved = steps.length;
+      instance.head = bytes.length === 0 ? null : dec.decode(bytes);
+      const last = steps.at(-1);
+      instance.ended = last && answersOf(last.answer).ended !== undefined ? answersOf(last.answer).ended : null;
+      // The session is rebuilt now, so a history that no longer answers as it did is refused here, before any request.
+      await drop(instance);
+      if (instance.ended === null) await ready(instance);
+    },
     journalOf: (instance) => instance.journal.map((step) => [...step]),
   });
 }
