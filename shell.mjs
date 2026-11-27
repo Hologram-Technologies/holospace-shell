@@ -23,7 +23,8 @@ addEventListener("online", showOffline);
 addEventListener("offline", showOffline);
 showOffline();
 
-const worker = new Worker(scriptURL("./worker.bundle.mjs"), { type: "module" });
+// worker-start.mjs asks for the kernel at once, then loads the worker's bundle (worker.bundle.mjs).
+const worker = new Worker(scriptURL("./worker-start.mjs"), { type: "module" });
 let next = 0;
 const waiting = new Map();
 worker.onmessage = ({ data }) => {
@@ -373,11 +374,15 @@ for (const button of document.querySelectorAll("#linux-life button[data-action]"
 }
 
 try {
-  window.holospace.kernels = await call("kernels");
+  // The kernels and the machine's state are asked for together: the worker answers each once it is ready.
+  const asking = call("kernels");
+  const looking = call("machine-state");
+  looking.catch(() => {});
+  window.holospace.kernels = await asking;
   window.holospace.store = window.holospace.kernels.store;
   $("registry-load").disabled = false;
   // A machine suspended before a reload is still there: show it, ready to resume.
-  const seen = (await call("machine-state")).holospace;
+  const seen = (await looking).holospace;
   if (seen.phase === "provisioned") $("linux-open").disabled = false;
   else showLinux(seen, seen.recovered === "durable" ? ", kept from an earlier visit" : "");
   const opened = window.holospace.kernels;

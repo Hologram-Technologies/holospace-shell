@@ -13,7 +13,7 @@
 // each is opened by a fixed rule instead: its bytes must be the pinned ones,
 // verify as a holo, and pass every one of their own acceptance vectors.
 import { loadArchive, parseArchiveAsync } from "./vendor/prism-code/src/index.mjs";
-import { blake3Hex, ready as hashing } from "./hash.mjs";
+import { blake3Hex, readyWithin } from "./hash.mjs";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -69,9 +69,10 @@ async function openHolo({ holoBytes, pin, sha256: second = null }) {
   // holo's seal, and each object's label once; its label is held to the pin before anything parsed is used.
   const second256 = sha256(holoBytes);
   second256.catch(() => {});
-  // The hashing module, if it is not ready yet: the digests are the same without it, but it is several times faster
-  // in most engines than waiting for it costs. `hashing` never fails.
-  await hashing;
+  // The hashing module is waited for a little, up to 30 ms, if it is the first choice here and not ready yet: where it
+  // is (Chromium, WebKit) it hashes the kernel four to five times faster than JavaScript, and once the parse has
+  // begun nothing else runs on this thread, the module's own start included. The digests are the same either way.
+  await readyWithin(30);
   let parsed;
   try {
     parsed = await parseArchiveAsync(holoBytes);

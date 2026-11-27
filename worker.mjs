@@ -17,7 +17,15 @@ const refuse = (code, message) => { throw Object.assign(new Error(message), { co
 // every open, whatever its bytes came from.
 const KEPT = "holospace-opened-1";
 const bytesOf = async (url) => {
-  const cache = globalThis.caches ? await caches.open(KEPT).catch(() => null) : null;
+  const opening = globalThis.caches ? caches.open(KEPT).catch(() => null) : Promise.resolve(null);
+  // What worker-start.mjs asked for before this bundle had loaded, if it did: its response, and its bytes already read.
+  const early = await globalThis.holospaceWorkerAhead?.(url);
+  const read = early?.response.ok ? await early.bytes.catch(() => null) : null;
+  if (read !== null) {
+    opening.then((cache) => cache?.put(url, early.response)).catch(() => {});
+    return new Uint8Array(read);
+  }
+  const cache = await opening;
   let response;
   try {
     response = await fetch(url);
@@ -27,7 +35,8 @@ const bytesOf = async (url) => {
     return new Uint8Array(await response.arrayBuffer());
   }
   if (!response.ok) refuse("load.fetch", `${url} answered ${response.status}`);
-  if (cache) await cache.put(url, response.clone()).catch(() => {});
+  // Kept beside the reading, not before it: the bytes are not held back while the cache writes them.
+  if (cache) cache.put(url, response.clone()).catch(() => {});
   return new Uint8Array(await response.arrayBuffer());
 };
 const json = async (url) => JSON.parse(dec.decode(await bytesOf(url)));
@@ -170,9 +179,12 @@ const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.lif
 // Where a start's time goes, in ms from this worker's own beginning: its modules loaded, the kernel's
 // bytes fetched, the kernel checked and open, the store open.
 const timings = { modules: Math.round(performance.now()) };
+// The machine's state as first looked at, begun when the worker is ready (below).
+let firstLook = null;
 const ready = (async () => {
   // The store's backing opens while the kernel is fetched and checked: it needs nothing of the kernel.
-  const backed = bestBacking();
+  // worker-start.mjs began opening it before this bundle had loaded; else it is opened now.
+  const backed = (globalThis.holospaceWorkerBacking ?? Promise.reject()).catch(() => bestBacking());
   backed.catch(() => {});
   const pinned = await json("./kernels/kernel.json");
   const holoBytes = await bytesOf(`./${pinned.holo}`);
@@ -183,6 +195,10 @@ const ready = (async () => {
   store = openStore(await backed, kernels);
   host = createHost(kernels, { store });
   timings.store = Math.round(performance.now());
+  // The page's next question is the machine's state (a look that starts nothing): begun now, beside the answer
+  // about the kernels, and given to that question when it comes.
+  firstLook = provisionMachine();
+  firstLook.catch(() => {});
 })();
 
 // An app the store holds under a name: a κ-label directly, or a SHA-256 name through its alias. The
@@ -327,7 +343,9 @@ self.onmessage = async ({ data }) => {
       value = await openMachine();
     } else if (kind === "machine-state") {
       // Look, without starting anything: after a reload a suspended machine is still there.
-      await provisionMachine();
+      const look = firstLook;
+      firstLook = null;
+      if (look === null || !(await look.then(() => true, () => false))) await provisionMachine();
       value = { holospace: stateOf(machineSpace) };
     } else if (kind === "machine-life") {
       if (!machineSpace) refuse("machine.closed", "the machine has not been opened");

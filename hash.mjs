@@ -26,6 +26,8 @@ const SMALL = 1024;
 let wasm = null;
 // The engine each digest takes once the module is ready: "wasm" or "js".
 const chosen = { blake3: "js", sha256: "js" };
+// The first choice, by the engine's family (below): SpiderMonkey, the one with InternalError, takes JavaScript's.
+const FIRST = typeof globalThis.InternalError === "function" ? "js" : "wasm";
 // Set by chooseEngines: the timing does not change a choice made by hand.
 let pinned = false;
 
@@ -70,7 +72,7 @@ export const ready = (async () => {
     // (Firefox, the one with InternalError) runs JavaScript's BLAKE3 faster than the module's, and its SHA-256 no
     // slower; elsewhere the module is several times faster. A second later, once the page has started, both ways
     // are timed on the probe and the faster is kept from then on (timed). The digests are the same either way.
-    chosen.blake3 = chosen.sha256 = typeof globalThis.InternalError === "function" ? "js" : "wasm";
+    chosen.blake3 = chosen.sha256 = FIRST;
     const later = typeof setTimeout === "function" && typeof performance === "object" ? setTimeout(() => timed(probe), 1000) : null;
     later?.unref?.();
     return "wasm";
@@ -106,6 +108,13 @@ function timed(probe) {
 }
 
 const usesWasm = (digest) => wasm !== null && chosen[digest] === "wasm";
+
+/**
+ * Settles once the module is ready to take the digests, or after `ms`, whichever is first; at once where
+ * JavaScript's digests are the first choice anyway. For a caller about to hash much that would rather wait a
+ * little for the faster engine than hash without it; the digests are the same either way.
+ */
+export const readyWithin = (ms) => (FIRST === "js" ? Promise.resolve() : Promise.race([ready, new Promise((settle) => setTimeout(settle, ms))]));
 
 /** The engine BLAKE3 takes: "wasm" once the module is in use and the faster here, else "js". */
 export const engine = () => (usesWasm("blake3") ? "wasm" : "js");
