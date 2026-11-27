@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Holospace</title>
 <link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./vendor/xterm/xterm.css">
 </head>
 <body>
 <main>
@@ -58,8 +59,8 @@
   </form>
   <section id="linux">
     <h2>Linux</h2>
-    <p>A riscv64 Linux machine, resumed from a published snapshot. It is never booted in your browser.</p>
-    <p><button id="linux-open" type="button" disabled>Open Linux</button></p>
+    <p>A riscv64 Linux machine. Boot Holo Linux to start Debian in this tab and watch the kernel come up, or open the small published machine, resumed at its prompt. Or boot x86-64 Linux: Alpine from its official ISO, on v64, which compiles the guest's code to WebAssembly. Or open Alpine Linux on Hologram's own x86-64 core: Alpine's official root filesystem, resumed at its prompt from a published snapshot.</p>
+    <p><button id="linux-boot" type="button" disabled>Boot Holo Linux</button> <button id="linux-open" type="button" disabled>Open the small machine</button> <button id="linux-v64" type="button" disabled>Boot x86-64 Linux (v64)</button> <button id="linux-x64" type="button" disabled>Open Alpine Linux</button></p>
     <p id="linux-state" data-state="wait"></p>
     <div id="linux-running" hidden>
       <div id="term" aria-live="off" tabindex="0"></div>

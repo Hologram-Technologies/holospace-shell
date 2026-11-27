@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>v64 spike</title>
+<script type="module">
+const worker = new Worker("./worker.mjs", { type: "module" });
+window.spike = { events: [], done: false };
+worker.onmessage = ({ data }) => { window.spike.events.push(data); if (data.kind === "done" || data.kind === "error") window.spike.done = true; };
+worker.onerror = (e) => { window.spike.events.push({ kind: "error", error: e.message }); window.spike.done = true; };
+window.runSpike = (options) => worker.postMessage(options);
+</script>
