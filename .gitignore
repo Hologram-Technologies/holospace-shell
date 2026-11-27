@@ -16,3 +16,4 @@ machine/dist/
 frame/source/node_modules/
 frame/published/
 hash/target/
+fixtures/http/target/
