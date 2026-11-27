@@ -407,6 +407,21 @@ export async function journalFrom(store, state, { containerId = null } = {}) {
  */
 const GUEST = `
 let compiled = null;
+// A new instance reserves its memory's address space, about 10 GiB, from the whole browser process. When the process has
+// none left (other threads' instances not collected yet: an editor's provers, a page's replays), the engine refuses with
+// "Out of memory: Cannot allocate Wasm memory". Space comes back as those are collected, so the instance is asked for
+// again, a few times and later each time, before the request fails. Any other error fails at once.
+const OUT_OF_SPACE = /Out of memory|Cannot allocate Wasm memory/;
+const RETRY_MS = [25, 100, 400, 1000]; // 1.5 s in all, inside the 2 s a request is granted
+async function instantiate() {
+  for (let attempt = 0; ; attempt += 1) {
+    try { return new WebAssembly.Instance(compiled, {}); }
+    catch (error) {
+      if (!(error instanceof RangeError) || !OUT_OF_SPACE.test(String(error.message)) || attempt >= RETRY_MS.length) throw error;
+      await new Promise((done) => setTimeout(done, RETRY_MS[attempt]));
+    }
+  }
+}
 on(async (message) => {
   if (message.code) {
     try { compiled = await WebAssembly.compile(message.code); post({ ready: true }); }
@@ -414,7 +429,7 @@ on(async (message) => {
     return;
   }
   try {
-    const exports = new WebAssembly.Instance(compiled, {}).exports;
+    const exports = (await instantiate()).exports;
     const request = message.request;
     const at = exports.holo_alloc(request.length) >>> 0;
     new Uint8Array(exports.memory.buffer).set(request, at);

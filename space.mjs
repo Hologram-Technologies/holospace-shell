@@ -17,7 +17,7 @@
 // a sandboxed frame, as ever.
 import { adoptedView } from "./adopt.mjs";
 import { sourceOf } from "./source.mjs";
-import { STORE_LOCK, appStore, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, hostedName } from "./holospace.mjs";
+import { STORE_LOCK, appStore, emitter, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
 import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
@@ -29,7 +29,7 @@ import { learnStore, learnedStores, pageStores, parseHoloLink, storeSync, storeU
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
 const refuse = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const state = (window.holospace = { ready: false, error: null, app: null, verdict: null, ide: null, replaced: [], frame: null });
+const state = (window.holospace = { ready: false, error: null, app: null, verdict: null, ide: null, replaced: [], frame: null, events: [] });
 
 // The frame every Prism app opens in (frame/): the template's bar over the app, with its verdict, the address bar
 // that finds and opens any app the Prism index lists, the IDE and the theme. It is drawn as soon as it loads,
@@ -124,6 +124,21 @@ function report() {
 }
 new MutationObserver(report).observe(frame, { attributes: true, attributeFilter: ["verdict", "name"] });
 
+// What this holospace decided, told after it is decided and never before (events.mjs): "ready" { label, name } when
+// the app opened verified and runs, "replace" { from, to, carried } when a build proved here replaced it, "kept"
+// { label, reason, why? } when a build was refused, "error" { code, message, label? } when something failed that is
+// not a decision, and "view-error" { kind, message, stack?, path } for the View's own errors (view.mjs). Each is told
+// once, in order, to window.holospace.on(type, listener), kept in window.holospace.events, and, embedded, posted to
+// the host as { holospaceEvent: event }. Nothing a listener or the host does changes what was decided.
+const events = emitter();
+state.on = events.on;
+function tell(type, detail) {
+  const event = events.emit(type, detail);
+  state.events.push(event);
+  if (embedded) window.parent.postMessage({ holospaceEvent: event }, "*");
+  return event;
+}
+
 // A holo link as the whole of the hash is read as the app's label and the stores the link names.
 const holoLink = (() => {
   const hash = decodeURIComponent(location.hash.slice(1));
@@ -131,6 +146,8 @@ const holoLink = (() => {
   try { return parseHoloLink(hash, location.href); } catch (error) { return { error }; }
 })();
 const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : new URLSearchParams(holoLink ? "" : location.hash.slice(1));
+// Which of the View's own errors are told (&view-errors=): all of them unless the link says "exceptions-only" or "off".
+const viewErrors = { "exceptions-only": "exceptions-only", off: "none" }[asked.get("view-errors")] ?? "all";
 // The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
 const storesAsked = [];
 const LABEL = /^blake3:[0-9a-f]{64}$/;
@@ -262,7 +279,10 @@ async function begin() {
   frame.setAttribute("verdict-label", $("verdict").textContent);
   frame.setAttribute("verdict", opened.verdict === "verified" ? "good" : "bad");
   runtimeSaid();
-  if (opened.verdict !== "verified") return;
+  if (opened.verdict !== "verified") {
+    tell("error", { code: `holo.${opened.verdict}`, message: $("verdict").textContent, label: address });
+    return;
+  }
   const space = await h.app({ address });
   state.app = { address, id: space.id, name: opened.name, kind: opened.kind, stateful: opened.stateful };
   // A pulled bundle carries the app's model: it goes into the app's workspace, where Edit opens it, unless the person already has files there.
@@ -299,6 +319,9 @@ async function begin() {
   const adopted = await adopting;
   // Draws the View again for a build that replaced the app: its own View, or its publisher's card, kept.
   let redraw = async () => {};
+  let reload = async () => refuse("view.none", "this app has no View to mount");
+  // The build that runs, by its κ, and what was judged of it: the published app until a build replaces it.
+  let running = { label: address, app: opened };
   if (adopted) {
     state.adopted = adopted.adopted;
     say("run-state", `${$("run-state").textContent} Its interface is its publisher's own, from ${adopted.adopted.from}, sealed off like any View; every answer is the verified app's.`);
@@ -313,6 +336,8 @@ async function begin() {
     serveHeight(view);
     serveTheme(view);
     serveOpens(view, opensFromView);
+    // The View's own exceptions, rejections and console errors, from that frame only, typed (view.mjs).
+    serveViewErrors(view, (error) => tell("view-error", error), { errors: viewErrors });
     // The players and the catalogue reads a View cannot make from a frame with no origin: held and made here (player.mjs).
     servePlayer(view);
     serveCatalogue(view);
@@ -329,13 +354,25 @@ async function begin() {
       report();
     };
     addEventListener("message", drawn);
-    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism });
-    redraw = async (app) => { if (adopted || app.view) view.srcdoc = viewDocument(adopted ?? viewFiles(app.view), { local: await kept.entries("local").catch(() => local), prism }); };
+    view.srcdoc = viewDocument(adopted ?? viewFiles(opened.view), { local, prism, errors: viewErrors });
+    redraw = async (app) => { if (adopted || app.view) view.srcdoc = viewDocument(adopted ?? viewFiles(app.view), { local: await kept.entries("local").catch(() => local), prism, errors: viewErrors }); };
+    // The View mounted again from the build that runs, as it was verified: a new page in the same sealed frame. It
+    // settles once that page has loaded.
+    reload = async () => {
+      const shown = adopted ?? (running.app.view ? viewFiles(running.app.view) : null);
+      if (shown === null) refuse("view.none", "the build that runs has no View to mount");
+      const html = viewDocument(shown, { local: await kept.entries("local").catch(() => local), prism, errors: viewErrors });
+      const loaded = new Promise((done) => view.addEventListener("load", done, { once: true }));
+      view.srcdoc = html;
+      await loaded;
+      return { label: running.label };
+    };
     $("mount").hidden = false;
   } else {
     state.shown = true;
     report();
   }
+  tell("ready", { label: address, name: opened.name ?? null });
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
   window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
 
@@ -356,7 +393,13 @@ async function begin() {
   }
   async function replaceNow(holoBytes) {
     const copy = new Uint8Array(holoBytes); // a copy made here: the bytes may be another page's
-    const judgedApp = await h.open(copy);
+    const label = labelOf(copy);
+    const from = running.label;
+    let judgedApp;
+    try { judgedApp = await h.open(copy); } catch (error) {
+      tell("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label });
+      throw error;
+    }
     const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
     let result;
     if (judgedApp.verdict !== "verified") result = { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
@@ -376,6 +419,7 @@ async function begin() {
         await redraw(judgedApp);
         const reset = opened.stateful ? "it ran in this page before, so no earlier steps were saved to carry over" : null;
         result = { replaced: true, started: true, label: container.label, carried: 0, judged, ...(reset ? { reason: "state.reset", why: reset } : {}) };
+        running = { label: container.label, app: judgedApp };
         say("run-state", "It runs as a container: its own worker, held to the holospace's limits.");
         say("container", `Replaced by the build ${container.label.slice(0, 19)}…, proved here; it now runs as a container${reset ? `, and ${reset}` : ""}.`);
       } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
@@ -384,15 +428,26 @@ async function begin() {
         const swapped = await container.replace(copy, judgedApp);
         await redraw(judgedApp);
         result = { replaced: true, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
+        running = { label: swapped.label, app: judgedApp };
         say("container", swapped.reset ? `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here. ${swapped.reset}.` : `Replaced by the build ${swapped.label.slice(0, 19)}…, proved here${swapped.carried ? `, its session carried over ${swapped.carried} steps` : ""}.`);
       } catch (error) { result = { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
     }
     state.replaced.push(result);
+    // Told once the answer is there: one event for the one decision.
+    if (result.replaced) tell("replace", { from, to: result.label, carried: result.carried });
+    else if (/^(holo|proof)\./.test(result.reason)) tell("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });
+    else tell("error", { code: result.reason, message: result.why ?? result.reason, label });
     return result;
   }
 
   // For a test or a person at the console: the same call the IDE is handed.
   window.holospace.replace = replace;
+  // The View mounted again from the build that runs. An embedded holospace's host asks it with
+  // { holospaceHostReload: true }, heard from the framing window only.
+  window.holospace.reload = () => reload();
+  if (embedded) addEventListener("message", (event) => {
+    if (event.source === window.parent && event.data?.holospaceHostReload === true) reload().catch((error) => tell("error", { code: error?.code ?? "view.reload", message: String(error?.message ?? error) }));
+  });
 
 
   // Interface 6. "Edit": the IDE by its label, into this app's holospace.
@@ -663,6 +718,7 @@ function chosenFile(address) {
 
 try { await begin(); } catch (error) {
   state.error = error?.code ?? "space.failed";
+  tell("error", { code: state.error, message: String(error?.message ?? error) });
   say("verdict", `Not opened: ${error?.message ?? error}`);
   frame.setAttribute("verdict-label", $("verdict").textContent);
   frame.setAttribute("verdict", "bad");

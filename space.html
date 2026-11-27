@@ -109,7 +109,7 @@
   </section>
   <div id="split" role="separator" aria-orientation="vertical" aria-label="Between the IDE and the app's preview" tabindex="0"></div>
   <section id="ide-mount" hidden aria-label="The IDE, on this app">
-    <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer"></iframe>
+    <iframe id="ide" title="Prism IDE" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="clipboard-read; clipboard-write"></iframe>
   </section>
 </main>
 <!-- The page as one module (bundle.mjs). A checkout that has not built it runs space.mjs and its imports as they are. -->
