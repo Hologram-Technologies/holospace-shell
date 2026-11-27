@@ -147,9 +147,7 @@ function pump() {
   const guestBefore = machine.guestMillis?.() ?? 0;
   const started = performance.now();
   // 0: the budget was spent, the guest has work; 1: it went idle; 2: it halted.
-  // Only the x86-64 machine is paced by its idleness: the riscv64 one (Holo Linux on Debian) keeps the
-  // QUIET_MS pacing it was measured with, its boot and its prompt held up by gaps otherwise.
-  const idleAware = arch === "x86_64" && typeof machine.runUntilIdle === "function";
+  const idleAware = typeof machine.runUntilIdle === "function";
   const state = idleAware ? machine.runUntilIdle(budget) : machine.run(budget) ? 2 : 0;
   const halted = state === 2;
   wasIdle = state === 1;

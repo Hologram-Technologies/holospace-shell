@@ -52,11 +52,17 @@ export function attachDisplay(canvas, display, { onFrame = null } = {}) {
   draw();
 
   const send = (events) => display.send(events).catch(() => {});
+  // The keys pressed and not yet released, by Linux key code.
+  const held = new Set();
   const key = (down) => (event) => {
     const code = KEYCODES[event.code] ?? KEYCODES[CODE_OF_KEY[event.key] ?? (/^[a-z]$/i.test(event.key) ? `Key${event.key.toUpperCase()}` : /^\d$/.test(event.key) ? `Digit${event.key}` : "")];
     if (code === undefined) return;
     event.preventDefault();
-    send([[KEYBOARD, EV_KEY, code, down ? (event.repeat ? 2 : 1) : 0], [KEYBOARD, EV_SYN, 0, 0]]);
+    // A key that says Shift, Ctrl or Alt is held, without that key's own press having come (on-screen and
+    // some mobile keyboards, typed-in text), is sent inside a press and release of it, so "(" is not "9".
+    const wrap = down ? [["shiftKey", 42, 54], ["ctrlKey", 29, 97], ["altKey", 56, 100]].filter(([flag, left, right]) => event[flag] && !held.has(left) && !held.has(right) && code !== left && code !== right).map(([, left]) => left) : [];
+    if (down) held.add(code); else held.delete(code);
+    send([...wrap.map((k) => [KEYBOARD, EV_KEY, k, 1]), [KEYBOARD, EV_KEY, code, down ? (event.repeat ? 2 : 1) : 0], ...wrap.map((k) => [KEYBOARD, EV_KEY, k, 0]), [KEYBOARD, EV_SYN, 0, 0]]);
   };
   const place = (event) => {
     const box = canvas.getBoundingClientRect();
@@ -86,7 +92,8 @@ export function attachDisplay(canvas, display, { onFrame = null } = {}) {
     contextmenu: (event) => event.preventDefault(),
   };
   canvas.tabIndex = 0;
-  for (const [name, listener] of Object.entries(listeners)) canvas.addEventListener(name, listener, { passive: name !== "wheel" && name !== "keydown" && name !== "pointerdown" && name !== "contextmenu" });
+  // Only the pointer's moves and releases never cancel what the browser would do; the rest may.
+  for (const [name, listener] of Object.entries(listeners)) canvas.addEventListener(name, listener, { passive: name === "pointermove" || name === "pointerup" });
   return {
     stop() {
       stopped = true;

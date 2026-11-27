@@ -236,6 +236,12 @@ function loadScript(src) {
     document.head.append(script);
   });
 }
+// A machine that starts is shown: its terminal brought into view and given the keys. The terminal draws
+// nothing while it is off screen, so a machine booted below the fold looked as if it had not answered.
+function showTerminal() {
+  $("term").scrollIntoView({ block: "nearest" });
+  term.focus();
+}
 async function terminal() {
   if (term) return term;
   if (!window.Terminal) await loadScript("./vendor/xterm/xterm.js");
@@ -340,7 +346,7 @@ $("linux-open").addEventListener("click", async () => {
     showLinux(opened.holospace, `, resumed in ${window.holospace.linux.timings.totalMs} ms`);
     await terminal();
     print("holospace:/workspace# ");
-    term.focus();
+    showTerminal();
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Linux: ${error.code ?? error.message}`, "bad");
@@ -370,7 +376,7 @@ $("linux-boot").addEventListener("click", async () => {
     window.holospace.linux.timings = { fetchMs: booted.fetchMs, checkMs: booted.checkMs, loadMs: booted.loadMs, assembleMs: booted.assembleMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
     if (bootingSince !== null) showLinux(booted.holospace, ", booting");
     else showLinux(booted.holospace, `, Holo Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
-    term.focus();
+    showTerminal();
   } catch (error) {
     bootingSince = null;
     stopMachineWorker();
@@ -401,7 +407,7 @@ $("linux-x64").addEventListener("click", async () => {
     print(machinePrompt);
     window.holospace.linux.timings = { fetchMs: opened.fetchMs, checkMs: opened.checkMs, loadMs: opened.loadMs, resumeMs: opened.resumeMs, totalMs: Math.round(performance.now() - started), trail: opened.trail };
     showLinux(opened.holospace, `, Alpine Linux resumed in ${window.holospace.linux.timings.totalMs} ms`);
-    term.focus();
+    showTerminal();
   } catch (error) {
     stopMachineWorker();
     say("linux-state", `Could not open Alpine Linux: ${error.code ?? error.message}`, "bad");
@@ -431,7 +437,7 @@ $("linux-v64").addEventListener("click", async () => {
     window.holospace.linux.timings = { fetchMs: booted.fetchMs, loadMs: booted.loadMs, bootMs: booted.bootMs, totalMs: Math.round(performance.now() - started), trail: booted.trail };
     if (bootingSince !== null) showLinux(booted.holospace, ", booting");
     else showLinux(booted.holospace, `, x86-64 Linux ready in ${(window.holospace.linux.readyMs / 1000).toFixed(1)} s`);
-    term.focus();
+    showTerminal();
   } catch (error) {
     bootingSince = null;
     stopMachineWorker();

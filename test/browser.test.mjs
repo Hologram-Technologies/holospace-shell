@@ -626,7 +626,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       page.on("pageerror", (error) => errors.push(String(error)));
       await page.goto(url);
       await ready(page);
-      const long = { timeout: 600_000 };
+      // Firefox boots v64's Alpine in about six minutes on a desktop (measured 353 s), more on CI's runners.
+      const long = { timeout: name === "chromium" ? 600_000 : 1_200_000 };
       const screenHas = (text) => page.waitForFunction((t) => window.holospace.linux.screen.includes(t), text, long);
       const type = async (line) => { await page.fill("#term-in", line); await page.press("#term-in", "Enter"); };
       const life = async (action) => {
