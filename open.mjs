@@ -79,7 +79,8 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
     replay = { total: receipt.replay.total, passed: receipt.replay.passed };
   } else if (facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent") {
     try {
-      const result = replayer ? await replayer(bytes) : await app.acceptance();
+      // A worker that cannot be started here (engine.setup) is no verdict on the app: it is replayed on this thread.
+      const result = replayer ? await replayer(bytes).catch((error) => (error?.code === "engine.setup" ? app.acceptance() : Promise.reject(error))) : await app.acceptance();
       const failed = Array.isArray(result.failed) ? result.failed.length : result.failed;
       replay = { total: result.total, passed: result.passed };
       // No vectors is no evidence: an app that shows nothing is not shown as verified.

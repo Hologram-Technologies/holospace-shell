@@ -118,3 +118,10 @@ test("a replay in a worker of its own gives the counts a replay here gives, and 
     assert.deepEqual([opened.facts.vectors, opened.verdict, opened.dispatch], ["failed", "blocked", null]);
   }
 });
+
+test("a replay whose worker cannot start is made on this thread, not taken as a failed vector", async () => {
+  const calculator = await bytes("../fixtures/Calculator.holo");
+  const here = await inspect(calculator, { replayer: null });
+  const unstarted = await inspect(calculator, { replayer: async () => { throw Object.assign(new Error("no worker"), { code: "engine.setup" }); } });
+  assert.deepEqual([unstarted.facts.vectors, unstarted.replay], [here.facts.vectors, here.replay]);
+});

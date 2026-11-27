@@ -628,46 +628,32 @@ const SESSION_ENTRY = () => new URL(typeof Worker === "function" ? "./session-wo
  * again only to run them. `entry` is what the worker imports the package's reader from (session-worker.mjs).
  */
 const REPLAY_GUEST = `
-let reader = null;
 on(async (message) => {
   try {
-    reader = reader || await import(message.entry);
-    if (!message.holo) { post({ warm: true }); return; }
-    const app = await reader.loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
+    const { loadArchive } = await import(message.entry);
+    const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
     const result = await app.acceptance();
     post({ done: true, total: result.total, passed: result.passed, failed: result.failed.length });
   } catch (error) { post({ done: false, code: error && error.code, message: String(error && error.message || error) }); }
 });
 `;
-// One worker started and its reader loaded ahead of time, so a replay does not wait for either. Each is used once.
-const spares = new Map(); // entry -> Promise of a warm port
-const ask = (port, message, transfer = []) => new Promise((resolve, reject) => {
-  port.onmessage = resolve;
-  port.onerror = (error) => reject(Object.assign(new Error(`the replay's worker failed: ${error?.message ?? error}`), { code: "engine.trap" }));
-  port.post(message, transfer);
-});
-async function warmReplayer(entry) {
-  const port = await guestWorker(REPLAY_GUEST, { module: true });
-  // Held while it loads (in Node an idle worker keeps nothing alive), and let go once it waits.
-  port.hold();
-  try { await ask(port, { entry }); } catch (error) { port.end(); throw error; } finally { port.release(); }
-  return port;
-}
-function spareReplayer(entry) {
-  const spare = warmReplayer(entry);
-  spare.catch(() => {});
-  spares.set(entry, spare);
-}
+// One worker per replay, started when it is needed. A worker kept warm in advance was faster to reopen an app from
+// the store, but WebKit on Linux lost some of those workers' answers, and its tests failed; this way passed in every
+// engine there. A replay that does not answer in REPLAY_MS is stopped.
+const REPLAY_MS = 60000;
+/** Throws `engine.setup` when no worker could be started here; the caller then replays on its own thread. */
 export async function replayInWorker(holo, { entry = SESSION_ENTRY() } = {}) {
-  const taken = spares.get(entry) ?? warmReplayer(entry);
-  spares.delete(entry);
-  // The next one warms while this one replays, and while nothing waits on it.
-  spareReplayer(entry);
-  const port = await taken.catch(() => warmReplayer(entry));
+  let port;
+  try { port = await guestWorker(REPLAY_GUEST, { module: true }); } catch (error) { throw Object.assign(new Error(`no worker for the replay: ${error?.message ?? error}`), { code: "engine.setup" }); }
   port.hold();
   try {
-    const copy = holo.slice();
-    const reply = await ask(port, { holo: copy, entry }, [copy.buffer]);
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Object.assign(new Error(`the replay's worker did not answer in ${REPLAY_MS} ms`), { code: "engine.time" })), REPLAY_MS);
+      port.onmessage = (message) => { clearTimeout(timer); resolve(message); };
+      port.onerror = (error) => { clearTimeout(timer); reject(Object.assign(new Error(`the replay's worker failed: ${error?.message ?? error}`), { code: "engine.trap" })); };
+      const copy = holo.slice();
+      port.post({ holo: copy, entry }, [copy.buffer]);
+    });
     if (!reply.done) throw Object.assign(new Error(reply.message), { code: reply.code ?? "engine.trap" });
     return { total: reply.total, passed: reply.passed, failed: reply.failed };
   } finally {
