@@ -158,9 +158,13 @@ export function projectIdOf(text) {
  *               more than replaying the kernel's vectors (measured: about 14 ms against 2 to 4 ms in Chromium).
  *               `build` defaults to this bundle's own label; unbundled there is none, and then there are no
  *               receipts unless one is given.
+ *   signing     what judges the signed statements a holo carries (signatures.mjs): { keys, trustedRoot }. `keys`
+ *               are the public keys (PEM or SPKI bytes) trusted for a bundle that names a key; without one, such a
+ *               bundle is refused (signature.key.unknown). `trustedRoot` replaces the pinned Sigstore root.
+ *               open(bytes, { signing }) gives them for one open. Who signed is reported, never required.
  * The kernel is opened by its fixed rule: its bytes are the pinned ones, verify as a holo and pass their own vectors.
  */
-export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, lock: lockName = LOCK_NAME, reprove = null, requireProof = false, kernelBase, receipt = false, stores = () => [] } = {}) {
+export async function openHolospace({ base = HERE, fetchBytes, backing, grants, locks = globalThis.navigator?.locks ?? null, lock: lockName = LOCK_NAME, reprove = null, requireProof = false, kernelBase, receipt = false, stores = () => [], signing = {} } = {}) {
   const at = (path) => new URL(path, base).href;
   const get = fetchBytes ?? (async (url) => {
     const response = await fetch(url);
@@ -275,14 +279,14 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   // "written", "refused" (one was kept and failed its seal or named other labels; the app was judged in
   // full), "absent" (none, and none written: the app is not verified, or this tab does not write the
   // store), "unavailable" (openHolospace was not given receipts), or null when none was asked for.
-  const open = async (bytes, { prove = true, receipt: wanted = false } = {}) => {
+  const open = async (bytes, { prove = true, receipt: wanted = false, signing: given = signing } = {}) => {
     let receiptStatus = null;
     let opened;
     if (wanted && receipts !== null) {
       const label = labelOf(bytes);
       // The receipt is read from the store while the reader reads the bytes; it is weighed only after that.
       const reading = receipts.read(label).catch(() => ({ receipt: null, status: "absent" }));
-      opened = await openApp(bytes, kernels, { receipt: reading.then((read) => read.receipt) });
+      opened = await openApp(bytes, kernels, { receipt: reading.then((read) => read.receipt), signing: given });
       const held = await reading;
       if (opened.replayedFrom === "receipt") receiptStatus = "used";
       else {
@@ -292,7 +296,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
         receiptStatus = written ? "written" : held.status === "refused" ? "refused" : "absent";
       }
     } else {
-      opened = await openApp(bytes, kernels);
+      opened = await openApp(bytes, kernels, { signing: given });
       if (wanted) receiptStatus = "unavailable";
     }
     opened = Object.freeze({ ...opened, receipt: receiptStatus });

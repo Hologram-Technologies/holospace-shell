@@ -44,8 +44,11 @@ const FACTS = {
   members: ["match", "Every member matches its identity", "A member does not match its identity"],
   provenance: ["consistent", "Manifest and provenance agree", "Manifest and provenance disagree"],
   vectors: ["passed", "Every acceptance vector gives its stated answer", "The acceptance vectors did not all pass"],
-  signature: ["absent", "It carries no signed statements, so it claims no signer", "It carries signed statements that no reader can check yet"],
+  signature: ["absent", "It carries no signed statements, so it claims no signer", "A signed statement it carries does not verify"],
 };
+// Who signed, as the statements say: a certificate's identity and issuer, or a key's hint. Data, not a policy.
+const signersOf = (opened) => [...new Set((opened.signatures ?? []).map((s) => s.signer?.kind === "certificate" ? `${s.signer.identity ?? "an unnamed identity"} (${s.signer.issuer ?? "no issuer"})` : `the key ${String(s.signer?.keyId ?? "unnamed").slice(0, 16)}`))].join(", ");
+const signerLine = (opened) => (opened.facts.signature === "valid" ? `Signed by ${signersOf(opened)}; nothing here says whether that signer is one to trust.` : "It claims no signer.");
 let stopServing = null;
 // The holospace the open app runs in: its identity, its phase and how much it has journaled.
 function showSpace(holospace) {
@@ -77,18 +80,21 @@ async function open(source) {
   window.holospace.opened = { ...opened, ms: Math.round(performance.now() - started) };
   $("facts").replaceChildren(...Object.entries(FACTS).map(([key, [good, yes, no]]) => {
     const li = document.createElement("li");
-    const ok = opened.facts[key] === good;
+    const ok = opened.facts[key] === good || (key === "signature" && opened.facts.signature === "valid");
     li.dataset.state = ok ? "good" : "bad";
-    li.textContent = ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
+    li.textContent = key === "signature" && opened.facts.signature === "valid" ? `Every signed statement it carries verifies: signed by ${signersOf(opened)}`
+      : key === "signature" && opened.facts.signature === "unjudged" ? "Its signed statements could not be checked here"
+      : ok ? yes : key === "vectors" && opened.facts.vectors === "skipped" ? "The acceptance vectors were not replayed" : no;
     return li;
   }));
   const verified = opened.verdict === "verified";
   $("app-name").textContent = opened.name ?? "Not opened";
   window.holospace.runs = false;
   const line = opened.error === "format.hologram" ? "This is a Hologram archive, not a Prism app. This shell opens Prism apps only, so it does not run."
-    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and no reader can check them yet. A signature that cannot be judged is not passed off as good. It does not run.`
-    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. It claims no signer. It keeps state between steps, and runs as a session.`
-    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. It claims no signer. It may run.`
+    : opened.error === "signature.unjudged" ? `Blocked: it carries ${opened.attestations} signed statement${opened.attestations === 1 ? "" : "s"} about its build, and they could not be checked here. A signature that cannot be judged is not passed off as good. It does not run.`
+    : opened.error?.startsWith("signature.") ? `Blocked: a signed statement it carries about its build does not verify (${opened.error}). It does not run.`
+    : verified && opened.stateful ? `Verified: ${opened.replay.passed} of ${opened.replay.total} session steps pass. ${signerLine(opened)} It keeps state between steps, and runs as a session.`
+    : verified ? `Verified: ${opened.replay.passed} of ${opened.replay.total} vectors pass. ${signerLine(opened)} It may run.`
     : "Unverified. It does not run.";
   const runs = verified && !opened.error;
   window.holospace.runs = runs;
