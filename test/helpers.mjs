@@ -3,7 +3,7 @@
 // in test/specs/ are the statements the LexLean model was first rendered from;
 // the reference shares no code with the holo, so agreement means something.
 import { readFile } from "node:fs/promises";
-import { openKernels } from "../kernel.mjs";
+import { onDemandOf, openKernels } from "../kernel.mjs";
 
 export const at = (path) => new URL(path, import.meta.url);
 export const bytes = async (path) => new Uint8Array(await readFile(at(path)));
@@ -22,7 +22,10 @@ export const SPECS = {
 
 export const pinned = await json("../kernels/kernel.json");
 
-export const kernels = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
+/** The on-demand kernels the pin names, each read from disk when it is first asked. */
+export const onDemand = () => onDemandOf(pinned, (path) => bytes(`../${path}`));
+
+export const kernels = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256, onDemand: onDemand() });
 
 const holds = (condition, request) => {
   const left = request[condition.field];

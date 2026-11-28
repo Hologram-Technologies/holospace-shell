@@ -1,9 +1,28 @@
 {
   "holo": "kernels/holospace-kernel.holo",
-  "blake3": "blake3:8c2c81090de46687558719d109da0d31346fba11b57c7d09bbaa180b627489b5",
-  "sha256": "sha256:1119958458a7de92bdbc40b722fc7146eb32d54202ebc39e0cd3483bc598de6b",
-  "vectors": 150,
+  "blake3": "blake3:442102f00373a55a8df6456851255c495cd388af4b73a47356e364ab7742c1bf",
+  "sha256": "sha256:3dff91da380de7d664fda5a27f6b8af18bf4ec19ec23983168a49ff45e9cd940",
+  "vectors": 66,
   "source": "https://hologram-technologies.github.io/holospace/app.holo",
   "repository": "https://github.com/Hologram-Technologies/holospace",
-  "commit": "a169c2a"
+  "commit": "58843e1ca36f5fbdf2f236c5cdda7d4c8a348576",
+  "onDemand": [
+    {
+      "name": "work",
+      "holo": "kernels/holospace-work-kernel.holo",
+      "words": [
+        "build",
+        "workspace",
+        "ide",
+        "imports",
+        "process",
+        "command",
+        "route"
+      ],
+      "blake3": "blake3:62f123e0229246a8e704e151994973341713265c9bee70fb3cb0225e52a2a339",
+      "sha256": "sha256:6dcd23066bd1f2a642fb3f69df628ccd05eaf6776119f24df28927ccf3aa5fc6",
+      "vectors": 99,
+      "source": "https://hologram-technologies.github.io/holospace/work/app.holo"
+    }
+  ]
 }

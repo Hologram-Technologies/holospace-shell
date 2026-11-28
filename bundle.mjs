@@ -78,7 +78,9 @@ await esbuild.build(options("wasi-jco.mjs", "wasi-jco.bundle.mjs"));
 await fetchXterm();
 
 /** The files a site copies to carry the library, in the folder it gives openHolospace as `base`. */
-const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"];
+// The kernel holos are the ones the pin names: the Holospace kernel and each on-demand kernel beside it.
+const pinnedKernels = JSON.parse(await readFile(new URL("kernels/kernel.json", import.meta.url), "utf8"));
+const LIBRARY_FILES = ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", pinnedKernels.holo, ...(pinnedKernels.onDemand ?? []).map((kernel) => kernel.holo)];
 const git = (...args) => { try { return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim(); } catch { return null; } };
 const files = [];
 for (const path of LIBRARY_FILES) {

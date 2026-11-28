@@ -10,9 +10,11 @@ const definition = { image: "sha256:" + "ab".repeat(32), features: ["git", "node
 const always = { granted: () => true, denied: () => false };
 const everything = { capabilities: ["show", "read", "write", "network", "secrets", "exec"], scopes: { read: [""], write: [""], network: ["https://"] }, trusted: true };
 
-test("every kernel runs on the one proved holo", () => {
+// What every visit needs before an app runs is the Holospace kernel's holo; the rest the work kernel's, opened when first asked.
+test("every kernel runs on a proved holo", () => {
   const sources = Object.entries(kernels).filter(([, k]) => k?.source).map(([key, k]) => [key, k.source]);
-  assert.deepEqual(Object.fromEntries(sources), { launchVerdict: "holo", admission: "holo", isolation: "holo", capabilityGate: "holo", lifecycle: "holo", ideBoundary: "holo", programImports: "holo", process: "holo", command: "holo", routing: "holo" });
+  const later = "holo, opened when first asked";
+  assert.deepEqual(Object.fromEntries(sources), { launchVerdict: "holo", admission: "holo", isolation: "holo", capabilityGate: "holo", lifecycle: "holo", ideBoundary: later, programImports: later, process: later, command: later, routing: later });
 });
 
 // Guarantees 21 and 22, on the body.
