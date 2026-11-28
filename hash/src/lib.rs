@@ -58,7 +58,8 @@ pub extern "C" fn b3_update(len: usize) {
 #[allow(static_mut_refs)]
 pub extern "C" fn b3_finish() -> *const u8 {
     unsafe {
-        let hash = B3.take().unwrap_or_default().finalize();
+        // The digest of what was read so far; reading may go on after it (a sealed file's seal, then its label).
+        let hash = B3.as_ref().map(|hasher| hasher.finalize()).unwrap_or_else(|| blake3::Hasher::new().finalize());
         output(hash.as_bytes())
     }
 }

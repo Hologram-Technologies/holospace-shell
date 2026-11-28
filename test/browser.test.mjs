@@ -1589,7 +1589,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     const { labelOf } = await import("../store.mjs");
     const library = JSON.parse(await readFile(join(root, "library.json"), "utf8"));
     assert.equal(library.schema, "holospace/library/1");
-    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo"]);
+    assert.deepEqual(library.files.map((file) => file.path), ["holospace.bundle.mjs", "store-worker.bundle.mjs", "session-worker.bundle.mjs", "kernels/kernel.json", "kernels/holospace-kernel.holo", "kernels/holospace-work-kernel.holo"]);
     for (const file of library.files) {
       const bytes = new Uint8Array(await readFile(join(root, file.path)));
       assert.deepEqual([labelOf(bytes), bytes.length], [file.blake3, file.size], file.path);
@@ -2298,7 +2298,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
 // Opening an app seen before: labels by the pinned WebAssembly hasher, and a verdict receipt sealed with a key
 // this origin keeps in IndexedDB, used on the next page and refused when the store's copy is changed.
 for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(",")) {
-  test(`${name}: the library hashes with WebAssembly, and a verdict receipt sealed in IndexedDB stands in for an app's vectors on the next page`, async () => {
+  test(`${name}: the library hashes with the engine's faster hasher, and a verdict receipt sealed in IndexedDB stands in for an app's vectors on the next page`, async () => {
     const browser = await playwright[name].launch();
     try {
       const page = await browser.newPage();
@@ -2316,7 +2316,9 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         });
       };
       const first = await visit();
-      assert.equal(first.hashing, "wasm");
+      // The hasher is the engine's faster one (hash.mjs): JavaScript's in Firefox, the pinned WebAssembly module's
+      // elsewhere. The digests are the same either way, which the verdict below holds.
+      assert.equal(first.hashing, name === "firefox" ? "js" : "wasm");
       assert.match(first.build, /^blake3:[0-9a-f]{64}$/);
       assert.deepEqual([first.verdict, first.receipt, first.from, first.step], ["verified", "written", "vectors", [first.want]]);
       const second = await visit();
