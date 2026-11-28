@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { reloadOffline } from "./offline-reload.mjs";
 import { labelOf } from "../store.mjs";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
@@ -185,7 +186,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.evaluate(() => navigator.serviceWorker.ready);
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
       down = true;
-      await page.reload();
+      await reloadOffline(page, name);
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
       await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 0, null, { timeout: 20_000 });

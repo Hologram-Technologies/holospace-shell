@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { blake3 as blake3Js, blake3Hex as blake3HexJs } from "../vendor/prism-code/src/blake3.mjs";
 import { sha256HexSync as sha256Js } from "../vendor/prism-code/src/sha256.mjs";
-import { blake3, blake3Hex, engine, kappa, ready, sha256HexSync } from "../hash.mjs";
+import { blake3, blake3Extended, blake3Hex, chooseEngines, engine, engines, kappa, ready, sha256HexSync } from "../hash.mjs";
 import { BASE64, LABEL, SIZE } from "../hash/wasm.mjs";
 import { labelOf, memoryBacking, openHolospace } from "../holospace.mjs";
 import { RECEIPTS, newReceiptKey, receiptBook } from "../receipt.mjs";
@@ -35,11 +35,38 @@ test("the hashing module is the pinned one, and runs here", async () => {
   assert.deepEqual(wasm, await fromDisk(new URL("hash/hash.wasm", root)));
   assert.equal(`blake3:${blake3HexJs(wasm)}`, LABEL);
   assert.equal(await ready, "wasm");
-  assert.equal(engine(), "wasm");
+  // Each digest takes whichever engine was faster here on the probe; both give the same digests (below).
+  assert.ok(["wasm", "js"].includes(engine()));
+  assert.equal(engines().blake3, engine());
 });
 
-test("its digests are the vendored ones: every fixture, the kernel, and inputs of every awkward length", async () => {
+test("a sealed file's seal and label in one pass are the two digests, by either engine", async () => {
   await ready;
+  const before = engines();
+  try {
+    for (const which of ["wasm", "js"]) {
+      chooseEngines({ blake3: which, sha256: which });
+      assert.equal(engine(), which);
+      for (const length of [0, 1, 1023, 1024, 1025, 4096, 1048576, 1048577, 1757817]) {
+        const bytes = new Uint8Array(length);
+        for (let i = 0; i < length; i++) bytes[i] = (i * 2654435761) >>> 24;
+        const tail = Uint8Array.from({ length: 32 }, (_, i) => i * 7);
+        const whole = new Uint8Array(length + 32); whole.set(bytes); whole.set(tail, length);
+        const [first, second] = blake3Extended(bytes, tail);
+        assert.equal(Buffer.from(first).toString("hex"), blake3HexJs(bytes), `${which}: ${length} bytes`);
+        assert.equal(Buffer.from(second).toString("hex"), blake3HexJs(whole), `${which}: ${length} + 32 bytes`);
+        if (length >= 1024) assert.equal(sha256HexSync(bytes), sha256Js(bytes), `${which}: SHA-256 of ${length} bytes`);
+      }
+    }
+  } finally { chooseEngines(before); }
+});
+
+test("its digests are the vendored ones: every fixture, the kernel, and inputs of every awkward length", async (t) => {
+  await ready;
+  // The module's digests, whichever engine was faster here.
+  const before = engines();
+  chooseEngines({ blake3: "wasm", sha256: "wasm" });
+  t.after(() => chooseEngines(before));
   const inputs = [];
   // Every holo, also one kept in a folder beside its model (fixtures/old-toolchain).
   const names = (await readdir(new URL("fixtures/", root), { recursive: true })).map((name) => name.replaceAll("\\", "/"));

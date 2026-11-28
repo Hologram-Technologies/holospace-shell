@@ -35,7 +35,7 @@
 //
 // The page that imports this owns the storage: the store is the importing origin's, not this site's.
 // Proved: the kernel's rules. Tested, not proved: that this code does what an answer says.
-import { loadKernels, openKernels, pinnedCount, sha256 } from "./kernel.mjs";
+import { loadKernels, onDemandOf, openKernels, pinnedCount, sha256 } from "./kernel.mjs";
 import { buildOf, fetchByName, kindOf, nameOf, openApp } from "./open.mjs";
 import { ARCHITECTURES, createHost, identityOf, lifeOf, ownStorageOf } from "./host.mjs";
 import { bestBacking, labelOf, memoryBacking, openStore } from "./store.mjs";
@@ -62,8 +62,8 @@ export {
   HTTP_LIMITS, SERVED, serveHttp, servedAt, servedPath,
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
   SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
-  BUILTINS, PRISM_COMMANDS, TOOLCHAIN, TOOLCHAIN_COMMANDS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf,
-  kernelPins, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
+  BUILTINS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf, PRISM_COMMANDS, TOOLCHAIN, TOOLCHAIN_COMMANDS,
+  kernelPins, onDemandOf, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
 };
 
@@ -201,7 +201,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
   await hashReady;
   // The kernel's bytes are the pinned ones and verify; its own vectors are replayed below, unless a receipt
   // sealed by this origin's key says this build already replayed them for these bytes.
-  const loaded = await loadKernels({ holoBytes: kernelBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null });
+  // The on-demand kernels (kernel.json's `onDemand`) are fetched and opened when one of their words is first asked.
+  const loaded = await loadKernels({ holoBytes: kernelBytes, pin: pinned.blake3, sha256: pinned.sha256 ?? null, onDemand: onDemandOf(pinned, (path) => get(at(`./${path}`))) });
   // Until then only the store's admission is asked of it, to read that receipt; nothing is handed out.
   let kernels = loaded.withVectors(null);
   const inner = openStore(await backed, kernels, { discards: () => lock.writable !== false });

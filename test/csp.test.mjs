@@ -113,7 +113,7 @@ test("index.html: the shell page fetches, frames and starts workers from its own
 test("space.html: the frame, the containers, the IDE and the players, and nothing wider than they need", async () => {
   const { directives: d } = policyOf(await text("space.html"));
   // blob: for the modules it holds to their hashes before it imports them (frame/mount.mjs, the frame's panels and
-  // Prism ID) and for the workers it starts from a line (store.mjs, hologram.mjs's containers); WebAssembly for the
+  // Prism ID) and for the workers it starts from a line (backing.mjs, hologram.mjs's containers); WebAssembly for the
   // hashing and kernels this page runs itself.
   assert.deepEqual(d["script-src"], ["'self'", "blob:", "'wasm-unsafe-eval'"]);
   assert.deepEqual(d["worker-src"], ["'self'", "blob:"]);
@@ -177,5 +177,5 @@ test("every sink that loads or writes script is handed its value through a named
     });
   }
   // The sinks as they stand: a new one is added here once it is handled.
-  for (const where of ["shell.mjs", "space.mjs", "hologram.mjs", "store.mjs", "wasi.mjs", "frame/source/frame/frame.mjs", "frame/source/frame/panels.mjs"]) assert.ok(seen.some((at) => at.startsWith(`${where}:`)), `${where}'s sinks were found`);
+  for (const where of ["shell.mjs", "space.mjs", "hologram.mjs", "backing.mjs", "wasi.mjs", "frame/source/frame/frame.mjs", "frame/source/frame/panels.mjs"]) assert.ok(seen.some((at) => at.startsWith(`${where}:`)), `${where}'s sinks were found`);
 });

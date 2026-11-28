@@ -78,11 +78,12 @@ jobs:
           PREVIOUS: ${{ steps.pin.outputs.previous }}
           COMMIT: ${{ steps.pin.outputs.commit }}
           VECTORS: ${{ steps.pin.outputs.vectors }}
+          KERNELS: ${{ steps.pin.outputs.kernels }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "pin/$SHORT"
-          git add kernels/kernel.json kernels/holospace-kernel.holo
+          git add kernels/
           git commit -m "Pin the kernel at sha256:$SHORT (kernel commit $COMMIT)"
           git push origin "pin/$SHORT"
           if [ "$NODE_TESTS" = success ] && [ "$BROWSER_TESTS" = success ]; then verdict="The shell's tests pass on it."; draft=""; else verdict="The shell's tests do NOT all pass on it. The kernel's rules probably changed; the shell and test/specs need to follow before this can be taken."; draft="--draft"; fi
@@ -92,6 +93,7 @@ jobs:
             echo "- Published: \`blake3:$BLAKE3\`, which is the pin, also \`sha256:$SHA256\`; kernel commit \`$COMMIT\`"
             echo "- Pinned: \`sha256:$PREVIOUS\`"
             echo "- The new bytes verify as a holo and pass all $VECTORS of their own acceptance vectors (tested)."
+            echo "- Every kernel holo whose bytes changed, each verified and replayed: $KERNELS"
             echo "- Node tests: $NODE_TESTS. Browser tests in three engines: $BROWSER_TESTS."
             echo
             echo "$verdict"
