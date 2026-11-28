@@ -3,7 +3,7 @@
 // label. Files already there with their labels are kept, so a second run fetches nothing.
 // Usage: node wasi/fetch-jco.mjs
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { blake3Hex } from "../hash.mjs";
@@ -43,7 +43,11 @@ export async function fetchJco() {
     const bytes = files.get(`package/vendor/${name}`);
     if (!bytes) throw new Error(`${JCO.package}@${JCO.version} has no vendor/${name}`);
     if (labelOf(bytes) !== JCO.files[name].blake3) throw new Error(`vendor/${name} is ${labelOf(bytes)}, not the pinned ${JCO.files[name].blake3}`);
-    await writeFile(new URL(name, here), bytes);
+    // Written whole under another name, then renamed into place: test files run in parallel processes, and one may
+    // read a file while another is writing it.
+    const part = new URL(`${name}.${process.pid}.part`, here);
+    await writeFile(part, bytes);
+    await rename(part, new URL(name, here));
   }
   return fileURLToPath(here);
 }
