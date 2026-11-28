@@ -59,7 +59,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       });
       for (const line of lines(outcome.results)) t.diagnostic(line);
       t.diagnostic(`${name}, JSPI ${outcome.jspi}: ${JSON.stringify(tally(outcome.results))}`);
-      t.diagnostic(`${name}: ${outcome.retried} transpile(s) ended in an engine trap and were asked a second time`);
+      t.diagnostic(`${name}: ${outcome.retried} transpile(s) were refused and asked a second time`);
       assert.deepEqual(problems(outcome.results, { jspi: outcome.jspi }), []);
       assert.equal(outcome.workers, 0, "no WASI worker is left");
       assert.deepEqual(errors, []);
