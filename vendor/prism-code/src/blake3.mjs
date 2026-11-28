@@ -221,6 +221,13 @@ export function blake3(bytes, length = 32) {
   return new Blake3().update(bytes).digest(length);
 }
 
+/** BLAKE3 of `bytes`, and of `bytes` followed by `tail`, reading `bytes` once: a sealed file's seal and its label. */
+export function blake3Extended(bytes, tail, length = 32) {
+  const hasher = new Blake3().update(bytes);
+  const first = hasher.digest(length);
+  return [first, hasher.update(tail).digest(length)];
+}
+
 const HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, '0'));
 
 export function toHex(bytes) {
