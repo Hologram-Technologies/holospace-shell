@@ -171,6 +171,11 @@ for (const name of (process.env.ENGINES ?? "chromium,firefox,webkit").split(",")
     const stub = relayStub();
     const relayUrl = await stub.listen();
     const browser = await playwright[name].launch();
+    // A step that never settles outlives the test's time limit, and the browser it waits on would then keep this file
+    // from ever ending (CI ran two hours with nothing said). At the limit the browser and the relay are closed, so
+    // what was waiting fails, and the step it was at is said.
+    let at = "the first device";
+    t.signal.addEventListener("abort", () => { console.log(`# ${name}: the time limit passed at: ${at}`); browser.close().catch(() => {}); stub.close(); });
     try {
       const a = await device(browser, relayUrl);
       const b = await device(browser, relayUrl);
@@ -181,7 +186,7 @@ for (const name of (process.env.ENGINES ?? "chromium,firefox,webkit").split(",")
       const rtc = await a.tab.evaluate(() => typeof RTCPeerConnection === "function");
       t.diagnostic(`${name}: RTCPeerConnection ${rtc ? "present" : "absent"}`);
 
-      const step = (what) => process.env.DEVICES_TRACE && console.error(`${name} ${new Date().toISOString()} ${what}`);
+      const step = (what) => { at = what; if (process.env.DEVICES_TRACE) console.error(`${name} ${new Date().toISOString()} ${what}`); };
       step("joined");
       // 1. The direct path.
       const settled = (tab) => tab.waitForFunction(() => window.holospace.devices.peers().some((p) => p.path === "direct" || p.path === "relay"), null, { timeout: 30_000 });
