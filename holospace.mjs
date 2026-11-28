@@ -403,7 +403,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
          * project's own replace() by default), which judges it again before it runs.
          */
         shell: ({ env = {}, cwd = "/", terminal = null, jspi = jspiAvailable(), toolchain = null, replace = replaceOf?.() ?? null, publish = null, download = null } = {}) => createShell({
-          workspace, decide: kernels.command.decide, commands, spawn, labelOf, env, cwd, terminal, jspi,
+          workspace, decide: kernels.command.decide, read: kernels.commandLine.decide, commands, spawn, labelOf, env, cwd, terminal, jspi,
           prism: {
             open: (holoBytes, options) => open(new Uint8Array(holoBytes), options),
             replace,

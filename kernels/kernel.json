@@ -17,12 +17,14 @@
         "imports",
         "process",
         "command",
+        "line",
         "route"
       ],
-      "blake3": "blake3:62f123e0229246a8e704e151994973341713265c9bee70fb3cb0225e52a2a339",
-      "sha256": "sha256:6dcd23066bd1f2a642fb3f69df628ccd05eaf6776119f24df28927ccf3aa5fc6",
-      "vectors": 99,
-      "source": "https://hologram-technologies.github.io/holospace/work/app.holo"
+      "blake3": "blake3:0048f51f125f5ea84d34d92f92771f6e154c3a608afc8921693ae28a2ff233d0",
+      "sha256": "sha256:f15ae3c0594a9bc571014461ba55c4ee3750c659555ea0d48ecb7cdc94b3c3c6",
+      "vectors": 128,
+      "source": "https://hologram-technologies.github.io/holospace/work/app.holo",
+      "commit": "2ebec360fbb2eb7acdc05e62550dac5f92ebeee1"
     }
   ]
 }

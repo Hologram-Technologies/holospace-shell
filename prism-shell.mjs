@@ -12,7 +12,8 @@
 // event is the kernel's too), notfound says so (status 127). Any refuse refuses the whole line: nothing of it runs
 // (status 126).
 //
-// The language: words, 'single' and "double" quotes, \ escapes, $NAME, ${NAME} and $? (expanded when the line is
+// The language is the kernel's to read (HK-14, `line`: the shell asks it for every line and only puts its answer
+// together): words, 'single' and "double" quotes, \ escapes, $NAME, ${NAME} and $? (given their values when the line is
 // read, so an assignment takes effect from the next line), NAME=value (alone, it sets the shell's variable; before
 // a command, that command's), pipes |, redirections > >> < (to and from files in the workspace), && || ;, and #
 // comments. A pipeline runs one command after another, each given the whole output of the one before.
@@ -68,56 +69,42 @@ const TEXT_OPTIONS = new Set(["--name", "--format", "--input"]);
 
 // ── reading a line ────────────────────────────────────────────────────────────────────────────────
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const OPERATORS = ["&&", "||", ">>", "|", ">", "<", ";"];
 
-/** A line as tokens: { word } (expanded, quoting removed) or { op }. A malformed line is refused (shell.syntax). */
-export function tokenize(line, { env = {}, status = 0 } = {}) {
+/** Why the kernel refuses a line it is asked to read (HK-14), in the shell's words. */
+const UNREAD = Object.freeze({
+  quote: "a quote is not closed",
+  escape: "the line ends in a \\",
+  background: "& alone is not understood here: nothing runs in the background",
+  variable: "${…} names no variable",
+  control: "a control character is not read",
+  long: "a line is at most 512 bytes",
+});
+
+/**
+ * A line as tokens: { word } (its variables given their values, its quoting removed) or { op }. The shell reads
+ * nothing itself: `read` is the kernel's line word (HK-14, route `line`), which answers `ok` and the line as read,
+ * or `refuse <why>`, and a line it refuses is refused here (shell.syntax, with `reason`). What comes back is only
+ * put together: U+001F begins a token (`W` a word, `O` an operator), U+001D inside a word says some of it was
+ * quoted, and a variable's name stands between two U+001E, `?` the status before the line.
+ */
+export async function readLine(line, { read, env = {}, status = 0 } = {}) {
   if (typeof line !== "string") refuse("shell.syntax", "a command line is text");
-  const tokens = [];
-  let word = null; // the word being read, or null between words
-  let quoted = false; // whether any of it was quoted, so an empty "" is still a word
-  const take = (text) => { word = (word ?? "") + text; };
-  const end = () => { if (word !== null && (word !== "" || quoted)) tokens.push({ word }); word = null; quoted = false; };
-  const variable = (at) => {
-    if (line[at] === "?") return [String(status), at + 1];
-    if (line[at] === "{") {
-      const close = line.indexOf("}", at);
-      const name = close < 0 ? "" : line.slice(at + 1, close);
-      if (!NAME.test(name)) refuse("shell.syntax", `\${${name}} is not a variable`);
-      return [env[name] ?? "", close + 1];
-    }
-    const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(at))?.[0];
-    return name ? [env[name] ?? "", at + name.length] : ["$", at];
-  };
-  for (let at = 0; at < line.length;) {
-    const c = line[at];
-    if (c === " " || c === "\t" || c === "\n" || c === "\r") { end(); at += 1; continue; }
-    if (c === "#" && word === null) break;
-    const op = OPERATORS.find((o) => line.startsWith(o, at));
-    if (op) { end(); tokens.push({ op }); at += op.length; continue; }
-    if (c === "&") refuse("shell.syntax", "& alone is not understood here: nothing runs in the background");
-    if (c === "\\") { if (at + 1 >= line.length) refuse("shell.syntax", "the line ends in a \\"); take(line[at + 1]); at += 2; continue; }
-    if (c === "'") {
-      const close = line.indexOf("'", at + 1);
-      if (close < 0) refuse("shell.syntax", "a ' is not closed");
-      take(line.slice(at + 1, close)); quoted = true; at = close + 1; continue;
-    }
-    if (c === '"') {
-      quoted = true; take("");
-      for (at += 1; ; ) {
-        if (at >= line.length) refuse("shell.syntax", 'a " is not closed');
-        const d = line[at];
-        if (d === '"') { at += 1; break; }
-        if (d === "\\" && at + 1 < line.length && '"\\$`'.includes(line[at + 1])) { take(line[at + 1]); at += 2; continue; }
-        if (d === "$") { const [value, next] = variable(at + 1); take(value); at = next; continue; }
-        take(d); at += 1;
-      }
-      continue;
-    }
-    if (c === "$") { const [value, next] = variable(at + 1); take(value); at = next; continue; }
-    take(c); at += 1;
+  if (typeof read !== "function") refuse("shell.read", "the shell needs the kernel's line word, read(line)");
+  const answer = String(await read(line));
+  if (!answer.startsWith("ok")) {
+    const reason = answer.startsWith("refuse ") ? answer.slice(7) : "long";
+    throw Object.assign(new Error(UNREAD[reason] ?? `the kernel answered ${answer}`), { code: "shell.syntax", reason });
   }
-  end();
+  const tokens = [];
+  for (const token of answer.slice(2).split("\u001f").slice(1)) {
+    if (token[0] === "O") { tokens.push({ op: token.slice(1) }); continue; }
+    const quoted = token.includes("\u001d");
+    const word = token.slice(1).replaceAll("\u001d", "").split("\u001e")
+      .map((part, i) => (i % 2 === 0 ? part : part === "?" ? String(status) : Object.hasOwn(env, part) ? String(env[part]) : ""))
+      .join("");
+    // An unquoted word that came to nothing (a variable not set) is no word; a quoted empty one is.
+    if (word !== "" || quoted) tokens.push({ word });
+  }
   return tokens;
 }
 
@@ -125,8 +112,8 @@ export function tokenize(line, { env = {}, status = 0 } = {}) {
  * A line as a list: [{ op (null for the first, else "&&", "||" or ";"), pipeline: [command] }], each command
  * { assigns: [[name, value]], argv: [words], redirects: [{ op: ">" | ">>" | "<", path }] }.
  */
-export function parse(line, context) {
-  const tokens = tokenize(line, context);
+export async function parse(line, context) {
+  const tokens = await readLine(line, context);
   const list = [];
   let op = null;
   let pipeline = [];
@@ -223,6 +210,7 @@ function pathsOf(command) {
  * A shell on a workspace. Given:
  *   workspace   a file provider (workspace.mjs) whose paths are the workspace's
  *   decide      the kernel's command word
+ *   read        the kernel's line word (HK-14): how a line is read
  *   commands    the holospace's command table: lookup(name) -> κ or null, bytes(κ) -> Uint8Array or null
  *   spawn(name, args, options) -> a process (process.mjs), for a program the kernel answered run
  *   labelOf     BLAKE3 labels, as the store takes them
@@ -241,8 +229,9 @@ function pathsOf(command) {
  * Gives { run(line, io) -> { status, refused, answers }, cwd, env, status, ended, input(bytes), endInput(),
  * interrupt(), resize(cols, rows), running }. `io` is { out(bytes), err(bytes) }, where a line's output goes.
  */
-export function createShell({ workspace, decide, commands, spawn, labelOf, env = {}, cwd = "/", jspi = false, terminal = null, prism = {} } = {}) {
+export function createShell({ workspace, decide, read, commands, spawn, labelOf, env = {}, cwd = "/", jspi = false, terminal = null, prism = {} } = {}) {
   if (typeof decide !== "function") refuse("shell.decide", "the shell needs the kernel's command word, decide(line)");
+  if (typeof read !== "function") refuse("shell.read", "the shell needs the kernel's line word, read(line)");
   const state = { cwd: shown(resolvePath("/", cwd) ?? ""), env: { HOME: "/", ...env }, status: 0, ended: false, foreground: null, size: terminal };
   state.env.PWD = state.cwd;
 
@@ -279,7 +268,7 @@ export function createShell({ workspace, decide, commands, spawn, labelOf, env =
     const out = (bytes) => io.out?.(typeof bytes === "string" ? enc.encode(bytes) : bytes);
     const err = (text) => io.err?.(typeof text === "string" ? enc.encode(text) : text);
     let list;
-    try { list = parse(line, { env: state.env, status: state.status }); } catch (error) {
+    try { list = await parse(line, { read, env: state.env, status: state.status }); } catch (error) {
       if (error?.code !== "shell.syntax") throw error;
       err(`prism-shell: ${error.message} (shell.syntax)\n`);
       state.status = 2;
