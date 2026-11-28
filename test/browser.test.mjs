@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { reloadOffline } from "./offline-reload.mjs";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
 const playwright = await import(pathToFileURL(moduleAt).href);
@@ -320,7 +321,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
       await open(page, "./fixtures/Calculator.holo");
       down = true;
-      await page.reload();
+      await reloadOffline(page, name);
       await ready(page);
       assert.notEqual(await page.evaluate(() => window.holospace.kernels), null, "the kernels open with no network");
       const offline = await open(page, "./fixtures/Calculator.holo");
@@ -1178,7 +1179,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // With no network at all, the visit still opens and still verifies an app it holds.
       down = true;
       try {
-        await page.reload();
+        await reloadOffline(page, name);
         await ready(page);
         assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
         assert.equal(await marked(), "later", "with no network, the release held is the later one");
