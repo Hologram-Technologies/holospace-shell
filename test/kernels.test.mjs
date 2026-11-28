@@ -65,10 +65,38 @@ test("the pinned kernel passes exactly as many of its own vectors as its pin rec
   assert.equal(opened.vectors, pinned.vectors);
 });
 
+// Timed on requests this kernel has not been asked before, so each is the guest's own work, not an answer kept.
 test("a kernel decision is within the 1 ms budget", async () => {
+  const fresh = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
+  const spec = await json(SPECS.launchVerdict);
+  const asked = everyRequest(spec).map((request) => line(spec, request));
   const started = performance.now();
-  for (let i = 0; i < 500; i++) await kernels.launchVerdict.decide("intact match consistent passed absent");
-  const each = (performance.now() - started) / 500;
-  console.log(`# kernel decision: ${each.toFixed(4)} ms`);
+  for (const request of asked) await fresh.launchVerdict.decide(request);
+  const each = (performance.now() - started) / asked.length;
+  console.log(`# kernel decision: ${each.toFixed(4)} ms over ${asked.length} requests`);
   assert.ok(each < 1, `${each} ms`);
+});
+
+// Every instance of the guest reserves about 10 GiB of address space until it is collected, and a page asks the
+// same few questions hundreds of times. A request asked again is answered with the kernel's own answer to it, kept,
+// and no instance is made for it; a request not asked before is put to the guest.
+test("a request asked again is answered as the kernel answered it, with no new instance of its guest", async () => {
+  const fresh = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
+  const Instance = WebAssembly.Instance;
+  let made = 0;
+  WebAssembly.Instance = new Proxy(Instance, { construct(target, args) { made += 1; return Reflect.construct(target, args); } });
+  try {
+    const spec = await json(SPECS.capabilityGate);
+    const requests = everyRequest(spec);
+    const [one, two] = requests.map((request) => line(spec, request));
+    const answers = new Set();
+    for (let i = 0; i < 200; i++) answers.add(await fresh.capabilityGate.decide(one));
+    assert.equal(made, 1);
+    assert.deepEqual([...answers], [reference(spec)(requests[0])]);
+    assert.equal(await fresh.capabilityGate.decide(two), reference(spec)(requests[1]));
+    assert.equal(made, 2);
+    // The same words to another kernel are another request.
+    await fresh.lifecycle.decide(one);
+    assert.equal(made, 3);
+  } finally { WebAssembly.Instance = Instance; }
 });

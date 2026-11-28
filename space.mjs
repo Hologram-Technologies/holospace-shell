@@ -29,6 +29,9 @@ import { loadFrame, opensAt } from "./frame/mount.mjs";
 import { mountView } from "./view.mjs";
 import { scriptURL } from "./trusted-types.mjs";
 import { learnStore, learnedStores, pageStores, parseHoloLink, storeSync, storeUrl } from "./stores.mjs";
+import { fetchMachine, machineOf, startMachine } from "./machine-app.mjs";
+import { attachDisplay } from "./machine-display.mjs";
+import { routerFetch } from "./router-extension.mjs";
 
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => { $(id).textContent = text; };
@@ -154,6 +157,47 @@ const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : n
 const viewErrors = { "exceptions-only": "exceptions-only", off: "none" }[asked.get("view-errors")] ?? "all";
 // The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
 const storesAsked = [];
+
+/** Show the machines an app offers and resolve to the one the visitor picks. */
+function pickMachine(catalog) {
+  return new Promise((resolve) => {
+    const list = $("machine-list");
+    list.replaceChildren(...catalog.map((entry) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("strong");
+      name.textContent = entry.name;
+      const line = document.createElement("span");
+      line.textContent = entry.line;
+      button.append(name, line);
+      button.addEventListener("click", () => { $("machines").hidden = true; resolve(entry); });
+      item.append(button);
+      // Its license and where its source is, beside it (a link may not sit inside the button).
+      if (entry.license || entry.source) {
+        const about = document.createElement("small");
+        if (entry.license) about.append(entry.license);
+        // Its source, one link or several, each named by its file (or its site, for a project page).
+        const sources = entry.source ?? [];
+        const one = sources.length === 1;
+        sources.forEach((url, i) => {
+          const link = document.createElement("a");
+          link.href = url;
+          const path = new URL(url).pathname.split("/").filter(Boolean);
+          link.textContent = one ? "Source" : /\.(zip|tar|gz|bz2|xz|tgz)$/.test(path.at(-1) ?? "") ? path.at(-1) : path.slice(0, 2).join("/") || new URL(url).host;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          const before = i > 0 ? ", " : one ? (entry.license ? " · " : "") : entry.license ? " · Source: " : "Source: ";
+          about.append(before, link);
+        });
+        item.append(about);
+      }
+      return item;
+    }));
+    $("machines").hidden = false;
+    list.querySelector("button")?.focus();
+  });
+}
 const LABEL = /^blake3:[0-9a-f]{64}$/;
 // An app's name, <owner>/<repository>, as the whole of the hash or as #app=: the app the Prism registry lists under
 // that name (names/<owner>/<repo>.json, prism/name/1; which app holds a name is the registry kernel's decision). The
@@ -321,6 +365,76 @@ async function begin() {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") keep(); });
     addEventListener("pagehide", keep);
   } else runner = h.run(opened);
+  // An app whose own code names a machine (machine-app.mjs) has that machine run in this holospace, every
+  // part fetched by its label and taken only if it is that label, and its View is answered by the machine:
+  // a request is a command line, the answer what the machine printed before its prompt came back.
+  const machineName = await machineOf(opened);
+  let machine = null;
+  if (machineName !== null) {
+    say("run-state", `It names a machine, ${machineName.slice(0, 19)}…: fetching its parts by label.`);
+    // Where the machine's objects are published, each named by its BLAKE3 hex: machine/sources.json's places
+    // (an IPFS gateway's folder, a kappa node), a #kappa=<url> of the link's own, and this site last. Each is
+    // tried in order; the first that serves the app's machine record as its label is used for every other part.
+    // No place is trusted: every part is checked against its label wherever it came from.
+    const listed = await fetch("./machine/sources.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const places = [...(asked.get("kappa") ? [asked.get("kappa")] : []), ...(Array.isArray(listed?.sources) ? listed.sources : []), "./machine/dist/kappa/"]
+      .map((place) => new URL(place.endsWith("/") ? place : `${place}/`, location.href).href);
+    let from = null;
+    let parts = null;
+    for (const place of places) {
+      parts = await fetchMachine(machineName, { from: place }).catch(() => null);
+      if (parts) { from = place; break; }
+    }
+    if (!parts) parts = await fetchMachine(machineName, { from: places.at(-1) });
+    from ??= places.at(-1);
+    state.source = from;
+    let named = machineName;
+    // An app that offers several machines (a catalog): the one the link names (#os=<id>), else the one the
+    // visitor picks. Another choice later is another link, and the page opens that one.
+    if (parts.catalog) {
+      const chosen = parts.catalog.find((m) => m.id === asked.get("os")) ?? await pickMachine(parts.catalog);
+      // The link says which, so it opens the same one again; the rest of the link is kept as it was written.
+      if (asked.get("os") !== chosen.id) history.replaceState(null, "", `#${[...location.hash.slice(1).split("&").filter((p) => p && !p.startsWith("os=")), `os=${encodeURIComponent(chosen.id)}`].join("&")}`);
+      addEventListener("hashchange", () => { if (new URLSearchParams(location.hash.slice(1)).get("os") !== chosen.id) location.reload(); });
+      state.os = { id: chosen.id, name: chosen.name, machine: chosen.machine, offered: parts.catalog.map((m) => m.id) };
+      named = chosen.machine;
+      say("run-state", `It runs ${chosen.name}: fetching its parts by label.`);
+      parts = await fetchMachine(named, { from });
+      if (parts.catalog) throw Object.assign(new Error("a catalog names a catalog, not a machine"), { code: "machine.record" });
+    }
+    const started = performance.now();
+    // The guest's network fetches what the machine's mirror does not hold through the router extension,
+    // when the holospace names one (#router=<extension id>) and the visitor installed it (router-extension.mjs).
+    const router = asked.get("router");
+    // #blocks=<heat>: compiled code by page, for a page of guest code run that many times.
+    const blocks = Number(asked.get("blocks")) || null;
+    // The machine's published compiled code (machine/build-x64.mjs), installed once it arrives; #compiled=0
+    // runs without it (apk add htop in Chromium: 8.6 to 9.4 s with it, 12.4 to 13.2 s without).
+    // What the machine fetches as it runs comes from the place that served its record, and from the others
+    // in turn when that one refuses or lacks a part (a public gateway limits how often it answers).
+    parts.places = [from, ...places.filter((place) => place !== from)];
+    machine = await startMachine(parts, { fetchOut: router ? (url) => routerFetch(router, url) : null, blocks, compiled: asked.get("compiled") !== "0" });
+    state.machine = { name: named, arch: parts.record.arch, fetchMs: parts.fetchMs, checkMs: parts.checkMs, loadMs: machine.loadMs, resumeMs: machine.resumeMs, byName: Boolean(parts.manifest), hotBytes: machine.hotBytes, totalMs: Math.round(performance.now() - started) };
+    say("run-state", `It runs ${state.os ? `${state.os.name}, one of the machines its code names,` : `the ${parts.record.arch} machine its code names,`} resumed in ${state.machine.totalMs} ms; every part was the bytes its label names.`);
+    addEventListener("pagehide", () => machine.stop());
+    window.holospace.machineStatus = () => machine.lazyStatus();
+    // The machine's console, for a page or a test that types at it: `listener(text)` is given what it prints.
+    window.holospace.terminal = (listener) => machine.terminal(listener);
+    // A machine with a display (its record says so, or #display): its screen drawn here once it shows
+    // something, its keyboard and tablet the canvas's own.
+    if (parts.record.display || asked.has("display")) {
+      const screen = attachDisplay($("screen"), machine.display, { onFrame: (frame) => {
+        // A mode of 800 pixels or fewer across is enlarged pixel for pixel (space.html); it changes with the guest's mode.
+        $("screen").toggleAttribute("data-small", frame.width <= 800);
+        if (!$("display-mount").hidden) return;
+        $("display-mount").hidden = false;
+        document.documentElement.classList.add("display");
+        state.machine.display = { width: frame.width, height: frame.height };
+      } });
+      addEventListener("pagehide", () => screen.stop());
+    }
+  }
+  const answer = machine !== null ? (request) => machine.run(request) : async (request) => (await runner.step(request)).at(-1) ?? "";
   // The running app: its own View (or its publisher's, adopted), sealed off from this page, with the network a web page has and its own store.
   const adopted = await adopting;
   // Draws the View again for a build that replaced the app: its own View, or its publisher's card, kept.
@@ -337,7 +451,8 @@ async function begin() {
     const owner = await ownerOf(address, published, seenThere);
     const kept = appStore(owner);
     const local = await kept.entries("local").catch(() => ({}));
-    serveIntents(view, async (request) => (await runner.step(request)).at(-1) ?? "");
+    // An app that names a machine is answered by it: a request is a command line (machine-app.mjs).
+    serveIntents(view, answer);
     serveStore(view, kept);
     serveHeight(view);
     serveTheme(view);
@@ -379,7 +494,7 @@ async function begin() {
   }
   tell("ready", { label: address, name: opened.name ?? null });
   // A request the app refuses (out of time, out of memory, a trap) is said by name, not swallowed.
-  window.holospace.ask = (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
+  window.holospace.ask = machine !== null ? answer : (request) => runner.step(request).catch((error) => { say("container", `The app did not answer: ${error?.code ?? "error"}. ${error?.message ?? ""}`); throw error; });
 
   /**
    * Interface 7. The holospace judges the bytes itself: the launch verdict, then the proof record,
