@@ -4,8 +4,8 @@
 // refusals the shell must make before the kernel answers at all.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openKernels, sha256 } from "../kernel.mjs";
-import { SPECS, bytes, everyRequest, json, kernels, line, pinned, reference } from "./helpers.mjs";
+import { onDemandOf, openKernels, sha256 } from "../kernel.mjs";
+import { SPECS, bytes, everyRequest, json, kernels, line, onDemand, pinned, reference } from "./helpers.mjs";
 
 for (const [key, path] of Object.entries(SPECS)) {
   const spec = await json(path);
@@ -59,10 +59,51 @@ test("the kernel is refused unless its bytes are the pinned, verified ones", asy
 
 // The release check a visit relies on: a page that opens the pinned bytes takes kernel.json's vector count
 // instead of replaying the vectors (holospace.mjs). This replays them all, under this build, on every run.
-test("the pinned kernel passes exactly as many of its own vectors as its pin records", async () => {
-  assert.ok(Number.isSafeInteger(pinned.vectors) && pinned.vectors > 0, `kernel.json records ${pinned.vectors} vectors`);
-  const opened = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256 });
-  assert.equal(opened.vectors, pinned.vectors);
+test("each pinned kernel passes exactly as many of its own vectors as its pin records", async () => {
+  for (const kernel of [pinned, ...(pinned.onDemand ?? [])]) {
+    assert.ok(Number.isSafeInteger(kernel.vectors) && kernel.vectors > 0, `kernel.json records ${kernel.vectors} vectors for ${kernel.holo}`);
+    const opened = await openKernels({ holoBytes: await bytes(`../${kernel.holo}`), pin: kernel.blake3, sha256: kernel.sha256 });
+    assert.equal(opened.vectors, kernel.vectors, kernel.holo);
+  }
+});
+
+// The split: the Holospace kernel answers what every visit needs before an app runs, and each on-demand kernel is its
+// own holo, fetched and opened by the same fixed rule only when one of its words is first asked.
+test("an on-demand kernel is fetched only when one of its words is first asked, and once", async () => {
+  assert.ok((pinned.onDemand ?? []).length > 0, "the pin names an on-demand kernel");
+  const fetched = [];
+  const later = onDemandOf(pinned, async (path) => { fetched.push(path); return bytes(`../${path}`); });
+  const opened = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256, vectors: pinned.vectors, onDemand: later });
+  for (const name of ["launchVerdict", "admission", "isolation", "capabilityGate", "lifecycle"]) assert.equal(opened[name].source, "holo", name);
+  assert.equal(await opened.launchVerdict.decide("intact match consistent passed absent"), "verified");
+  assert.deepEqual(fetched, []);
+  const asked = await Promise.all([opened.ideBoundary.decide("own sandboxed files allow"), opened.command.decide("table yes inside"), opened.routing.decide("own present current")]);
+  assert.deepEqual(asked, ["allow", "run", "serve"]);
+  assert.deepEqual(fetched, [pinned.onDemand[0].holo]);
+});
+
+test("the Holospace kernel answers an on-demand kernel's words invalid, and the work kernel the Holospace kernel's", async () => {
+  const alone = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256, vectors: pinned.vectors });
+  assert.equal(await alone.ideBoundary.decide("own sandboxed files allow"), "invalid");
+  const work = pinned.onDemand[0];
+  const workAlone = await openKernels({ holoBytes: await bytes(`../${work.holo}`), pin: work.blake3, sha256: work.sha256, vectors: work.vectors });
+  assert.equal(await workAlone.launchVerdict.decide("intact match consistent passed absent"), "invalid");
+});
+
+test("an on-demand kernel is refused unless its bytes are the pinned, verified ones, and tried again at the next ask", async () => {
+  let alter = true;
+  const later = onDemandOf(pinned, async (path) => {
+    const data = await bytes(`../${path}`);
+    if (alter) data[data.length >> 1] ^= 1;
+    return data;
+  });
+  const opened = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, sha256: pinned.sha256, vectors: pinned.vectors, onDemand: later });
+  await assert.rejects(opened.ideBoundary.decide("own sandboxed files allow"), { code: "kernel.pin" });
+  alter = false;
+  assert.equal(await opened.ideBoundary.decide("own sandboxed files allow"), "allow");
+  const named = onDemandOf({ onDemand: [{ ...pinned.onDemand[0], sha256: `sha256:${"0".repeat(64)}` }] }, (path) => bytes(`../${path}`));
+  const second = await openKernels({ holoBytes: await bytes(`../${pinned.holo}`), pin: pinned.blake3, vectors: pinned.vectors, onDemand: named });
+  await assert.rejects(second.process.decide("unverified none none"), { code: "kernel.pin" });
 });
 
 // Timed on requests this kernel has not been asked before, so each is the guest's own work, not an answer kept.
@@ -99,4 +140,15 @@ test("a request asked again is answered as the kernel answered it, with no new i
     await fresh.lifecycle.decide(one);
     assert.equal(made, 3);
   } finally { WebAssembly.Instance = Instance; }
+});
+
+test("loadArchive takes a parse already made only when the reader made it: a forged or copied one is read again from its bytes", async () => {
+  const { isParsedArchive, loadArchive, parseArchiveAsync } = await import("../vendor/prism-code/src/index.mjs");
+  const holo = await bytes("../kernels/holospace-kernel.holo");
+  const parsed = await parseArchiveAsync(holo);
+  assert.equal(isParsedArchive(parsed), true);
+  assert.equal(isParsedArchive({ ...parsed }), false, "a copy is not a parse the reader made");
+  // A copy that claims its checks passed is not taken as one: loadArchive reads it again, and an object is no holo.
+  const forged = { ...parsed, verification: { ...(parsed.verification ?? {}), footer: true } };
+  await assert.rejects(loadArchive(forged, { capabilities: null, capabilitySet: undefined, allowUnverified: false }));
 });

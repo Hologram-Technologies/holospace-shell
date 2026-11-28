@@ -30,7 +30,7 @@ jobs:
           npm run precache
           npm run machine
           mkdir _site
-          cp -r index.html space.html space-start.mjs view.html trusted-types.mjs space.bundle.mjs space.mjs player.mjs adopt.mjs source.mjs ide.mjs ide-bridge.mjs reprove.mjs stores.mjs origin.mjs hash.mjs hash receipt.mjs lean-kernel shell.css shell.mjs worker.bundle.mjs holospace.mjs holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs library.json worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs kappa.mjs hologram.mjs store-worker.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs machine-pieces.mjs machine-net.mjs router-extension.mjs machine-v64-worker.mjs machine-app.mjs machine-display.mjs sw.js precache.json kernels vendor fixtures dev.mjs events.mjs signatures.mjs trust process.mjs prism-shell.mjs http.mjs wasi.mjs wasi-host.mjs wasi-http.mjs wasi-worker.bundle.mjs wasi-jco.bundle.mjs wasi terminal.mjs terminal _site/
+          cp -r index.html space.html space-start.mjs view.html trusted-types.mjs space.bundle.mjs space.mjs player.mjs adopt.mjs source.mjs ide.mjs ide-bridge.mjs reprove.mjs stores.mjs origin.mjs hash.mjs hash receipt.mjs lean-kernel shell.css shell.mjs worker.bundle.mjs holospace.mjs holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs library.json worker.mjs kernel.mjs open.mjs host.mjs view.mjs store.mjs kappa.mjs hologram.mjs store-worker.mjs session.mjs workspace.mjs workspace-store.mjs workbench.mjs machine-worker.mjs machine-pieces.mjs machine-net.mjs router-extension.mjs machine-v64-worker.mjs machine-app.mjs machine-display.mjs sw.js precache.json kernels vendor fixtures dev.mjs events.mjs signatures.mjs trust process.mjs prism-shell.mjs http.mjs wasi.mjs wasi-host.mjs wasi-http.mjs wasi-worker.bundle.mjs wasi-jco.bundle.mjs wasi terminal.mjs terminal worker-start.mjs backing.mjs _site/
           mkdir -p _site/machine && cp -r machine/base.json machine/sources.json machine/dist _site/machine/
           # The frame every holospace shows (frame/build.mjs, run by npm run precache): its loader and what it published.
           mkdir -p _site/frame && cp -r frame/mount.mjs frame/published _site/frame/
@@ -49,7 +49,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag exists"
           else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Library at ${GITHUB_SHA:0:7}"               --notes "The Holospace library as published from commit ${GITHUB_SHA}: library.json names each file by its BLAKE3 label and size. Asset names are flat; library.json gives each file's path (kernel.json and holospace-kernel.holo belong in kernels/). These addresses do not change."               library.json holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs kernels/kernel.json kernels/holospace-kernel.holo
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Library at ${GITHUB_SHA:0:7}"               --notes "The Holospace library as published from commit ${GITHUB_SHA}: library.json names each file by its BLAKE3 label and size. Asset names are flat; library.json gives each file's path (kernel.json and the kernel holos belong in kernels/). These addresses do not change."               library.json holospace.bundle.mjs store-worker.bundle.mjs session-worker.bundle.mjs kernels/kernel.json kernels/*.holo
           fi
       - uses: actions/upload-pages-artifact@v3
         with:
