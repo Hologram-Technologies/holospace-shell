@@ -7,6 +7,11 @@ import test from "node:test";
 import { bytes, json, kernels, reference, SPECS } from "./helpers.mjs";
 import { httpServers, servedPath, SERVED } from "../http.mjs";
 import { wasiWorkers } from "../wasi.mjs";
+import { fetchJco } from "../wasi/fetch-jco.mjs";
+
+// The pinned jco files the host transpiles with, fetched here too: test files run in parallel, and this one must not
+// depend on another having fetched them first (a fresh CI machine has none).
+await fetchJco();
 
 const one = await bytes("../fixtures/http/one.wasm");
 const two = await bytes("../fixtures/http/two.wasm");

@@ -10,8 +10,8 @@ const root = fileURLToPath(new URL("./", import.meta.url));
 // What the page loads. The worker and everything it imports are one file, worker.bundle.mjs (bundle.mjs);
 // the page's own modules and the machine's worker are few and stay as they are.
 // view.html is the page a View is mounted in (view.mjs, mountView); trusted-types.mjs the pages' Trusted Types policy.
-const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker-start.mjs", "backing.mjs", "worker.bundle.mjs", "view.mjs", "view.html", "trusted-types.mjs", "workspace.mjs", "machine-worker.mjs"];
-const TREES = ["kernels"];
+const ROOT_FILES = ["index.html", "shell.css", "shell.mjs", "worker-start.mjs", "backing.mjs", "worker.bundle.mjs", "view.mjs", "view.html", "trusted-types.mjs", "workspace.mjs", "machine-worker.mjs", "machine-pieces.mjs", "machine-net.mjs", "machine-v64-worker.mjs"];
+const TREES = ["kernels", "vendor/xterm"];
 // The page that opens one app in its own holospace (space.html). It imports the library as its own
 // modules, not as the bundle, so every module it can reach is listed: a module the page loads before
 // the worker controls it would otherwise never be kept, and the page itself is a navigation, which is

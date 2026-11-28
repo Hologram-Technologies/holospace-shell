@@ -131,48 +131,178 @@ const machineRpc = (kind, payload = {}, transfer = []) => new Promise((resolve, 
   machinePort.postMessage({ id, kind, ...payload }, transfer);
 });
 // Run a checked snapshot in the machine's worker, loading the emulator there first if it is new.
-async function runMachine(snapshot) {
+// `parts` is the emulator when the caller already began fetching it beside the snapshot.
+async function runMachine(snapshot, parts = null) {
   if (machineLoaded) return machineRpc("resume", { snapshot: snapshot.buffer }, [snapshot.buffer]);
-  const { module, wasm } = await emulatorParts();
-  const run = await machineRpc("start", { module, wasm, snapshot: snapshot.buffer }, [wasm, snapshot.buffer]);
+  const { module, wasm, arch } = await (parts ?? emulatorParts());
+  const run = await machineRpc("start", { module, wasm, arch, snapshot: snapshot.buffer }, [wasm, snapshot.buffer]);
   machineLoaded = true;
   return run;
 }
-async function provisionMachine() {
+// Two machines can be opened: the published snapshot, resumed ("snapshot"), or Holo Linux, booted here
+// ("holo"). Holo Linux has its own slot, so a Holo Linux machine is found again after a reload.
+// A third, x86-64 Linux on v64 ("v64"), is booted here too and has its own slot; its holospace's
+// architecture is x86_64, so its identity is never one of the riscv64 machines'.
+// A fourth, x86-64 Linux on Hologram's own core ("x64"), is resumed from its published snapshot, as
+// the first is, and has its own slot. It is named by its snapshot and its emulator.
+let machineKind = "snapshot";
+const HOLO = "holo-linux";
+const V64 = "v64-linux";
+const X64 = "x64-linux";
+const slotKind = { [X64]: "x64", [V64]: "v64", [HOLO]: "holo" };
+const kindSlot = { x64: X64, v64: V64, holo: HOLO, snapshot: "machine" };
+async function provisionMachine(kind = null) {
   machineBase ??= await json("./machine/base.json");
-  machineSpace = await host.provision({ machine: machineBase.snapshot.sha256, emulator: machineBase.files["emulator.wasm"].sha256, instance: await instanceOf("machine") }, machineBase.arch);
+  if (kind === null) {
+    kind = "snapshot";
+    for (const [slot, named] of Object.entries(slotKind)) if (await store.getTag(slotRepository(slot), "current")) { kind = named; break; }
+  }
+  machineKind = kind;
+  const emulator = machineBase.files["emulator.wasm"].sha256;
+  if (machineKind === "x64") {
+    const { files, snapshot, arch } = machineBase.x64;
+    machineSpace = await host.provision({ machine: snapshot.sha256, emulator: files["emulator.wasm"].sha256, instance: await instanceOf(X64) }, arch);
+    return machineBase;
+  }
+  if (machineKind === "v64") {
+    const { files, alpine, arch } = machineBase.v64;
+    const definition = { machine: V64, iso: alpine.iso.sha256, kernel: alpine.kernel.sha256, initrd: alpine.initrd.sha256, emulator: files["v86.wasm"].sha256, instance: await instanceOf(V64) };
+    machineSpace = await host.provision(definition, arch);
+    return machineBase;
+  }
+  const definition = machineKind === "holo"
+    ? { machine: HOLO, kernel: machineBase.files["kernel.gz"].sha256, rootfs: machineBase.holoLinux.rootfs.sha256, emulator, instance: await instanceOf(HOLO) }
+    : { machine: machineBase.snapshot.sha256, emulator, instance: await instanceOf("machine") };
+  machineSpace = await host.provision(definition, machineBase.arch);
   return machineBase;
 }
 // The emulator's bytes, checked against the pin this shell was released with.
+// The x86-64 machine on Hologram's core has an emulator of its own, pinned beside its snapshot.
 async function emulatorParts() {
-  const base = await provisionMachine();
-  const manifest = await json("./machine/dist/machine.json");
+  machineBase ??= await json("./machine/base.json");
+  const x64 = machineKind === "x64";
+  const pins = x64 ? machineBase.x64 : machineBase;
+  const whole = await json("./machine/dist/machine.json");
+  const manifest = x64 ? whole.x64 : whole;
   const wasm = await bytesOf(`./machine/dist/${manifest.emulator.wasm}`);
-  if ((await sha256(wasm)) !== `sha256:${base.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
-  return { manifest, module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href, wasm: wasm.buffer };
+  if ((await sha256(wasm)) !== `sha256:${pins.files["emulator.wasm"].sha256}`) refuse("machine.emulator", "the emulator is not the pinned one");
+  return { manifest, arch: pins.arch, module: new URL(`./machine/dist/${manifest.emulator.module}`, self.location.href).href, wasm: wasm.buffer };
 }
-async function openMachine() {
-  const base = await provisionMachine();
+/**
+ * Open a machine from its published snapshot: the small riscv64 one ("snapshot"), or x86-64 Linux on
+ * Hologram's core ("x64"). Nothing is booted. The snapshot is fetched by name, unpacked to its pinned
+ * size and checked against its pinned SHA-256, and the emulator is fetched and checked beside it, at
+ * the same time, so the wait is the longer of the two and not their sum.
+ */
+async function openMachine(kind = "snapshot") {
+  const base = await provisionMachine(kind);
   if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
   const answer = await host.lifecycle(machineSpace, "start");
   if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
   const started = performance.now();
-  const manifest = await json("./machine/dist/machine.json");
+  const whole = await json("./machine/dist/machine.json");
+  const manifest = kind === "x64" ? whole.x64 : whole;
+  const pin = kind === "x64" ? base.x64.snapshot : base.snapshot;
+  // Settled, so a failure of the emulator is reported after the snapshot's own, not as an unhandled one.
+  const emulator = machineLoaded ? null : emulatorParts().then((parts) => ({ parts }), (error) => ({ error }));
   const admitted = await fetchByName(manifest.snapshot.name, [`./machine/dist/${manifest.snapshot.file}`], kernels, { stage: "import", fetchBytes: bytesOf });
   const fetched = performance.now();
-  const snapshot = await gunzipInto(admitted.bytes, base.snapshot.bytes);
-  if ((await sha256(snapshot)) !== `sha256:${base.snapshot.sha256}`) refuse("machine.snapshot", "the snapshot is not the pinned one");
+  const snapshot = await gunzipInto(admitted.bytes, pin.bytes);
+  if ((await sha256(snapshot)) !== `sha256:${pin.sha256}`) refuse("machine.snapshot", "the snapshot is not the pinned one");
   const checked = performance.now();
-  const run = await runMachine(snapshot);
+  const loaded = emulator ? await emulator : null;
+  if (loaded?.error) throw loaded.error;
+  const run = await runMachine(snapshot, loaded ? Promise.resolve(loaded.parts) : null);
   return {
     answer,
     holospace: stateOf(machineSpace),
     name: manifest.snapshot.name,
+    // The prompt the machine waits at, as its build recorded it.
+    prompt: manifest.prompt ?? null,
     trail: admitted.trail,
     fetchMs: Math.round(fetched - started),
     checkMs: Math.round(checked - fetched),
     ...run,
   };
+}
+const gunzip = async (bytes) => new Uint8Array(await new Response(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+/**
+ * Boot Holo Linux. As with the snapshot, the lifecycle kernel is asked first; only on "started" are the
+ * kernel, Debian's root and the one-file BusyBox layer fetched by name through admission and each
+ * checked against its SHA-256: the kernel and root against this shell's pins, the layer against the
+ * manifest its build wrote. The machine's worker puts the disk together and boots it.
+ */
+async function bootMachine() {
+  const base = await provisionMachine("holo");
+  if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
+  const answer = await host.lifecycle(machineSpace, "start");
+  if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
+  const started = performance.now();
+  const { holoLinux } = await json("./machine/dist/machine.json");
+  const pins = { kernel: base.files["kernel.gz"].sha256, rootfs: base.holoLinux.rootfs.sha256, tool: holoLinux.tool.sha256 };
+  const trail = [];
+  const parts = {};
+  await Promise.all(Object.keys(pins).map(async (part) => {
+    const admitted = await fetchByName(holoLinux[part].name, [`./machine/dist/${holoLinux[part].file}`], kernels, { stage: "import", fetchBytes: bytesOf });
+    trail.push(...admitted.trail);
+    parts[part] = admitted.bytes;
+  }));
+  const fetched = performance.now();
+  for (const [part, pin] of Object.entries(pins)) {
+    if ((await sha256(parts[part])) !== `sha256:${pin}`) refuse("machine.holo", `the ${part} is not the pinned one`);
+  }
+  const kernel = await gunzip(parts.kernel);
+  const checked = performance.now();
+  const emulator = machineLoaded ? {} : await emulatorParts();
+  const layers = [parts.rootfs.buffer, parts.tool.buffer];
+  const transfer = [kernel.buffer, ...layers, ...(emulator.wasm ? [emulator.wasm] : [])];
+  const run = await machineRpc("boot", { module: emulator.module, wasm: emulator.wasm, kernel: kernel.buffer, layers, diskBytes: holoLinux.disk_bytes }, transfer);
+  machineLoaded = true;
+  return { answer, holospace: stateOf(machineSpace), trail, fetchMs: Math.round(fetched - started), checkMs: Math.round(checked - fetched), ...run };
+}
+
+/**
+ * What the x86-64 machine runs, every part checked: v64's own files against this shell's pins, and
+ * Alpine's ISO, kernel and initramfs fetched by name through admission and checked against their pins.
+ * Fetched only once the lifecycle kernel has said "started" or "resumed".
+ */
+async function v64Parts() {
+  machineBase ??= await json("./machine/base.json");
+  const { files, alpine, memory_bytes: memoryBytes, cmdline } = machineBase.v64;
+  const started = performance.now();
+  const own = {};
+  await Promise.all(Object.entries(files).map(async ([name, { path, sha256: pin }]) => {
+    const bytes = await bytesOf(`./${path}`);
+    if ((await sha256(bytes)) !== `sha256:${pin}`) refuse("machine.emulator", `${name} is not the pinned one`);
+    own[name] = bytes;
+  }));
+  const { v64 } = await json("./machine/dist/machine.json");
+  const trail = [];
+  const images = {};
+  await Promise.all(["iso", "kernel", "initrd"].map(async (part) => {
+    const admitted = await fetchByName(v64[part].name, [`./machine/dist/${v64[part].file}`], kernels, { stage: "import", fetchBytes: bytesOf });
+    trail.push(...admitted.trail);
+    if ((await sha256(admitted.bytes)) !== `sha256:${alpine[part].sha256}`) refuse("machine.v64", `the ${part} is not the pinned one`);
+    images[part] = admitted.bytes;
+  }));
+  const parts = {
+    libv86: own["libv86.mjs"].buffer, wasm: own["v86.wasm"].buffer, plugin: own["v86-bochs-vga.js"].buffer,
+    bios: own["seabios.bin"].buffer, vgabios: own["vgabios.bin"].buffer,
+    kernel: images.kernel.buffer, initrd: images.initrd.buffer, iso: images.iso.buffer, memoryBytes, cmdline,
+  };
+  const transfer = ["libv86", "wasm", "plugin", "bios", "vgabios", "kernel", "initrd", "iso"].map((key) => parts[key]);
+  return { parts, transfer, trail, fetchMs: Math.round(performance.now() - started) };
+}
+/** Boot x86-64 Linux on v64, after the lifecycle kernel says "started". */
+async function bootV64() {
+  await provisionMachine("v64");
+  if (machineSpace.life.state.phase !== "provisioned") return { answer: null, holospace: stateOf(machineSpace) };
+  const answer = await host.lifecycle(machineSpace, "start");
+  if (answer !== "started") return { answer, holospace: stateOf(machineSpace) };
+  const { parts, transfer, trail, fetchMs } = await v64Parts();
+  const run = await machineRpc("boot", parts, transfer);
+  machineLoaded = true;
+  return { answer, holospace: stateOf(machineSpace), trail, fetchMs, ...run };
 }
 
 const spaceState = () => (space ? { id: space.id, arch: space.arch, ...space.life.state, journal: host.journalOf(space).length } : null);
@@ -341,12 +471,19 @@ self.onmessage = async ({ data }) => {
       value = { holospace: spaceState() };
     } else if (kind === "machine-open") {
       value = await openMachine();
+    } else if (kind === "machine-open-x64") {
+      value = await openMachine("x64");
+    } else if (kind === "machine-boot") {
+      value = await bootMachine();
+    } else if (kind === "machine-boot-v64") {
+      value = await bootV64();
     } else if (kind === "machine-state") {
       // Look, without starting anything: after a reload a suspended machine is still there.
       const look = firstLook;
       firstLook = null;
       if (look === null || !(await look.then(() => true, () => false))) await provisionMachine();
-      value = { holospace: stateOf(machineSpace) };
+      // Which machine it is says which worker the page starts to resume it in.
+      value = { holospace: stateOf(machineSpace), kind: machineKind };
     } else if (kind === "machine-life") {
       if (!machineSpace) refuse("machine.closed", "the machine has not been opened");
       // A resume needs the snapshot kept beside the latest suspend, verified, before the kernel is asked.
@@ -367,8 +504,17 @@ self.onmessage = async ({ data }) => {
         const put = await host.keep(machineSpace, "machine", new Uint8Array(taken.snapshot), { align: "end" });
         value.kept = { manifest: put.manifest, bytes: put.bytes, chunks: put.chunks, stored: put.stored, storedBytes: put.storedBytes, durable: store.durable, kind: store.kind, ms: Math.round(performance.now() - started) };
       }
-      if (answer === "resumed") await runMachine(snapshot());
-      if (answer === "ended") { await machineRpc("terminate").catch(() => {}); await retire("machine"); machineSpace = null; }
+      if (answer === "resumed" && machineKind === "v64") {
+        // The x86-64 machine resumes on its images: a worker that booted holds them; a new one is sent them.
+        const state = snapshot();
+        if (machineLoaded) await machineRpc("resume", { snapshot: state.buffer }, [state.buffer]);
+        else {
+          const { parts, transfer } = await v64Parts();
+          await machineRpc("resume", { snapshot: state.buffer, ...parts }, [state.buffer, ...transfer]);
+          machineLoaded = true;
+        }
+      } else if (answer === "resumed") await runMachine(snapshot());
+      if (answer === "ended") { await machineRpc("terminate").catch(() => {}); await retire(kindSlot[machineKind]); machineSpace = null; }
     } else if (kind === "machine-connect") {
       connectMachine(data.port);
       value = true;
