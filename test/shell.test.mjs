@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createShell, liveProcesses, memoryBacking, openHolospace, parseCommandLine, spawnProcess } from "../holospace.mjs";
 import { readLine, resolvePath } from "../prism-shell.mjs";
-import { tokenize as readBefore } from "./line-before.mjs";
+import { parse as parseBefore } from "./line-before.mjs";
 import { readBySpec, sampleLines, spec as lineSpec } from "./line-cases.mjs";
 import { spawnComponent } from "../wasi.mjs";
 import { labelOf } from "../store.mjs";
@@ -45,7 +45,7 @@ const lines = (trail) => trail.map(({ line: asked, answer }) => `${asked} -> ${a
 // ── reading a line ──
 const read = kernels.commandLine.decide;
 test("a line is read into words by the kernel: quotes, escapes and variables", async () => {
-  const words = async (text, context) => (await readLine(text, { read, ...context })).map((token) => token.word ?? token.op);
+  const words = async (text, context) => (await readLine(text, { read, ...context })).filter((token) => !token.gone).map((token) => token.word ?? token.op);
   assert.deepEqual(await words(`echo 'a  b' "c $X \\" d" e\\ f $Y\${X}z $?`, { env: { X: "x", Y: "y" }, status: 3 }), ["echo", "a  b", 'c x " d', "e f", "yxz", "3"]);
   assert.deepEqual(await words(`a|b>>c>d<e&&f||g;h # a comment`), ["a", "|", "b", ">>", "c", ">", "d", "<", "e", "&&", "f", "||", "g", ";", "h"]);
   assert.deepEqual(await words(`echo "" $NONE ''`), ["echo", "", ""], "a quoted empty word is a word; an unquoted empty one is not");
@@ -56,35 +56,66 @@ test("a line is read into words by the kernel: quotes, escapes and variables", a
   await assert.rejects(readLine("echo", {}), { code: "shell.read" });
 });
 
-// The kernel's reading (HK-14) against the table it was written from, and against the reading the shell had before.
-test("the pinned kernel reads every line as its table says, and as the shell read it before the kernel did", async () => {
+test("the kernel says what each word is: an assignment, a word of its command, or a redirection's file", async () => {
+  const roles = async (text, context) => (await readLine(text, { read, ...context })).map((token) => token.op ?? `${token.role}:${token.word}`);
+  assert.deepEqual(await roles("A=1 B='2 3' cmd C=4 > out.txt < D=5"), ["assignment:A=1", "assignment:B=2 3", "word:cmd", "word:C=4", ">", "file:out.txt", "<", "file:D=5"]);
+  assert.deepEqual(await roles("> f A=1 cmd"), [">", "file:f", "assignment:A=1", "word:cmd"]);
+  // An assignment is one by how it is written: a name and an =, before anything quoted or expanded.
+  assert.deepEqual(await roles(`'A'=1 "B=2" $N=3 9x=4 a-b=5`, { env: { N: "N" } }), ["word:A=1", "word:B=2", "word:N=3", "word:9x=4", "word:a-b=5"]);
+  assert.deepEqual((await parseCommandLine("A=$V cmd", { read, env: { V: "v w" } }))[0].pipeline[0].assigns, [["A", "v w"]]);
+  for (const [bad, reason] of [["| a", "empty"], ["a |", "empty"], ["a && ", "empty"], ["&& a", "empty"], ["a ; ; b", "empty"], ["; a", "empty"], ["a | | b", "empty"], ["> f", "redirect"], ["A=1 > f", "redirect"], ["echo >", "target"], ["a > > b", "target"], ["a > | b", "target"]]) {
+    await assert.rejects(parseCommandLine(bad, { read }), { code: "shell.syntax", reason }, bad);
+  }
+  // Only the shell knows a variable's value, so a word that comes to nothing is settled here, as the kernel settles one written so.
+  for (const [bad, reason] of [["$NONE", "empty"], ["a | $NONE", "empty"], ["a > $NONE", "target"], ["$NONE > f", "redirect"]]) {
+    await assert.rejects(parseCommandLine(bad, { read }), { code: "shell.syntax", reason }, bad);
+  }
+  assert.deepEqual((await parseCommandLine("$NONE echo hi", { read }))[0].pipeline[0].argv, ["echo", "hi"]);
+});
+
+// The kernel's reading and grouping (HK-14, HK-15) against the tables they were written from, and against what the
+// shell did itself before the kernel did.
+test("the pinned kernel reads and groups every line as its tables say, and as the shell did before the kernel", async () => {
   for (const vector of lineSpec.vectors) {
     const request = Buffer.from(vector.request, "hex").toString("utf8").slice("line ".length);
     assert.equal(await read(request), Buffer.from(vector.response, "hex").toString("utf8"), JSON.stringify(request));
   }
-  const context = { env: { X: "x y", Y: "", NAME: "n" }, status: 7 };
+  const context = { env: { X: "x y", Y: "y", NAME: "n" }, status: 7 };
   let same = 0;
   let refusedBoth = 0;
-  for (const text of sampleLines(1500)) {
-    const answer = await read(text);
-    assert.equal(answer, readBySpec(text), JSON.stringify(text));
-    let before = null;
-    try { before = readBefore(text, context); } catch (error) { assert.equal(error.code, "shell.syntax"); }
-    if (before === null) { assert.ok(answer.startsWith("refuse "), `${JSON.stringify(text)} was refused before and is read now: ${answer}`); refusedBoth += 1; continue; }
-    assert.deepEqual(await readLine(text, { read, ...context }), before, JSON.stringify(text));
+  let gone = 0;
+  for (const text of sampleLines(2500)) {
+    assert.equal(await read(text), readBySpec(text), JSON.stringify(text));
+    // What an assignment is changed on purpose (by how it is written, not by what it comes to), so lines with an =
+    // are held to the tables alone.
+    if (text.includes("=")) continue;
+    const before = await Promise.resolve().then(() => parseBefore(text, context)).catch((error) => { assert.equal(error.code, "shell.syntax"); return null; });
+    const now = await parseCommandLine(text, { read, ...context }).catch((error) => { assert.equal(error.code, "shell.syntax", String(error)); return error; });
+    if (before === null) { assert.ok(now instanceof Error, `${JSON.stringify(text)} was refused before and is taken now`); refusedBoth += 1; continue; }
+    if (now instanceof Error) {
+      // Taken before and refused now only where a word came to nothing: the shell used to drop it before grouping,
+      // which let the next word stand in for it (`c > $NONE b` wrote to b).
+      assert.ok(["empty", "redirect", "target"].includes(now.reason) && /\$/.test(text), `${JSON.stringify(text)} was taken before and is refused now: ${now.reason}`);
+      gone += 1;
+      continue;
+    }
+    assert.deepEqual(now, before, JSON.stringify(text));
     same += 1;
   }
-  assert.ok(same > 300 && refusedBoth > 300, `${same} read alike, ${refusedBoth} refused alike`);
+  assert.ok(same > 300 && refusedBoth > 300, `${same} grouped alike, ${refusedBoth} refused alike, ${gone} refused now for a word that came to nothing`);
 });
 
-// A planted defect in the second reading: a table that takes | inside single quotes for an operator reads the line
-// otherwise than the kernel does, so a kernel built from such a table would fail the comparison above.
-test("a table that takes an operator inside single quotes does not read as the kernel does", async () => {
+// Planted defects in the second reading: tables that read or group otherwise than the kernel are told apart by it,
+// so a kernel built from either would fail the comparison above.
+test("a table that takes an operator inside single quotes, or an assignment after a command's first word, is not the kernel's", async () => {
   const wrong = structuredClone(lineSpec.table);
   wrong[2][6] = [0, 11, 0];
-  const text = "echo 'a|b'";
-  assert.equal(await read(text), readBySpec(text));
-  assert.notEqual(readBySpec(text, wrong), await read(text));
+  assert.equal(await read("echo 'a|b'"), readBySpec("echo 'a|b'"));
+  assert.notEqual(readBySpec("echo 'a|b'", wrong), await read("echo 'a|b'"));
+  const grouped = structuredClone(lineSpec.group);
+  grouped[4][1] = [3, 0];
+  assert.equal(await read("cmd A=1 B=2"), readBySpec("cmd A=1 B=2"));
+  assert.notEqual(readBySpec("cmd A=1 B=2", lineSpec.table, grouped), await read("cmd A=1 B=2"));
 });
 
 test("a line is read into a list of pipelines of commands with their redirections", async () => {

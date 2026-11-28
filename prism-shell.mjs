@@ -12,7 +12,7 @@
 // event is the kernel's too), notfound says so (status 127). Any refuse refuses the whole line: nothing of it runs
 // (status 126).
 //
-// The language is the kernel's to read (HK-14, `line`: the shell asks it for every line and only puts its answer
+// The language is the kernel's to read and to group (HK-14 and HK-15, `line`: the shell asks it for every line and only puts its answer
 // together): words, 'single' and "double" quotes, \ escapes, $NAME, ${NAME} and $? (given their values when the line is
 // read, so an assignment takes effect from the next line), NAME=value (alone, it sets the shell's variable; before
 // a command, that command's), pipes |, redirections > >> < (to and from files in the workspace), && || ;, and #
@@ -70,7 +70,7 @@ const TEXT_OPTIONS = new Set(["--name", "--format", "--input"]);
 // ── reading a line ────────────────────────────────────────────────────────────────────────────────
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** Why the kernel refuses a line it is asked to read (HK-14), in the shell's words. */
+/** Why the kernel refuses a line it is asked to read and group (HK-14, HK-15), in the shell's words. */
 const UNREAD = Object.freeze({
   quote: "a quote is not closed",
   escape: "the line ends in a \\",
@@ -78,39 +78,56 @@ const UNREAD = Object.freeze({
   variable: "${…} names no variable",
   control: "a control character is not read",
   long: "a line is at most 512 bytes",
+  empty: "nothing to run where a command is needed",
+  redirect: "a redirection with nothing to run",
+  target: "a redirection names no file",
 });
+const unread = (reason, answer) => { throw Object.assign(new Error(UNREAD[reason] ?? `the kernel answered ${answer}`), { code: "shell.syntax", reason }); };
+const ROLES = Object.freeze({ a: "assignment", w: "word", t: "file" });
 
 /**
- * A line as tokens: { word } (its variables given their values, its quoting removed) or { op }. The shell reads
- * nothing itself: `read` is the kernel's line word (HK-14, route `line`), which answers `ok` and the line as read,
- * or `refuse <why>`, and a line it refuses is refused here (shell.syntax, with `reason`). What comes back is only
- * put together: U+001F begins a token (`W` a word, `O` an operator), U+001D inside a word says some of it was
- * quoted, and a variable's name stands between two U+001E, `?` the status before the line.
+ * A line as tokens: { op }, or a word { word, role, gone } with role "word" (of its command), "file" (of the
+ * redirection before it) or "assignment" (then also { name, value }). The shell reads and groups nothing itself:
+ * `read` is the kernel's line word (HK-14 and HK-15, route `line`), which answers `ok` and the line as read, each
+ * word with what it is, or `refuse <why>`, and a line it refuses is refused here (shell.syntax, with `reason`).
+ * What comes back is only put together: U+001F begins a token (`W` a word, `O` an operator); in a word, U+001D
+ * says some of it was quoted, a variable's name stands between two U+001E (`?` the status before the line),
+ * U+001C stands before the = of an assignment, and U+001B and a letter end it with what it is. `gone` is a word
+ * that came to nothing: only variables that are not set, none of it quoted.
  */
 export async function readLine(line, { read, env = {}, status = 0 } = {}) {
   if (typeof line !== "string") refuse("shell.syntax", "a command line is text");
   if (typeof read !== "function") refuse("shell.read", "the shell needs the kernel's line word, read(line)");
   const answer = String(await read(line));
-  if (!answer.startsWith("ok")) {
-    const reason = answer.startsWith("refuse ") ? answer.slice(7) : "long";
-    throw Object.assign(new Error(UNREAD[reason] ?? `the kernel answered ${answer}`), { code: "shell.syntax", reason });
-  }
+  if (!answer.startsWith("ok")) unread(answer.startsWith("refuse ") ? answer.slice(7) : "long", answer);
+  const given = (text) => text.replaceAll("\u001d", "").split("\u001e")
+    .map((part, i) => (i % 2 === 0 ? part : part === "?" ? String(status) : Object.hasOwn(env, part) ? String(env[part]) : ""))
+    .join("");
   const tokens = [];
   for (const token of answer.slice(2).split("\u001f").slice(1)) {
     if (token[0] === "O") { tokens.push({ op: token.slice(1) }); continue; }
-    const quoted = token.includes("\u001d");
-    const word = token.slice(1).replaceAll("\u001d", "").split("\u001e")
-      .map((part, i) => (i % 2 === 0 ? part : part === "?" ? String(status) : Object.hasOwn(env, part) ? String(env[part]) : ""))
-      .join("");
-    // An unquoted word that came to nothing (a variable not set) is no word; a quoted empty one is.
-    if (word !== "" || quoted) tokens.push({ word });
+    const end = token.lastIndexOf("\u001b");
+    const role = ROLES[token[end + 1]];
+    const text = token.slice(1, end);
+    if (role === "assignment") {
+      const at = text.indexOf("\u001c");
+      const name = text.slice(0, at);
+      const value = given(text.slice(at + 2));
+      tokens.push({ word: `${name}=${value}`, role, name, value, gone: false });
+      continue;
+    }
+    const word = given(text.replaceAll("\u001c", ""));
+    tokens.push({ word, role, gone: word === "" && !text.includes("\u001d") });
   }
   return tokens;
 }
 
 /**
  * A line as a list: [{ op (null for the first, else "&&", "||" or ";"), pipeline: [command] }], each command
- * { assigns: [[name, value]], argv: [words], redirects: [{ op: ">" | ">>" | "<", path }] }.
+ * { assigns: [[name, value]], argv: [words], redirects: [{ op: ">" | ">>" | "<", path }] }. The kernel has said what
+ * each word is and refused a line that does not group; this only follows it. One thing is left to do here, because
+ * only here are the variables' values known: a word that came to nothing is no word, so a command left with nothing
+ * to run, or a redirection left with no file, is refused as the kernel refuses one written so.
  */
 export async function parse(line, context) {
   const tokens = await readLine(line, context);
@@ -118,41 +135,34 @@ export async function parse(line, context) {
   let op = null;
   let pipeline = [];
   let command = null;
-  const fresh = () => ({ assigns: [], argv: [], redirects: [] });
-  const endCommand = (why) => {
-    if (command === null || (command.argv.length === 0 && command.assigns.length === 0)) refuse("shell.syntax", `nothing to run ${why}`);
-    if (command.argv.length === 0 && command.redirects.length > 0) refuse("shell.syntax", "a redirection with nothing to run");
+  const close = () => {
+    if (command === null) return;
+    if (command.argv.length === 0 && command.redirects.length > 0) unread("redirect");
+    if (command.argv.length === 0 && command.assigns.length === 0) unread("empty");
     pipeline.push(command);
     command = null;
   };
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (token.word !== undefined) {
-      command ??= fresh();
-      const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(token.word);
-      if (assign && command.argv.length === 0) command.assigns.push([assign[1], assign[2]]);
-      else command.argv.push(token.word);
+  for (const token of tokens) {
+    if (token.op === undefined) {
+      command ??= { assigns: [], argv: [], redirects: [] };
+      if (token.role === "assignment") command.assigns.push([token.name, token.value]);
+      else if (token.role === "file") { if (token.gone) unread("target"); command.redirects.at(-1).path = token.word; }
+      else if (!token.gone) command.argv.push(token.word);
       continue;
     }
     if (token.op === ">" || token.op === ">>" || token.op === "<") {
-      const target = tokens[i + 1];
-      if (target?.word === undefined) refuse("shell.syntax", `${token.op} names no file`);
-      command ??= fresh();
-      command.redirects.push({ op: token.op, path: target.word });
-      i += 1;
+      command ??= { assigns: [], argv: [], redirects: [] };
+      command.redirects.push({ op: token.op, path: null });
       continue;
     }
-    if (token.op === "|") { endCommand("before |"); continue; }
-    // && || ;
-    endCommand(`before ${token.op}`);
+    close();
+    if (token.op === "|") continue;
     list.push({ op, pipeline });
     pipeline = [];
     op = token.op;
   }
-  if (command !== null) endCommand("at the end");
-  else if (pipeline.length > 0) refuse("shell.syntax", "nothing to run after |");
+  close();
   if (pipeline.length > 0) list.push({ op, pipeline });
-  else if (op !== null && op !== ";") refuse("shell.syntax", `nothing to run after ${op}`);
   return list;
 }
 

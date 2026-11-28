@@ -20,11 +20,11 @@
         "line",
         "route"
       ],
-      "blake3": "blake3:0048f51f125f5ea84d34d92f92771f6e154c3a608afc8921693ae28a2ff233d0",
-      "sha256": "sha256:f15ae3c0594a9bc571014461ba55c4ee3750c659555ea0d48ecb7cdc94b3c3c6",
-      "vectors": 128,
+      "blake3": "blake3:ab9e76986f6579c6f8bd371d2a7aaee8d5d591ef172bb0acd258ef6c6163b66f",
+      "sha256": "sha256:9ae88832b219c84639ae048f665e9f4fcc449957e24dc31ea0b7d3ed767a2bd5",
+      "vectors": 144,
       "source": "https://hologram-technologies.github.io/holospace/work/app.holo",
-      "commit": "2ebec360fbb2eb7acdc05e62550dac5f92ebeee1"
+      "commit": "cd37f7317d21bd8e4fdede1efdd7f5f107376c03"
     }
   ]
 }

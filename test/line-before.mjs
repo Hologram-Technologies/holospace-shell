@@ -55,3 +55,47 @@ export function tokenize(line, { env = {}, status = 0 } = {}) {
   end();
   return tokens;
 }
+
+export function parse(line, context) {
+  const tokens = tokenize(line, context);
+  const list = [];
+  let op = null;
+  let pipeline = [];
+  let command = null;
+  const fresh = () => ({ assigns: [], argv: [], redirects: [] });
+  const endCommand = (why) => {
+    if (command === null || (command.argv.length === 0 && command.assigns.length === 0)) refuse("shell.syntax", `nothing to run ${why}`);
+    if (command.argv.length === 0 && command.redirects.length > 0) refuse("shell.syntax", "a redirection with nothing to run");
+    pipeline.push(command);
+    command = null;
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.word !== undefined) {
+      command ??= fresh();
+      const assign = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(token.word);
+      if (assign && command.argv.length === 0) command.assigns.push([assign[1], assign[2]]);
+      else command.argv.push(token.word);
+      continue;
+    }
+    if (token.op === ">" || token.op === ">>" || token.op === "<") {
+      const target = tokens[i + 1];
+      if (target?.word === undefined) refuse("shell.syntax", `${token.op} names no file`);
+      command ??= fresh();
+      command.redirects.push({ op: token.op, path: target.word });
+      i += 1;
+      continue;
+    }
+    if (token.op === "|") { endCommand("before |"); continue; }
+    // && || ;
+    endCommand(`before ${token.op}`);
+    list.push({ op, pipeline });
+    pipeline = [];
+    op = token.op;
+  }
+  if (command !== null) endCommand("at the end");
+  else if (pipeline.length > 0) refuse("shell.syntax", "nothing to run after |");
+  if (pipeline.length > 0) list.push({ op, pipeline });
+  else if (op !== null && op !== ";") refuse("shell.syntax", `nothing to run after ${op}`);
+  return list;
+}
