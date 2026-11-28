@@ -176,7 +176,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
     } finally { await browser.close(); }
   });
 
-  test(`${name}: with no network, a holospace opens its app and its View from what the service worker kept`, async () => {
+  test(`${name}: with no network, a holospace opens its app and its View from what the service worker kept`, async (t) => {
     const { browser, page, errors } = await browse(name);
     try {
       const at = `${url}space.html#app=${loan}&holo=./fixtures/evaluator-loan.holo`;
@@ -185,7 +185,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.evaluate(() => navigator.serviceWorker.ready);
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
       down = true;
-      await page.reload();
+      // Playwright's WebKit on Linux sometimes ends a reload asked with the network gone with "WebKit encountered an
+      // internal error" before the service worker is asked (about half of CI's runs on main, 2026-11-27 and 28; never
+      // Chromium or Firefox). That is the navigation failing in the engine, not an answer from this shell, so the
+      // reload is asked again, twice at most, still with no network, and each time is said in the test's output.
+      // Everything below is then held as before: verified, and the View written from what the worker kept.
+      for (let again = 0; ; again += 1) {
+        try { await page.reload(); break; } catch (error) {
+          if (name !== "webkit" || again === 2 || !/WebKit encountered an internal error/.test(String(error?.message))) throw error;
+          t.diagnostic(`${name}: a reload with no network ended in WebKit's internal error (${again + 1}); asked again`);
+        }
+      }
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
       await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 0, null, { timeout: 20_000 });
