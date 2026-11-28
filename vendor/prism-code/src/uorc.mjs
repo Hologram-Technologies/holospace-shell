@@ -15,7 +15,7 @@
  */
 import { DigestMismatchError, fail } from './errors.mjs';
 import { sha256HexSync } from './sha256.mjs';
-import { blake3, kappa as blake3Label } from './blake3.mjs';
+import { blake3, blake3Extended, kappa as blake3Label, toHex } from './blake3.mjs';
 
 /** The magic of a holo v5: UORC format 2, profile 1. */
 export const MAGIC = Uint8Array.of(0x55, 0x4f, 0x52, 0x43, 0x02, 0x01);
@@ -148,15 +148,24 @@ function equal(a, b) {
 /**
  * The ordered objects of a raw self-contained UORC archive, its holo format
  * and whether its seal matches. The framing and the budget are enforced; the
- * seal is reported, so `inspect` can still look at a damaged holo.
+ * seal is reported, so `inspect` can still look at a damaged holo. A holo v6's
+ * `label`, the BLAKE3 of the whole file, is taken in the same pass as its seal.
+ * `sealed`, when given, is the seal check the caller has just made of these bytes.
  */
-export function layout(bytes, budget = APPLICATION_BUDGET) {
+export function layout(bytes, budget = APPLICATION_BUDGET, sealed = undefined) {
   const format = formatOf(bytes);
   if (format === null) fail('archive.magic', 'a holo v5 or v6 file is a UORC archive (format 2, profile 1 or 2)');
   if (bytes.length < 8 + SEAL_LENGTH) fail('archive.bounds', 'UORC archive is truncated');
   const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
   const seal = bytes.subarray(bytes.length - SEAL_LENGTH);
-  const sealed = equal(sealOf(format, preimage), seal);
+  let label = null;
+  if (sealed === undefined && format === 6) {
+    const [own, whole] = blake3Extended(preimage, seal);
+    sealed = equal(own, seal);
+    label = `blake3:${toHex(whole)}`;
+  } else if (sealed === undefined) {
+    sealed = equal(sealOf(format, preimage), seal);
+  }
   if (preimage[6] !== 0 || preimage[7] !== 0) fail('archive.bounds', 'a holo is a self-contained archive whose objects are stored raw');
   let read = readUleb(preimage, 8);
   if (!read) fail('archive.bounds', 'object count is not a ULEB128');
@@ -185,18 +194,21 @@ export function layout(bytes, budget = APPLICATION_BUDGET) {
     objects.push({ offset, length, bytes: preimage.subarray(offset, offset + length) });
     offset += length;
   }
-  return { format, objects, sealed, seal, preimage };
+  return { format, objects, sealed, seal, preimage, label };
 }
 
 /** The ordered objects of a UORC archive whose seal matches; anything else throws. */
 export function readObjects(bytes, budget = APPLICATION_BUDGET) {
   // The seal is checked before the framing, so any changed byte is an integrity failure, not a structural one.
   const format = formatOf(bytes);
+  let sealed;
   if (format !== null && bytes.length >= SEAL_LENGTH) {
     const preimage = bytes.subarray(0, bytes.length - SEAL_LENGTH);
-    if (!equal(sealOf(format, preimage), bytes.subarray(bytes.length - SEAL_LENGTH))) {
+    sealed = equal(sealOf(format, preimage), bytes.subarray(bytes.length - SEAL_LENGTH));
+    if (!sealed) {
       throw new DigestMismatchError(`integrity failure: the holo was altered: its ${sealName(format)} seal does not match`, { check: 'holo.integrity' });
     }
   }
-  return layout(bytes, budget).objects.map((object) => object.bytes);
+  // The seal just checked is not checked again.
+  return layout(bytes, budget, sealed).objects.map((object) => object.bytes);
 }
