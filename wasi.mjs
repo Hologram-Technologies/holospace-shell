@@ -110,6 +110,11 @@ async function readyWorker(entry) {
 
 // ---- 1. Transpile, once per component and mode. ----
 const transpiled = new Map();
+// An engine's own words for a trap inside jco: V8's and SpiderMonkey's "unreachable", JavaScriptCore's "Unreachable code".
+const TRAPPED = /unreachable/i;
+let transpileRetries = 0;
+/** How many transpiles were asked a second time because the first ended in a trap. */
+export const wasiTranspileRetries = () => transpileRetries;
 /** A component's bytes to { js, modules, imports, exports }, from this page's memory or a worker that runs jco. */
 export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker = ENTRY() } = {}) {
   const key = `blake3:${blake3Hex(bytes)}${jspi ? ":jspi" : ""}`;
@@ -119,6 +124,11 @@ export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker
     transpiled.set(key, kept);
     return kept;
   }
+  // jco is WebAssembly, and an engine can end it in a trap of its own that the same bytes do not meet again:
+  // WebKit's does, now and then ("Unreachable code should not be executed"), on components that transpile every
+  // other time. A component jco truly cannot read traps or throws the same way each time. So a transpile that
+  // ends in a trap is asked once more, of a new worker, and the second answer is the one given, whatever it is.
+  const once = async () => {
   const port = await readyWorker(worker);
   try {
     const out = await new Promise((resolve, reject) => {
@@ -131,11 +141,18 @@ export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker
       const copy = bytes.slice();
       port.post({ job: "transpile", bytes: copy, jspi }, [copy.buffer]);
     });
-    const kept = Object.freeze({ js: out.js, modules: out.modules, imports: Object.freeze(out.imports), exports: Object.freeze(out.exports), address: key.split(":jspi")[0] });
-    transpiled.set(key, kept);
-    while (transpiled.size > CACHE_ENTRIES) transpiled.delete(transpiled.keys().next().value);
-    return kept;
+    return out;
   } finally { await port.end(); }
+  };
+  const out = await once().catch((error) => {
+    if (error?.code !== "wasi.component" || !TRAPPED.test(String(error.message))) throw error;
+    transpileRetries += 1;
+    return once();
+  });
+  const kept = Object.freeze({ js: out.js, modules: out.modules, imports: Object.freeze(out.imports), exports: Object.freeze(out.exports), address: key.split(":jspi")[0] });
+  transpiled.set(key, kept);
+  while (transpiled.size > CACHE_ENTRIES) transpiled.delete(transpiled.keys().next().value);
+  return kept;
 }
 
 // ---- 2. Link: the kernel's word for each interface the program imports. ----

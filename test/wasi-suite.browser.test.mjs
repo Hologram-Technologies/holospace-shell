@@ -55,10 +55,11 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
           const component = await bytes(`./fixtures/wasi-suite/cases/${caseName.replace("/", "-")}.wasm`);
           results.push({ name: caseName, ...(await runSuiteCase(entry, { ...context, bytes: component, files: files[caseName.split("/")[0]] ?? [] })) });
         }
-        return { jspi: context.jspi, results, workers: wasi.wasiWorkers() };
+        return { jspi: context.jspi, results, workers: wasi.wasiWorkers(), retried: wasi.wasiTranspileRetries() };
       });
       for (const line of lines(outcome.results)) t.diagnostic(line);
       t.diagnostic(`${name}, JSPI ${outcome.jspi}: ${JSON.stringify(tally(outcome.results))}`);
+      t.diagnostic(`${name}: ${outcome.retried} transpile(s) ended in an engine trap and were asked a second time`);
       assert.deepEqual(problems(outcome.results, { jspi: outcome.jspi }), []);
       assert.equal(outcome.workers, 0, "no WASI worker is left");
       assert.deepEqual(errors, []);
