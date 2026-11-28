@@ -13,6 +13,7 @@ fixtures/wasi/target/
 library.json
 machine/cache/
 machine/dist/
+spike/v64/cache/
 frame/source/node_modules/
 frame/published/
 hash/target/

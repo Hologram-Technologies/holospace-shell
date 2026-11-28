@@ -73,3 +73,27 @@ jobs:
         env:
           BROWSERS: ${{ matrix.browser }}
         run: npm run test:browser
+
+  # Phase 2's open budgets, measured under fixed throttling (measure-cold.mjs): a first open of an app under 200 KB in
+  # 600 ms, and the same app opened again in 50 ms, at 50 Mbps down, 10 up, 40 ms round trip. Chromium only: Playwright
+  # throttles the network only through Chromium's DevTools protocol, so Firefox and WebKit are not measured here.
+  # Reported in the job's summary, not enforced, until the kernel split lands; ENFORCE=1 then makes it a gate.
+  cold-open:
+    runs-on: ubuntu-24.04
+    name: cold open and return, chromium, throttled
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the browser
+        run: |
+          npm install -g playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Build the site
+        run: npm run precache
+      - name: Measure
+        env:
+          RUNS: 5
+          SUMMARY: ${{ github.step_summary }}
+        run: node measure-cold.mjs
