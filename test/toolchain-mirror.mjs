@@ -28,6 +28,11 @@ export async function mirrored(url) {
 /** Every file a job takes, in the mirror: for a page that serves the mirror as the source. Gives its folder. */
 export async function fillMirror(toolchain) {
   await toolchain.job("check", { project: { files: [], model: "" } });
-  await toolchain.template();
+  // init writes the template's files, each an object the index names by its label: taken here too, since a page
+  // served from the mirror finds nothing there that was not asked for from Node first.
+  const template = await toolchain.template();
+  const labels = new Set(JSON.stringify(template.index.files).match(/blake3:[0-9a-f]{64}/g) ?? []);
+  if (labels.size === 0) throw new Error("the template's index names no object");
+  for (const label of labels) await template.object(label);
   return fileURLToPath(MIRROR);
 }
