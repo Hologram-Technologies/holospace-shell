@@ -155,7 +155,8 @@ const holoLink = (() => {
 const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : new URLSearchParams(holoLink ? "" : location.hash.slice(1));
 // A holospace with no app named opens on a start page (welcome, below), with no bar above it; a project begun from
 // it (&new) has none either. The starter is the template app this release carries, named by its own label.
-const blank = !embedded && holoLink === null && [...asked.keys()].length === 0;
+const launcher = !embedded && holoLink === null && [...asked.keys()].join() === "welcome";
+const blank = !embedded && holoLink === null && ([...asked.keys()].length === 0 || launcher);
 const STARTER = "./fixtures/template.proof.holo";
 let handed = null; // a .holo file the person chose on the start page, for begin()
 if (blank || asked.has("new")) document.documentElement.classList.add("studio");
@@ -698,7 +699,7 @@ async function begin() {
       stopIde?.();
       stopIde = serveIde({
         frame, ideOrigin, kernels: h.kernels, build,
-        space: { workspace: dev ? mirroredWorkspace(space.workspace) : space.workspace, storage: space.storage },
+        space: { workspace: live(dev ? mirroredWorkspace(space.workspace) : space.workspace), storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
         // On this machine, the project on disk may be edited outside the IDE: each change the server serves is read
@@ -909,6 +910,29 @@ function chosenFile(address) {
   });
 }
 
+/** A file provider that says, at its first call, that the editor has begun to ask for files. */
+function live(provider) {
+  return new Proxy(provider, { get(target, key) {
+    const member = target[key];
+    if (typeof member !== "function") return member;
+    return (...given) => { setTimeout(() => document.documentElement.classList.add("ide-live"), 900); return member.apply(target, given); };
+  } });
+}
+
+/** The studio's own bars: what the status bar says of the app, its Terminal control, and the preview's reload. */
+function studio() {
+  const said = (text, how) => { $("studio-verdict").textContent = text; $("studio-verdict").dataset.state = how; };
+  const judged = () => (state.error ? said("Could not open", "bad") : state.verdict === "verified" ? said("Verified", "good") : state.verdict ? said(`Not verified: ${state.verdict}`, "bad") : said("Starting…", "wait"));
+  judged();
+  $("preview-name").textContent = state.app?.name ? ` · ${state.app.name}` : "";
+  window.holospace.on?.("ready", judged);
+  window.holospace.on?.("error", judged);
+  window.holospace.on?.("replace", () => { judged(); $("studio-said").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`; });
+  window.holospace.on?.("kept", () => { $("studio-said").textContent = "Your last change did not pass, so the preview was kept"; });
+  $("studio-terminal").addEventListener("click", () => $("terminal-open").click());
+  $("preview-reload").addEventListener("click", () => window.holospace.reload?.());
+}
+
 /** The start page of a holospace with no app named. Each choice names an app in the link and opens it here. */
 function welcome() {
   const root = document.documentElement;
@@ -945,6 +969,10 @@ function welcome() {
     location.hash = name;
     location.reload();
   });
+  // The start page itself is shown only when asked for (#welcome): a holospace with nothing named goes straight to
+  // a new project, as an editor in a browser opens on one.
+  if (!launcher) { asked.delete("welcome"); $("welcome-new").click(); return; }
+  asked.delete("welcome");
   root.classList.add("welcome");
   $("welcome").hidden = false;
   state.welcome = true;
@@ -960,6 +988,7 @@ async function start() {
 }
 }
 if (blank) welcome(); else await start();
+if (document.documentElement.classList.contains("studio")) studio();
 await framed;
 state.ready = true;
 

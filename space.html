@@ -90,8 +90,43 @@
      no bar above it (studio), and none above a project begun from it: the IDE takes the whole window. */
   html.studio prism-frame { display: none !important; }
   html.studio.framed main { padding-top: 1rem; }
-  html.studio.ide-open #ide-mount:not([hidden]) { top: 0; left: 0; bottom: 0; }
-  html.studio.framed #mount:not([hidden]) { top: 0; right: 0; bottom: 0; left: 0; border-radius: 0; }
+  /* The studio is laid out as an editor is: the editor at the left, the running app at the right under a small bar
+     of its own, the terminal a panel along the foot of the editor, and a status bar under everything. */
+  html.studio { --status: 0px; --panel: 0px; --gap: 0.375rem; }
+  html.studio.terminal-on { --panel: 34vh; }
+  html.studio, html.studio body { background: var(--card); }
+  html.studio.ide-open #ide-mount:not([hidden]) { top: 0; left: 0; bottom: var(--panel); }
+  html.studio.framed #mount:not([hidden]) { top: 0; right: 0; bottom: 0; left: 0; border-radius: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--background); overflow: hidden; }
+  html.studio.framed #view { height: 100% !important; }
+  #preview-bar { display: none; }
+  html.studio #preview-bar { display: flex; align-items: center; gap: 0.375rem; height: 2.1875rem; padding: 0 0.5rem; box-sizing: border-box; border-bottom: 1px solid var(--border); font: 0.8125rem/1 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted-foreground); background: var(--background); }
+  #preview-bar button { display: grid; place-items: center; height: 1.5rem; min-width: 1.5rem; padding: 0 0.375rem; font: inherit; color: inherit; background: none; border: 0; border-radius: 0.3125rem; cursor: pointer; }
+  #preview-bar button:is(:hover, :focus-visible) { background: var(--muted); color: var(--foreground); outline: none; }
+  #preview-bar svg { width: 0.9375rem; height: 0.9375rem; }
+  #preview-where { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 0.375rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+  #preview-where b { font-weight: 400; color: var(--foreground); }
+  #studio-verdict { display: flex; align-items: center; gap: 0.375rem; padding: 0 0.25rem; white-space: nowrap; }
+  #studio-verdict::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--muted-foreground); }
+  #studio-verdict[data-state="good"]::before { background: var(--success); }
+  #studio-verdict[data-state="bad"]::before { background: var(--destructive, #e5484d); }
+  #studio-said:empty { display: none; }
+  html.studio #terminal-open { display: none; }
+  html.studio.terminal-on body { padding-bottom: 0; }
+  html.studio #terminal:not([hidden]) { left: 0; right: 0; bottom: 0; height: var(--panel); padding: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); border-top: 1px solid var(--border); }
+  html.studio #terminal::before { content: "TERMINAL"; display: block; padding: 0.5625rem 0.875rem 0.4375rem; font: 400 0.6875rem/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0.04em; color: var(--foreground); }
+  html.studio #terminal-screen { padding: 0.25rem 0.5rem; box-sizing: border-box; }
+  /* Until the editor has asked for its first file, the window shows the editor's own outline: the bar of views, the
+     files' column, the row of tabs, so what is coming is plain while it loads. */
+  html.studio #ide-mount { background:
+    linear-gradient(var(--border), var(--border)) 3rem 0 / 1px 100% no-repeat,
+    linear-gradient(var(--border), var(--border)) 18rem 0 / 1px 100% no-repeat,
+    linear-gradient(var(--border), var(--border)) 18rem 2.1875rem / 100% 1px no-repeat,
+    linear-gradient(var(--card), var(--card)) 0 0 / 3rem 100% no-repeat,
+    var(--background); }
+  html.studio:not(.ide-live) #ide { opacity: 0; }
+  html.studio #ide { transition: opacity 0.25s; }
+  html.studio:not(.ide-live) #ide-mount::after { content: "Loading the editor…"; position: absolute; left: 19rem; top: 3.25rem; font: 0.8125rem/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted-foreground); }
+  html.studio:not(.ide-live) #ide-mount::before { content: "EXPLORER"; position: absolute; left: 4rem; top: 0.75rem; font: 600 0.6875rem/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0.06em; color: var(--muted-foreground); }
   /* The start page is one screen, a portal: centred, sized to the window, and never scrolled in either direction.
      Every length is clamped to the window's height and width, and what does not fit a small window is left out. */
   html.welcome, html.welcome body { height: 100%; margin: 0; overflow: hidden; }
@@ -145,7 +180,10 @@
     html.framed.ide-open #split::after { content: ""; position: absolute; inset: 0 2px; background: color-mix(in srgb, var(--foreground) 12%, transparent); transition: background-color 0.15s; }
     html.framed.ide-open #split:is(:hover, :focus-visible, .moving)::after { background: color-mix(in srgb, var(--foreground) 35%, transparent); }
     html.splitting iframe { pointer-events: none; }
-    html.studio.framed.ide-open #split { top: 0; }
+    html.studio.framed.ide-open #mount:not([hidden]) { top: var(--gap); right: var(--gap); bottom: var(--gap); left: calc(100% - var(--preview, 42%) + var(--gap) / 2); border: 1px solid var(--border); border-radius: 0.5rem; }
+    html.studio.framed.ide-open #split { top: 0; bottom: 0; }
+    html.studio.framed.ide-open #split::after { background: transparent; }
+    html.studio #terminal:not([hidden]) { right: var(--preview, 42%); }
   }
 </style>
 </head>
@@ -199,6 +237,7 @@
     <canvas id="screen" title="The machine's display: click it to type into it"></canvas>
   </section>
   <section id="mount" hidden aria-label="The app">
+    <div id="preview-bar"><button id="preview-reload" type="button" aria-label="Reload the preview" title="Reload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button><span id="preview-where"><b>Preview</b><span id="preview-name"></span></span><span id="studio-said"></span><span id="studio-verdict" role="status">Starting…</span><button id="studio-terminal" type="button" aria-controls="terminal" aria-label="Toggle the terminal" title="Terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
     <iframe id="view" allow="clipboard-write" title="The app" referrerpolicy="no-referrer"></iframe>
   </section>
   <output id="ide-state" aria-live="polite"></output>
