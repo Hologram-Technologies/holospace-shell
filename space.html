@@ -86,6 +86,56 @@
   html.terminal-on body { padding-bottom: 40vh; }
   #terminal:not([hidden]) { position: fixed; left: 0; right: 0; bottom: 0; height: 40vh; z-index: 7; padding: 0.5rem; box-sizing: border-box; border-top: 1px solid var(--border); background: var(--term-background); }
   #terminal-screen { width: 100%; height: 100%; }
+  /* A holospace with no app named: a start page in place of an app, as an editor opens on its Welcome tab. There is
+     no bar above it (studio), and none above a project begun from it: the IDE takes the whole window. */
+  html.studio prism-frame { display: none !important; }
+  html.studio.framed main { padding-top: 1rem; }
+  html.studio.ide-open #ide-mount:not([hidden]) { top: 0; left: 0; bottom: 0; }
+  html.studio.framed #mount:not([hidden]) { top: 0; right: 0; bottom: 0; left: 0; border-radius: 0; }
+  /* The start page is one screen, a portal: centred, sized to the window, and never scrolled in either direction.
+     Every length is clamped to the window's height and width, and what does not fit a small window is left out. */
+  html.welcome, html.welcome body { height: 100%; margin: 0; overflow: hidden; }
+  html.welcome main { max-width: none; height: 100dvh; margin: 0; padding: clamp(0.75rem, 4vh, 3rem) clamp(1rem, 5vw, 3rem); box-sizing: border-box; display: grid; place-items: center; }
+  html.welcome header, html.welcome #verdict, html.welcome #container, html.welcome #ide-state { display: none; }
+  #welcome { width: 100%; max-width: 52rem; display: grid; gap: clamp(1rem, 4.5vh, 2.75rem); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.45; text-align: center; }
+  #welcome h1 { margin: 0; font-size: clamp(1.75rem, 6vh, 3rem); font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; }
+  #welcome-why { margin: clamp(0.375rem, 1.5vh, 0.875rem) 0 0; font-size: clamp(1rem, 2.6vh, 1.375rem); color: var(--foreground); text-wrap: balance; }
+  #welcome-how { margin: 0.25rem 0 0; font-size: clamp(0.8125rem, 2vh, 1rem); color: var(--muted-foreground); text-wrap: balance; }
+  #welcome-start { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(0.5rem, 1.5vw, 1rem); margin: 0; padding: 0; list-style: none; }
+  #welcome .start { display: grid; justify-items: center; gap: 0.125rem; width: 100%; height: 100%; padding: clamp(0.75rem, 3vh, 1.5rem) 0.75rem; box-sizing: border-box; font: inherit; color: var(--foreground); background: var(--card); border: 1px solid var(--border); border-radius: 0.75rem; cursor: pointer; transition: border-color 0.12s, background-color 0.12s, transform 0.12s; }
+  #welcome .start:is(:hover, :focus-visible) { border-color: var(--ring); background: var(--muted); outline: none; }
+  #welcome .start:active { transform: translateY(1px); }
+  #welcome .start svg { width: clamp(1.25rem, 3.5vh, 1.75rem); height: clamp(1.25rem, 3.5vh, 1.75rem); margin-bottom: clamp(0.125rem, 1vh, 0.5rem); color: var(--muted-foreground); }
+  #welcome .start.primary { border-color: color-mix(in srgb, var(--primary, var(--ring)) 55%, var(--border)); }
+  #welcome .start.primary svg { color: var(--primary, var(--ring)); }
+  #welcome .start b { font-weight: 550; font-size: clamp(0.875rem, 2.2vh, 1rem); }
+  #welcome .start span { font-size: clamp(0.75rem, 1.8vh, 0.875rem); color: var(--muted-foreground); text-wrap: balance; }
+  #welcome form { display: none; gap: 0.5rem; max-width: 30rem; width: 100%; margin: calc(-1 * clamp(0.25rem, 2vh, 1.25rem)) auto 0; }
+  #welcome.linking form { display: flex; }
+  #welcome form input { flex: 1 1 auto; min-width: 0; height: 2.25rem; padding: 0 0.75rem; font: inherit; font-size: 0.875rem; color: var(--foreground); background: var(--card); border: 1px solid var(--border); border-radius: 0.5rem; box-sizing: border-box; }
+  #welcome form input:focus-visible { outline: none; border-color: var(--ring); box-shadow: 0 0 0 1px var(--ring); }
+  #welcome form button { height: 2.25rem; padding: 0 1rem; font: inherit; font-size: 0.875rem; border-radius: 0.5rem; }
+  #welcome ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin: 0; padding: 0; list-style: none; counter-reset: step; text-align: left; }
+  #welcome ol li { display: grid; grid-template-columns: auto 1fr; column-gap: 0.625rem; align-content: start; padding: 0 clamp(0.5rem, 1.5vw, 1rem); counter-increment: step; }
+  #welcome ol li + li { border-left: 1px solid var(--border); }
+  #welcome ol li::before { content: counter(step); grid-row: span 2; width: 1.375rem; height: 1.375rem; display: grid; place-items: center; font-size: 0.6875rem; font-weight: 600; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 50%; }
+  #welcome ol li b { font-weight: 550; font-size: 0.875rem; line-height: 1.375rem; }
+  #welcome ol li span { font-size: 0.8125rem; color: var(--muted-foreground); }
+  #welcome-said { margin: 0; min-height: 1.25rem; font-size: 0.8125rem; color: var(--muted-foreground); }
+  #welcome-said:empty { display: none; }
+  #welcome footer { margin: 0; font-size: 0.75rem; color: var(--muted-foreground); }
+  /* A narrow or a short window: the three choices one above the other, each on one line, and the steps by name only. */
+  @media (max-width: 640px) {
+    #welcome-start { grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+    #welcome .start { grid-template-columns: auto 1fr; justify-items: start; column-gap: 0.75rem; align-items: center; padding: 0.625rem 0.875rem; text-align: left; }
+    #welcome .start svg { grid-row: span 2; margin: 0; }
+    #welcome ol li { grid-template-columns: 1fr; justify-items: center; padding: 0 0.25rem; text-align: center; row-gap: 0.25rem; }
+    #welcome ol li + li { border-left: 0; }
+    #welcome ol li::before { grid-row: auto; }
+    #welcome ol li span { display: none; }
+  }
+  @media (max-height: 620px) { #welcome ol li span, #welcome footer { display: none; } }
+  @media (max-height: 460px) { #welcome ol, #welcome-how { display: none; } }
   #split { display: none; }
   @media (min-width: 900px) {
     html.framed.ide-open #ide-mount:not([hidden]) { right: var(--preview, 42%); }
@@ -95,6 +145,7 @@
     html.framed.ide-open #split::after { content: ""; position: absolute; inset: 0 2px; background: color-mix(in srgb, var(--foreground) 12%, transparent); transition: background-color 0.15s; }
     html.framed.ide-open #split:is(:hover, :focus-visible, .moving)::after { background: color-mix(in srgb, var(--foreground) 35%, transparent); }
     html.splitting iframe { pointer-events: none; }
+    html.studio.framed.ide-open #split { top: 0; }
   }
 </style>
 </head>
@@ -111,6 +162,31 @@
     <p id="identity"></p>
     <p id="run-state"></p>
   </details>
+  <section id="welcome" hidden aria-labelledby="welcome-title">
+    <div>
+      <h1 id="welcome-title">Holospace</h1>
+      <p id="welcome-why">Build apps that are proven to work, then share them with a link.</p>
+      <p id="welcome-how">A complete development environment in your browser: editor, terminal and live preview.</p>
+    </div>
+    <ul id="welcome-start">
+      <li><button class="start primary" id="welcome-new" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/></svg><b>New project</b><span>Start from a working template</span></button></li>
+      <li><button class="start" id="welcome-file" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1"/><path d="M3 10h18l-1.5 8a2 2 0 0 1-2 1.6H6.5a2 2 0 0 1-2-1.6z"/></svg><b>Open file</b><span>An app saved on this device</span></button></li>
+      <li><button class="start" id="welcome-link" type="button" aria-controls="welcome-open" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg><b>Open link</b><span>An app someone shared</span></button></li>
+    </ul>
+    <input id="welcome-pick" type="file" accept=".holo,application/octet-stream" hidden>
+    <form id="welcome-open">
+      <input id="welcome-name" type="text" aria-label="A link to an app, or its name" placeholder="Paste a link, or owner/repository" autocomplete="off" spellcheck="false">
+      <button type="submit">Open</button>
+    </form>
+    <p id="welcome-said" role="status"></p>
+    <ol aria-label="How it works">
+      <li><b>Edit</b><span>Say what your app does, and what must always be true.</span></li>
+      <li><b>Check</b><span>Every rule is verified as you type.</span></li>
+      <li><b>Run</b><span>The preview updates only when changes pass.</span></li>
+      <li><b>Share</b><span>Send a link. It opens verified, anywhere.</span></li>
+    </ol>
+    <footer>Runs entirely in this tab. Nothing to install, no account, no server.</footer>
+  </section>
   <section id="choose" hidden>
     <label for="pick">This browser does not hold the app, and the link does not say where it is published. Choose its .holo file, or drop it here. It is opened only if it is the app this link names.</label>
     <input id="pick" type="file" accept=".holo,application/octet-stream">

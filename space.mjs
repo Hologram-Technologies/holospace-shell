@@ -153,6 +153,12 @@ const holoLink = (() => {
   try { return parseHoloLink(hash, location.href); } catch (error) { return { error }; }
 })();
 const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : new URLSearchParams(holoLink ? "" : location.hash.slice(1));
+// A holospace with no app named opens on a start page (welcome, below), with no bar above it; a project begun from
+// it (&new) has none either. The starter is the template app this release carries, named by its own label.
+const blank = !embedded && holoLink === null && [...asked.keys()].length === 0;
+const STARTER = "./fixtures/template.proof.holo";
+let handed = null; // a .holo file the person chose on the start page, for begin()
+if (blank || asked.has("new")) document.documentElement.classList.add("studio");
 // Which of the View's own errors are told (&view-errors=): all of them unless the link says "exceptions-only" or "off".
 const viewErrors = { "exceptions-only": "exceptions-only", off: "none" }[asked.get("view-errors")] ?? "all";
 // The stores asked for the app's bytes and its model's proofs, the one its bytes came from first.
@@ -322,7 +328,7 @@ async function begin() {
       // No address to fetch from: the person gives the file. How the bytes arrive changes nothing about
       // whether they are taken: the label in the link decides, and other bytes are refused, as for a fetch.
       say("verdict", `${unheld}Waiting for the app's file.`);
-      bytes = await chosenFile(address);
+      if (handed !== null && labelOf(handed) === address) { bytes = handed; handed = null; } else bytes = await chosenFile(address);
     }
     if (h.store.writable !== false) await h.store.putBlob(bytes);
   }
@@ -355,7 +361,8 @@ async function begin() {
   $("about").hidden = false;
   // The shell's check and build run the toolchain this release pins, loaded on first use; run hands a build to this
   // page's replace(), which judges it as it judges the IDE's.
-  terminalFor(space, { toolchain: h.toolchain(), replace: (holoBytes) => replace(holoBytes), download: saveFile });
+  const toolchain = h.toolchain();
+  terminalFor(space, { toolchain, replace: (holoBytes) => replace(holoBytes), download: saveFile });
 
   // The running app runs as a container in this holospace: in a worker of its own, under the holospace's
   // limits, every move the lifecycle kernel's, each step saved after its answer and taken up again on the
@@ -637,6 +644,21 @@ async function begin() {
         await space.workspace.writeFiles([...project.files]);
         if (project.entry !== null) await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry: project.entry, files: [...project.files.keys()].sort() })));
         state.source = { disk: true, files: project.files.size, entry: project.entry };
+      } else if (asked.has("new") && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
+        // A project begun from the start page: the canonical template, written into the workspace as the shell's own
+        // `init` writes it, byte for byte what `npx prism-code init` writes. The IDE opens on its model.
+        say("ide-state", "Writing the starter project…");
+        const said = [];
+        const begun = await space.shell({ toolchain, replace: (holoBytes) => replace(holoBytes) }).run("init --name app", { out: () => {}, err: (bytes) => said.push(new TextDecoder().decode(bytes)) });
+        if (begun.status !== 0) state.source = { error: said.join("").trim() || `init ended with status ${begun.status}` };
+        else {
+          const files = [];
+          const visit = async (dir) => { for (const entry of await space.workspace.readDirectory(dir).catch(() => [])) { const path = dir === "" ? entry.name : `${dir}/${entry.name}`; if (entry.dir) await visit(path); else files.push(path); } };
+          await visit("");
+          const entry = files.filter((path) => /\.lex\.tex$/.test(path) && !/Proofs\.lex\.tex$/.test(path) && !/\/Foundation\//.test(path)).sort()[0] ?? null;
+          await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry, files: files.sort() })));
+          state.source = { starter: true, files: files.length, entry };
+        }
       } else if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
         say("ide-state", "Reading the app's source…");
         try {
@@ -887,13 +909,57 @@ function chosenFile(address) {
   });
 }
 
-try { await begin(); } catch (error) {
+/** The start page of a holospace with no app named. Each choice names an app in the link and opens it here. */
+function welcome() {
+  const root = document.documentElement;
+  const told = (text) => { $("welcome-said").textContent = text; };
+  const go = async (set) => {
+    for (const [key, value] of Object.entries(set)) asked.set(key, value);
+    history.replaceState(null, "", `#${[...asked].map(([key, value]) => (value === "" ? key : `${key}=${encodeURIComponent(value)}`)).join("&")}`);
+    root.classList.remove("welcome");
+    $("welcome").hidden = true;
+    await start();
+  };
+  $("welcome-new").addEventListener("click", async () => {
+    told("Creating your project…");
+    try {
+      const response = await fetch(STARTER);
+      if (!response.ok) throw new Error(`${STARTER} answered ${response.status}`);
+      handed = new Uint8Array(await response.arrayBuffer());
+      await go({ app: labelOf(handed), holo: STARTER, edit: "", new: "" });
+    } catch (error) { told(`The project could not be created: ${error?.message ?? error}`); }
+  });
+  $("welcome-file").addEventListener("click", () => $("welcome-pick").click());
+  $("welcome-link").addEventListener("click", () => { const on = $("welcome").classList.toggle("linking"); $("welcome-link").setAttribute("aria-expanded", String(on)); if (on) $("welcome-name").focus(); });
+  $("welcome-pick").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    handed = new Uint8Array(await file.arrayBuffer());
+    await go({ app: labelOf(handed) });
+  });
+  $("welcome-open").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = $("welcome-name").value.trim();
+    if (name === "") return told("Paste a link, or type owner/repository.");
+    // A name or a link is the whole of the hash, as the address bar opens one: the page begins again with it.
+    location.hash = name;
+    location.reload();
+  });
+  root.classList.add("welcome");
+  $("welcome").hidden = false;
+  state.welcome = true;
+}
+
+async function start() {
+  try { await begin(); } catch (error) {
   state.error = error?.code ?? "space.failed";
   tell("error", { code: state.error, message: String(error?.message ?? error) });
   say("verdict", `Not opened: ${error?.message ?? error}`);
   frame.setAttribute("verdict-label", $("verdict").textContent);
   frame.setAttribute("verdict", "bad");
 }
+}
+if (blank) welcome(); else await start();
 await framed;
 state.ready = true;
 
