@@ -19,3 +19,4 @@ frame/published/
 hash/target/
 terminal/xterm/
 fixtures/http/target/
+test/.toolchain/

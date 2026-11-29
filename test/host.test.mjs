@@ -14,7 +14,7 @@ const everything = { capabilities: ["show", "read", "write", "network", "secrets
 test("every kernel runs on a proved holo", () => {
   const sources = Object.entries(kernels).filter(([, k]) => k?.source).map(([key, k]) => [key, k.source]);
   const later = "holo, opened when first asked";
-  assert.deepEqual(Object.fromEntries(sources), { launchVerdict: "holo", admission: "holo", isolation: "holo", capabilityGate: "holo", lifecycle: "holo", ideBoundary: later, programImports: later, process: later, command: later, routing: later });
+  assert.deepEqual(Object.fromEntries(sources), { launchVerdict: "holo", admission: "holo", isolation: "holo", capabilityGate: "holo", lifecycle: "holo", ideBoundary: later, programImports: later, process: later, command: later, commandLine: later, routing: later });
 });
 
 // Guarantees 21 and 22, on the body.

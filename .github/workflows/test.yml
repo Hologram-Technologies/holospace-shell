@@ -18,6 +18,10 @@ jobs:
         run: npm run collect
       - name: Kernels, open path, host and compatibility
         run: npm test
+      # The shell's prism-code verbs are prism-code's npm release (toolchain-pin.mjs). A newer release is a warning here, and
+      # the daily pin workflow fails on it: re-pinning is a person's call, with the IDE's pin beside it.
+      - name: Is the toolchain's prism-code npm's latest?
+        run: node toolchain/pin.mjs --check || echo "::warning title=prism-code is behind npm::$(node toolchain/pin.mjs --check | head -1)"
       - name: Build the Linux machine's snapshot, which must be the pinned one
         run: npm run machine
       # The frame every Prism app opens in lives here (frame/source/, since template/2 left it): its files match frame.lock,
@@ -55,6 +59,12 @@ jobs:
         with:
           path: /tmp/holospace-real-ide
           key: real-ide-${{ hashFiles('ide.json') }}
+      # The toolchain the shell's check and build run (toolchain-pin.mjs), its files by label, the same way.
+      - name: Keep the pinned toolchain
+        uses: actions/cache@v4
+        with:
+          path: test/.toolchain
+          key: toolchain-${{ hashFiles('toolchain-pin.mjs') }}
       - name: Install the browser
         run: |
           npm install -g playwright@1.56.1
