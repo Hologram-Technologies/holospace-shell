@@ -154,10 +154,11 @@ const holoLink = (() => {
 })();
 const asked = holoLink?.label ? new URLSearchParams({ app: holoLink.label }) : new URLSearchParams(holoLink ? "" : location.hash.slice(1));
 // A holospace with no app named opens on a start page (welcome, below), with no bar above it; a project begun from
-// it (&new) has none either. The starter is the template app this release carries, named by its own label.
+// it (&new) has none either. The starter (starter/) is the app `npx prism-code init` and `build` make, with the
+// project it was built in beside it as workspace.json, as `prism-code run` writes one: the editor shows that project.
 const launcher = !embedded && holoLink === null && [...asked.keys()].join() === "welcome";
 const blank = !embedded && holoLink === null && ([...asked.keys()].length === 0 || launcher);
-const STARTER = "./fixtures/template.proof.holo";
+const STARTER = "./starter/app.holo";
 let handed = null; // a .holo file the person chose on the start page, for begin()
 if (blank || asked.has("new")) document.documentElement.classList.add("studio");
 // Which of the View's own errors are told (&view-errors=): all of them unless the link says "exceptions-only" or "off".
@@ -645,22 +646,7 @@ async function begin() {
         await space.workspace.writeFiles([...project.files]);
         if (project.entry !== null) await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry: project.entry, files: [...project.files.keys()].sort() })));
         state.source = { disk: true, files: project.files.size, entry: project.entry };
-      } else if (asked.has("new") && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
-        // A project begun from the start page: the canonical template, written into the workspace as the shell's own
-        // `init` writes it, byte for byte what `npx prism-code init` writes. The IDE opens on its model.
-        say("ide-state", "Writing the starter project…");
-        const said = [];
-        const begun = await space.shell({ toolchain, replace: (holoBytes) => replace(holoBytes) }).run("init --name app", { out: () => {}, err: (bytes) => said.push(new TextDecoder().decode(bytes)) });
-        if (begun.status !== 0) state.source = { error: said.join("").trim() || `init ended with status ${begun.status}` };
-        else {
-          const files = [];
-          const visit = async (dir) => { for (const entry of await space.workspace.readDirectory(dir).catch(() => [])) { const path = dir === "" ? entry.name : `${dir}/${entry.name}`; if (entry.dir) await visit(path); else files.push(path); } };
-          await visit("");
-          const entry = files.filter((path) => /\.lex\.tex$/.test(path) && !/Proofs\.lex\.tex$/.test(path) && !/\/Foundation\//.test(path)).sort()[0] ?? null;
-          await space.storage.writeFile("/prism-ide/project.json", new TextEncoder().encode(JSON.stringify({ entry, files: files.sort() })));
-          state.source = { starter: true, files: files.length, entry };
-        }
-      } else if (published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
+      } else if (!asked.has("new") && published && state.app && (await space.workspace.readDirectory("").catch(() => [])).length === 0) {
         say("ide-state", "Reading the app's source…");
         try {
           const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -915,7 +901,8 @@ function live(provider) {
   return new Proxy(provider, { get(target, key) {
     const member = target[key];
     if (typeof member !== "function") return member;
-    return (...given) => { setTimeout(() => document.documentElement.classList.add("ide-live"), 900); return member.apply(target, given); };
+    // The Explorer listing a folder is the editor drawing its window; the calls before it are the editor starting.
+    return (...given) => { if (key === "readDirectory") setTimeout(() => document.documentElement.classList.add("ide-live"), 1200); return member.apply(target, given); };
   } });
 }
 
