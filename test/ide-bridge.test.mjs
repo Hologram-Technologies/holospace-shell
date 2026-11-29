@@ -2,7 +2,7 @@
 // (HK-09) allows it, and then only through the holospace's gated workspace and storage.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { RESOURCE, SETTINGS, answer } from "../ide-bridge.mjs";
+import { PROTOCOL, RESOURCE, SETTINGS, answer, serveIde } from "../ide-bridge.mjs";
 import { kernels } from "./helpers.mjs";
 
 const enc = new TextEncoder();
@@ -60,4 +60,27 @@ test("a stat and a listing are answered in the protocol's shapes: a folder is ty
   assert.deepEqual(await ask("workspace.stat", ""), { type: 2, size: 0, mtime: 0, ctime: 0, label: null });
   assert.deepEqual(await ask("workspace.stat", "prism.toml"), { type: 1, size: 4, mtime: 0, ctime: 0, label: "blake3:" + "ab".repeat(32) });
   assert.deepEqual(await ask("workspace.readDirectory", ""), [["src", 2], ["prism.toml", 1]]);
+});
+
+// What the editor says it draws itself, with its hello: told to the page, which then need not draw the same beside
+// it. Only the editor's own frame, at its own origin, speaking the protocol, is heard; nothing is granted by it.
+test("an editor's hello says what it draws itself, heard only from its own frame and origin", () => {
+  const heard = [];
+  const listeners = [];
+  const posted = [];
+  const ide = { postMessage: (message, origin) => posted.push([message.holospaceIde, origin]) };
+  const view = { location: { origin: "http://page.example" }, addEventListener: (type, listener) => listeners.push(listener), removeEventListener: () => {} };
+  const { space, build } = holospace();
+  const stop = serveIde({ frame: { contentWindow: ide }, ideOrigin: "http://ide.example/", kernels, space, build, connect: {}, onShows: (shows) => heard.push(shows), window: view });
+  const say = (data, { source = ide, origin = "http://ide.example" } = {}) => { for (const listener of listeners) listener({ source, origin, data }); };
+  say({ holospaceIde: "hello", protocol: PROTOCOL, shows: ["preview"] }, { source: {} });
+  say({ holospaceIde: "hello", protocol: PROTOCOL, shows: ["preview"] }, { origin: "http://other.example" });
+  say({ holospaceIde: "hello", protocol: "holospace-ide/0", shows: ["preview"] });
+  assert.deepEqual([heard, posted], [[], []], "a stranger's frame, another origin and another protocol are not heard");
+  say({ holospaceIde: "hello", protocol: PROTOCOL, shows: ["preview", 7, { not: "a name" }] });
+  assert.deepEqual(heard, [["preview"]], "only names are taken");
+  say({ holospaceIde: "hello", protocol: PROTOCOL });
+  assert.deepEqual(heard, [["preview"]], "an editor that says nothing of it changes nothing");
+  assert.deepEqual(posted, [["connect", "http://ide.example"], ["connect", "http://ide.example"]], "each hello is answered with a connect, to the editor's origin alone");
+  stop();
 });

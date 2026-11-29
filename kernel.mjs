@@ -26,7 +26,7 @@ const refuse = (code, message) => { throw Object.assign(new Error(message), { co
 const KEPT_ANSWERS = 512;
 
 // The shell's name for each kernel, and the word the holos route on.
-const WORDS = Object.freeze({ launchVerdict: "verdict", admission: "admission", isolation: "isolation", capabilityGate: "gate", lifecycle: "lifecycle", ideBoundary: "ide", programImports: "imports", process: "process", command: "command", commandLine: "line", routing: "route" });
+const WORDS = Object.freeze({ launchVerdict: "verdict", admission: "admission", isolation: "isolation", capabilityGate: "gate", lifecycle: "lifecycle", ideBoundary: "ide", programImports: "imports", process: "process", command: "command", commandLine: "line", routing: "route", start: "start" });
 
 /** The κ-label of bytes: BLAKE3, as everywhere in the store. */
 export const kappa = (bytes) => `blake3:${blake3Hex(bytes)}`;

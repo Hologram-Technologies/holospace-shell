@@ -24,7 +24,7 @@ import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
 import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
-import { sha256 } from "./kernel.mjs";
+import { openKernels, sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
 import { mountView } from "./view.mjs";
 import { scriptURL } from "./trusted-types.mjs";
@@ -921,8 +921,24 @@ function studio() {
   $("preview-reload").addEventListener("click", () => window.holospace.reload?.());
 }
 
+/**
+ * The kernel's start word (HK-16): what a holospace opens on, and what a choice made on the start page does. The
+ * kernel is this release's pinned one, opened by the same fixed rule as for an app, before any app is opened.
+ */
+let starting = null;
+async function startWord(askedFor, setting, choice) {
+  starting ??= (async () => {
+    const pinned = await (await fetch("./kernels/kernel.json", { cache: "no-cache" })).json();
+    const kernels = await openKernels({ holoBytes: await kernelBytes(new URL(pinned.holo, location.href).href), pin: pinned.blake3, sha256: pinned.sha256, vectors: pinned.vectors });
+    return kernels.start.decide;
+  })();
+  const answer = String(await (await starting)(`${askedFor} ${setting} ${choice}`));
+  state.start = { asked: askedFor, setting, choice, answer };
+  return answer;
+}
+
 /** The start page of a holospace with no app named. Each choice names an app in the link and opens it here. */
-function welcome() {
+async function welcome() {
   const root = document.documentElement;
   const told = (text) => { $("welcome-said").textContent = text; };
   const go = async (set) => {
@@ -945,7 +961,14 @@ function welcome() {
   };
   // Open Link is the box at the top of the window, where an editor takes what to open.
   const link = () => { const box = $("welcome-name"); box.placeholder = box.dataset.hint; box.focus(); };
-  for (const control of document.querySelectorAll("#welcome [data-do]")) control.addEventListener("click", () => ({ new: project, file: () => $("welcome-pick").click(), link })[control.dataset.do]());
+  // Each choice is put to the kernel, which says what it does; the page carries out only that.
+  const askedFor = launcher ? "welcome" : "nothing";
+  const setting = () => ($("welcome-show").checked ? "shown" : "hidden");
+  const carry = { project, file: () => $("welcome-pick").click(), link };
+  for (const control of document.querySelectorAll("#welcome [data-do]")) control.addEventListener("click", async () => {
+    const answer = await startWord(askedFor, setting(), control.dataset.do).catch((error) => String(error?.code ?? error));
+    if (carry[answer]) carry[answer](); else told(`Nothing was opened: the kernel answered ${answer}.`);
+  });
   $("welcome-pick").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -968,7 +991,10 @@ function welcome() {
   $("welcome-show").addEventListener("change", (event) => { try { localStorage.setItem(KEPT, event.target.checked ? "on" : "off"); } catch { /* not kept */ } });
   try { if (localStorage.getItem("holospace-recent")) $("wb-recent").replaceChildren(Object.assign(document.createElement("button"), { className: "link", type: "button", textContent: "My project", onclick: project })); } catch { /* none said */ }
   asked.delete("welcome");
-  if (!launcher && !shown) { project(); return; }
+  // What this holospace opens on is the kernel's to say: the start page, or a project at once.
+  const opening = await startWord(askedFor, shown ? "shown" : "hidden", "none").catch((error) => String(error?.code ?? error));
+  if (opening === "project") { project(); return; }
+  if (opening !== "welcome") told(`The kernel answered ${opening}.`);
   root.classList.add("welcome");
   $("welcome").hidden = false;
   state.welcome = true;
@@ -983,7 +1009,7 @@ async function start() {
   frame.setAttribute("verdict", "bad");
 }
 }
-if (blank) welcome(); else await start();
+if (blank) await welcome(); else await start();
 if (document.documentElement.classList.contains("studio")) studio();
 await framed;
 state.ready = true;

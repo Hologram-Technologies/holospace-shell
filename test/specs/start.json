@@ -1,0 +1,136 @@
+{
+ "kernel": "HK-16",
+ "word": "start",
+ "asked": [
+  "nothing",
+  "welcome",
+  "app"
+ ],
+ "setting": [
+  "shown",
+  "hidden"
+ ],
+ "choice": [
+  "none",
+  "new",
+  "file",
+  "link"
+ ],
+ "answers": [
+  "welcome",
+  "project",
+  "app",
+  "file",
+  "link"
+ ],
+ "vectors": [
+  {
+   "request": "start nothing shown none",
+   "response": "welcome"
+  },
+  {
+   "request": "start nothing shown new",
+   "response": "project"
+  },
+  {
+   "request": "start nothing shown file",
+   "response": "file"
+  },
+  {
+   "request": "start nothing shown link",
+   "response": "link"
+  },
+  {
+   "request": "start nothing hidden none",
+   "response": "project"
+  },
+  {
+   "request": "start nothing hidden new",
+   "response": "project"
+  },
+  {
+   "request": "start nothing hidden file",
+   "response": "file"
+  },
+  {
+   "request": "start nothing hidden link",
+   "response": "link"
+  },
+  {
+   "request": "start welcome shown none",
+   "response": "welcome"
+  },
+  {
+   "request": "start welcome shown new",
+   "response": "project"
+  },
+  {
+   "request": "start welcome shown file",
+   "response": "file"
+  },
+  {
+   "request": "start welcome shown link",
+   "response": "link"
+  },
+  {
+   "request": "start welcome hidden none",
+   "response": "welcome"
+  },
+  {
+   "request": "start welcome hidden new",
+   "response": "project"
+  },
+  {
+   "request": "start welcome hidden file",
+   "response": "file"
+  },
+  {
+   "request": "start welcome hidden link",
+   "response": "link"
+  },
+  {
+   "request": "start app shown none",
+   "response": "app"
+  },
+  {
+   "request": "start app shown new",
+   "response": "app"
+  },
+  {
+   "request": "start app shown file",
+   "response": "app"
+  },
+  {
+   "request": "start app shown link",
+   "response": "app"
+  },
+  {
+   "request": "start app hidden none",
+   "response": "app"
+  },
+  {
+   "request": "start app hidden new",
+   "response": "app"
+  },
+  {
+   "request": "start app hidden file",
+   "response": "app"
+  },
+  {
+   "request": "start app hidden link",
+   "response": "app"
+  },
+  {
+   "request": "start nothing shown",
+   "response": "invalid"
+  },
+  {
+   "request": "start app shown later",
+   "response": "invalid"
+  },
+  {
+   "request": "start",
+   "response": "invalid"
+  }
+ ]
+}
