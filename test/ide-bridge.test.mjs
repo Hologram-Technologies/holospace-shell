@@ -2,7 +2,7 @@
 // (HK-09) allows it, and then only through the holospace's gated workspace and storage.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PROTOCOL, RESOURCE, SETTINGS, answer, serveIde } from "../ide-bridge.mjs";
+import { PROTOCOL, RESOURCE, RUNNING, SETTINGS, answer, builds, serveIde, terminals } from "../ide-bridge.mjs";
 import { kernels } from "./helpers.mjs";
 
 const enc = new TextEncoder();
@@ -91,4 +91,67 @@ test("an editor's hello says what it draws itself, heard only from its own frame
   say({ holospaceIde: "drawn", protocol: PROTOCOL });
   assert.deepEqual([drawn, posted.length], [1, 2]);
   stop();
+});
+
+// One app, run once: the IDE's preview of the app the holospace already runs is that app, not a second start of it.
+test("the app a holospace runs is not started again for its IDE; any other build is run for the IDE alone", async () => {
+  const started = [];
+  const asked = [];
+  const label = (bytes) => `blake3:${[...bytes].join("")}`;
+  let running = { label: label(Uint8Array.of(1)), app: { name: "Counter", view: { entry: "index.html" } } };
+  const build = builds({
+    replace: async () => ({ replaced: true }),
+    open: async (bytes) => ({ verdict: bytes[0] === 9 ? "refused" : "verified", address: label(bytes), name: "Tried", view: null }),
+    run: (judged) => { started.push(judged.address); return { step: async (request) => [`tried ${request}`] }; },
+    labelOf: label, view: (files) => files, running: () => running, ask: async (request) => { asked.push(request); return `running ${request}`; },
+  });
+  const live = await build.open(Uint8Array.of(1));
+  assert.deepEqual([live.handle, live.live, live.verdict, live.name, live.view], [RUNNING, true, "verified", "Counter", { entry: "index.html" }]);
+  assert.deepEqual([started, build.tried()], [[], 0], "nothing was started for it");
+  assert.equal(await build.dispatch(RUNNING, "inc"), "running inc");
+  assert.deepEqual(asked, ["inc"]);
+  // Another holo is judged and run apart, and closed when the IDE is done with it.
+  const other = await build.open(Uint8Array.of(2));
+  assert.deepEqual([other.handle, other.live, build.tried(), started], [1, false, 1, [label(Uint8Array.of(2))]]);
+  assert.equal(await build.dispatch(other.handle, "inc"), "tried inc");
+  await build.close(other.handle);
+  await assert.rejects(build.dispatch(other.handle, "inc"), { code: "ide.refused" });
+  // Once that build replaces the running app, asking for it again gives the running app, and closing RUNNING ends nothing.
+  running = { label: label(Uint8Array.of(2)), app: { name: "Tried" } };
+  assert.equal((await build.open(Uint8Array.of(2))).handle, RUNNING);
+  await build.close(RUNNING);
+  assert.equal(await build.dispatch(RUNNING, "again"), "running again");
+  // A build that is not verified is given a handle nothing answers to.
+  const refused = await build.open(Uint8Array.of(9));
+  assert.equal(refused.verdict, "refused");
+  await assert.rejects(build.dispatch(refused.handle, "x"), { code: "ide.refused" });
+});
+
+// One terminal: the editor's panel is drawn by the editor and answered by the holospace's own shell.
+test("an IDE's terminal is the holospace's shell: asked only where files and a build are both allowed, typed text in, what the shell writes out", async () => {
+  const { shellSession } = await import("../terminal-session.mjs");
+  const said = [];
+  const lines = [];
+  const shell = () => ({ cwd: "/", ended: false, status: 0, resize: async () => {}, interrupt: async () => { lines.push("^interrupt"); }, run: async (line, io) => { lines.push(line); io.out(enc.encode(`ran ${line}\n`)); } });
+  const terminal = terminals({ shell, session: shellSession, out: (id, text) => said.push([id, text]), most: 2 });
+  const { space, build } = holospace();
+  const ask = (call, ...args) => answer({ kernels, walled: true, space, build, terminal }, call, args);
+  const { id, name } = await ask("terminal.open", 100, 30);
+  assert.deepEqual([id, name, said], [1, "holospace", [[1, "/$ "]]], "the prompt is the shell's own");
+  await ask("terminal.input", id, "ls\r");
+  await new Promise((wait) => setTimeout(wait, 10));
+  assert.deepEqual(lines, ["ls"]);
+  assert.equal(said.map(([, text]) => text).join(""), "/$ ls\r\nran ls\r\n/$ ", "typed text is echoed, a line feed starts a new line, the prompt comes back");
+  await ask("terminal.resize", id, 120, 40);
+  // No more than it may have open; a closed one answers nothing; text only.
+  await ask("terminal.open", 80, 24);
+  await assert.rejects(ask("terminal.open", 80, 24), { code: "ide.refused" });
+  await assert.rejects(ask("terminal.input", id, { not: "text" }), { code: "ide.refused" });
+  await ask("terminal.close", id);
+  assert.equal(terminal.count(), 1);
+  await assert.rejects(ask("terminal.input", id, "x"), { code: "ide.refused" });
+  // A frame that could reach the page is refused it, as it is refused the files; a holospace that offers none says so.
+  await assert.rejects(answer({ kernels, walled: false, space, build, terminal }, "terminal.open", [80, 24]), { code: "ide.refused" });
+  await assert.rejects(answer({ kernels, walled: true, space, build }, "terminal.open", [80, 24]), { code: "ide.refused" });
+  assert.deepEqual([RESOURCE["terminal.open"], RESOURCE["terminal.input"]], ["terminal", "terminal"]);
 });

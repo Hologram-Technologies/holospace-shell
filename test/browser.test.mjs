@@ -59,6 +59,15 @@ const standIn = await (async () => {
       out.altered = await call("replace", altered);
       const tried = await call("run.open", given.app.holo);
       out.tried = { verdict: tried.verdict, handle: typeof tried.handle };
+      // The app the holospace runs, asked for by its own bytes, is the one handed back: nothing is started for the IDE.
+      out.live = { handle: tried.handle, live: tried.live, answered: typeof (await call("run.dispatch", tried.handle, enc.encode("status"))) };
+      // Its terminal is the holospace's shell: what is typed goes in as text, what the shell writes comes back as events.
+      const term = await call("terminal.open", 80, 24);
+      await call("terminal.input", term.id, "echo one shell" + String.fromCharCode(13));
+      for (let i = 0; i < 100 && !(out.events ?? []).some((e) => e.event === "terminal" && /^one shell/m.test(e.value.text ?? "")); i++) await new Promise((wait) => setTimeout(wait, 100));
+      out.terminal = { name: term.name, said: (out.events ?? []).filter((e) => e.event === "terminal" && e.value.id === term.id).map((e) => e.value.text).join("") };
+      await call("terminal.close", term.id);
+      out.closed = await codeOf(call("terminal.input", term.id, "x"));
     } catch (error) { out.error = String(error?.code ?? error?.message ?? error); }
     out.done = true;
 `;
@@ -1349,6 +1358,12 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.deepEqual([result.altered.replaced, result.altered.judged.sealed], [false, false]);
       assert.match(result.altered.reason, /^holo\./);
       assert.deepEqual(result.tried, { verdict: "verified", handle: "number" });
+      // One app, run once: the IDE is handed the app this holospace runs (handle 0), and the holospace started no copy.
+      assert.deepEqual([result.live.handle, result.live.live, await page.evaluate(() => window.holospace.ideBuilds())], [0, true, 0], JSON.stringify(result.live));
+      // One terminal: the IDE's is this holospace's shell, with its prompt, its echo and its own commands.
+      assert.equal(result.terminal.name, "holospace");
+      assert.match(result.terminal.said.split(String.fromCharCode(13)).join(""), /^\/\$ echo one shell\none shell\n\/\$ $/, JSON.stringify(result.terminal.said));
+      assert.equal(result.closed, "ide.refused", "a closed terminal answers nothing");
       assert.ok(standIn.asked.includes("edit/ide/main.mjs"), "the IDE's files come from its own site");
 
       // Planted: an IDE served from this page's own origin. It would share the page's trust, so it is not opened.

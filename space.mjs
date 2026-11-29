@@ -22,7 +22,7 @@ import { devMode, followDisk, mirroredWorkspace, readProject } from "./dev.mjs";
 import { STORE_LOCK, appStore, emitter, liveProcesses, memoryBacking, openHolospace, labelOf, viewDocument, viewFiles, serveHeight, serveIntents, serveOpens, serveStore, serveTheme, servePrism, serveViewErrors, hostedName } from "./holospace.mjs";
 import { servePlayer, serveCatalogue } from "./player.mjs";
 import { chooseIde } from "./ide.mjs";
-import { PROTOCOL as IDE_PROTOCOL, serveIde } from "./ide-bridge.mjs";
+import { PROTOCOL as IDE_PROTOCOL, builds, serveIde, terminals } from "./ide-bridge.mjs";
 import { labelOfHost, placeOf } from "./origin.mjs";
 import { openKernels, sha256 } from "./kernel.mjs";
 import { loadFrame, opensAt } from "./frame/mount.mjs";
@@ -669,26 +669,23 @@ async function begin() {
       const entry = new URL(`b/${chosen.label.slice("blake3:".length)}/edit/ide/index.html#host=${IDE_PROTOCOL}`, chosen.source).href;
       const frame = $("ide");
       // A build the IDE opens to try is run here, for the IDE, under the holospace's own judgement; the IDE holds only a number.
-      const runs = new Map();
-      let nextRun = 0;
-      const build = {
-        replace: (holoBytes) => replace(holoBytes),
-        open: async (holoBytes) => {
-          const tried = await h.open(holoBytes);
-          const handle = ++nextRun;
-          if (tried.verdict === "verified") runs.set(handle, h.run(tried));
-          return { handle, verdict: tried.verdict, address: tried.address ?? null, name: tried.name ?? null, view: tried.verdict === "verified" && tried.view ? viewFiles(tried.view) : null };
-        },
-        dispatch: async (handle, request) => (await (runs.get(handle) ?? refuse("ide.refused", `no build ${handle} is open for the IDE`)).step(request)).at(-1) ?? "",
-        close: async (handle) => { runs.delete(handle); return null; },
-      };
+      // The app this holospace runs is not started again for the IDE: asked for by its own bytes, it is the one the IDE is given (ide-bridge.mjs).
+      const build = builds({ replace: (holoBytes) => replace(holoBytes), open: (holoBytes) => h.open(holoBytes), run: (judged) => h.run(judged), labelOf, view: viewFiles, running: () => running, ask: (request) => answer(request) });
+      state.ideBuilds = () => build.tried();
       stopIde?.();
       stopIde = serveIde({
         frame, ideOrigin, kernels: h.kernels, build,
         space: { workspace: live(dev ? mirroredWorkspace(space.workspace) : space.workspace), storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
-        onShows: (shows) => document.documentElement.classList.toggle("ide-previews", shows.includes("preview")),
+        // The editor's terminal panel is this holospace's shell: the same shell, toolchain and files as the holospace's own
+        // terminal, drawn by the editor (ide-bridge.mjs). The session's code is loaded when a terminal is first opened.
+        terminal: (out) => (state.ideTerminals = terminals({
+          shell: () => space.shell({ toolchain, replace: (holoBytes) => replace(holoBytes), download: saveFile }),
+          session: async (term, shell) => (await import(/* @vite-ignore */ new URL("./terminal-session.mjs", import.meta.url).href)).shellSession(term, shell),
+          out,
+        })),
+        onShows: (shows) => { document.documentElement.classList.toggle("ide-previews", shows.includes("preview")); document.documentElement.classList.toggle("ide-terminals", shows.includes("terminal")); },
         // An editor that says when it has drawn is believed; one that does not is taken to have drawn a little after
         // its Explorer first lists a folder (live, below).
         onDrawn: () => { state.ideDrawn = Math.round(performance.now() - opening); document.documentElement.classList.add("ide-live", "ide-said-drawn"); },
