@@ -688,6 +688,7 @@ async function begin() {
         space: { workspace: live(dev ? mirroredWorkspace(space.workspace) : space.workspace), storage: space.storage },
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
+        onShows: (shows) => document.documentElement.classList.toggle("ide-previews", shows.includes("preview")),
         // On this machine, the project on disk may be edited outside the IDE: each change the server serves is read
         // into the workspace, and the IDE is told which files changed.
         onChanged: dev ? (listener) => followDisk(space.workspace, listener) : null,

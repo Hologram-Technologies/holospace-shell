@@ -98,6 +98,8 @@
   html.studio.ide-open #ide-mount:not([hidden]) { top: 0; left: 0; bottom: var(--panel); }
   html.studio.framed #mount:not([hidden]) { top: 0; right: 0; bottom: 0; left: 0; border-radius: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--background); overflow: hidden; }
   html.studio.framed #view { height: 100% !important; }
+  /* An editor that shows the app itself, in a tab of its own, is the whole window: the page draws no second preview. */
+  html.studio.ide-open.ide-previews #mount:not([hidden]), html.studio.ide-open.ide-previews #split { display: none !important; }
   #preview-bar { display: none; }
   html.studio #preview-bar { display: flex; align-items: center; gap: 0.375rem; height: 2.1875rem; padding: 0 0.5rem; box-sizing: border-box; border-bottom: 1px solid var(--border); font: 0.8125rem/1 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted-foreground); background: var(--background); }
   #preview-bar button { display: grid; place-items: center; height: 1.5rem; min-width: 1.5rem; padding: 0 0.375rem; font: inherit; color: inherit; background: none; border: 0; border-radius: 0.3125rem; cursor: pointer; }
@@ -203,6 +205,8 @@
     html.studio.framed.ide-open #split { top: 0; bottom: 0; }
     html.studio.framed.ide-open #split::after { background: transparent; }
     html.studio #terminal:not([hidden]) { right: var(--preview, 42%); }
+    html.studio.ide-previews #terminal:not([hidden]) { right: 0; }
+    html.studio.framed.ide-open.ide-previews #ide-mount:not([hidden]) { right: 0; }
   }
 </style>
 </head>
