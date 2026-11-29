@@ -1,19 +1,53 @@
 // A reload asked with the network gone, for the browser tests.
 //
-// Playwright's WebKit on Linux sometimes ends such a reload in the engine, before this shell's service worker is asked:
-// first with "WebKit encountered an internal error", and then, asked again at once, with "Connection terminated
-// unexpectedly", the navigation having gone to the network past a worker that was not there to take it (CI, on main
-// and on branches that change no shipped code; never Chromium or Firefox). Neither is an answer from this shell. So
-// the reload is asked again, three times at most, each after a moment for the worker to be started again, still with
-// no network, and each time is said in the test's output. A shell that does not open with no network fails every
-// one of them, so the test still fails; what it holds after the reload is its own to assert, unchanged.
+// The tests' server refuses every connection once it is "down" (it destroys the socket). The service worker's
+// fetches then fail and it answers from what it holds. Playwright's WebKit on Linux sometimes ends such a reload
+// itself: first "WebKit encountered an internal error", and then, asked again, "Connection terminated unexpectedly",
+// its network library's own word for a connection cut short (CI, on main and on branches that change no shipped
+// code; never Chromium or Firefox, and not WebKit on Windows, where the same reload is answered by the worker).
+//
+// Telling the browser itself that there is no network (context.setOffline) is not used: under it this WebKit fails
+// every way of loading the page again with the internal error, before the worker is asked, though the worker is
+// active and holds the page whole (tried on Windows, 2026-11-29: reload, location.reload, goto, location.href).
+//
+// A reload the engine ends is asked again, three times at most, each said in the test's output. A shell that does
+// not open with no network fails every one of them, so the test still fails; what it holds after the reload is its
+// own to assert, unchanged. When it fails for good and `up` is given (it brings the server back), the worker's state
+// is read from a fresh page and printed, so a failure says whether the worker was active and held the page. Why
+// Linux WebKit ends the reload is not known yet; that line is how it will be found.
 const ENGINE = /WebKit encountered an internal error|Connection terminated unexpectedly/;
-export async function reloadOffline(page, name) {
+
+async function workerState(page, up) {
+  try {
+    const failed = page.url();
+    up();
+    const fresh = await page.context().newPage();
+    await fresh.goto(new URL("./", failed).href);
+    const state = await fresh.evaluate(async (address) => {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      const held = [];
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        held.push({ name, whole: Boolean(await cache.match("./__whole")), page: Boolean(await cache.match(address, { ignoreSearch: true })), entries: (await cache.keys()).length });
+      }
+      return { controlled: navigator.serviceWorker.controller !== null, registrations: registrations.map((r) => ({ active: r.active?.state ?? null, waiting: r.waiting?.state ?? null, installing: r.installing?.state ?? null })), held };
+    }, failed.split("#")[0]);
+    await fresh.close();
+    return JSON.stringify(state);
+  } catch (error) { return `not read: ${String(error?.message ?? error).split(String.fromCharCode(10))[0]}`; }
+}
+
+export async function reloadOffline(page, name, { up = null } = {}) {
   for (let again = 0; ; again += 1) {
     try { return await page.reload(); } catch (error) {
-      if (name !== "webkit" || again === 3 || !ENGINE.test(String(error?.message))) throw error;
-      console.log(`# ${name}: a reload with no network ended in the engine (${again + 1}: ${String(error.message).split(String.fromCharCode(10))[0]}); asked again`);
-      await new Promise((wait) => setTimeout(wait, 500 * (again + 1)));
+      const first = String(error?.message).split(String.fromCharCode(10))[0];
+      if (name === "webkit" && again < 3 && ENGINE.test(first)) {
+        console.log(`# ${name}: a reload with no network ended in the engine (${again + 1}: ${first}); asked again`);
+        await new Promise((wait) => setTimeout(wait, 500 * (again + 1)));
+        continue;
+      }
+      if (up) console.log(`# ${name}: the reload with no network failed (${first}); the worker then held: ${await workerState(page, up)}`);
+      throw error;
     }
   }
 }

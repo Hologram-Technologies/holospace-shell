@@ -321,7 +321,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
       await open(page, "./fixtures/Calculator.holo");
       down = true;
-      await reloadOffline(page, name);
+      await reloadOffline(page, name, { up: () => { down = false; } });
       await ready(page);
       assert.notEqual(await page.evaluate(() => window.holospace.kernels), null, "the kernels open with no network");
       const offline = await open(page, "./fixtures/Calculator.holo");
@@ -1179,7 +1179,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // With no network at all, the visit still opens and still verifies an app it holds.
       down = true;
       try {
-        await reloadOffline(page, name);
+        await reloadOffline(page, name, { up: () => { down = false; } });
         await ready(page);
         assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
         assert.equal(await marked(), "later", "with no network, the release held is the later one");
