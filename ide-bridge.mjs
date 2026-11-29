@@ -65,11 +65,13 @@ function plain(value) {
  * `onWritable` keep the IDE told whether this tab may write; `onChanged` tells it which files of the workspace changed
  * under it (a project on disk edited outside the IDE: dev.mjs), as { event: "changed", value: [path…] }. Returns the remover.
  */
-export function serveIde({ frame, ideOrigin, kernels, space, build, connect, onWritable = null, onChanged = null, onShows = null, window: view = globalThis }) {
+export function serveIde({ frame, ideOrigin, kernels, space, build, connect, onWritable = null, onChanged = null, onShows = null, onDrawn = null, window: view = globalThis }) {
   let port = null;
   const walled = new URL(ideOrigin).origin !== view.location.origin;
   const onMessage = (event) => {
     if (event.source !== frame.contentWindow || event.origin !== new URL(ideOrigin).origin) return;
+    // The editor has drawn its window: what the page showed in its place while it loaded can go. Nothing is granted.
+    if (event.data?.holospaceIde === "drawn" && event.data?.protocol === PROTOCOL) { onDrawn?.(); return; }
     if (event.data?.holospaceIde !== "hello" || event.data?.protocol !== PROTOCOL) return;
     // What the editor says it draws itself (its preview of the app), so the page need not draw the same beside it.
     // It changes only what this page lays out: nothing is granted by it.

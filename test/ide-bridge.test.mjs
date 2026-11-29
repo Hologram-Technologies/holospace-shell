@@ -71,7 +71,8 @@ test("an editor's hello says what it draws itself, heard only from its own frame
   const ide = { postMessage: (message, origin) => posted.push([message.holospaceIde, origin]) };
   const view = { location: { origin: "http://page.example" }, addEventListener: (type, listener) => listeners.push(listener), removeEventListener: () => {} };
   const { space, build } = holospace();
-  const stop = serveIde({ frame: { contentWindow: ide }, ideOrigin: "http://ide.example/", kernels, space, build, connect: {}, onShows: (shows) => heard.push(shows), window: view });
+  let drawn = 0;
+  const stop = serveIde({ frame: { contentWindow: ide }, ideOrigin: "http://ide.example/", kernels, space, build, connect: {}, onShows: (shows) => heard.push(shows), onDrawn: () => { drawn += 1; }, window: view });
   const say = (data, { source = ide, origin = "http://ide.example" } = {}) => { for (const listener of listeners) listener({ source, origin, data }); };
   say({ holospaceIde: "hello", protocol: PROTOCOL, shows: ["preview"] }, { source: {} });
   say({ holospaceIde: "hello", protocol: PROTOCOL, shows: ["preview"] }, { origin: "http://other.example" });
@@ -82,5 +83,12 @@ test("an editor's hello says what it draws itself, heard only from its own frame
   say({ holospaceIde: "hello", protocol: PROTOCOL });
   assert.deepEqual(heard, [["preview"]], "an editor that says nothing of it changes nothing");
   assert.deepEqual(posted, [["connect", "http://ide.example"], ["connect", "http://ide.example"]], "each hello is answered with a connect, to the editor's origin alone");
+  // "Drawn" is heard the same way, and answered with nothing: it is not a hello.
+  say({ holospaceIde: "drawn", protocol: PROTOCOL }, { source: {} });
+  say({ holospaceIde: "drawn", protocol: PROTOCOL }, { origin: "http://other.example" });
+  say({ holospaceIde: "drawn", protocol: "holospace-ide/0" });
+  assert.equal(drawn, 0);
+  say({ holospaceIde: "drawn", protocol: PROTOCOL });
+  assert.deepEqual([drawn, posted.length], [1, 2]);
   stop();
 });

@@ -689,10 +689,14 @@ async function begin() {
         connect: { space: { id: space.id, address }, app: { address, name: opened.name, from: published, holo: bytes }, limits: container ? container.limits : null, store: { writable: h.store.writable } },
         onWritable: (listener) => h.store.onWritable(listener),
         onShows: (shows) => document.documentElement.classList.toggle("ide-previews", shows.includes("preview")),
+        // An editor that says when it has drawn is believed; one that does not is taken to have drawn a little after
+        // its Explorer first lists a folder (live, below).
+        onDrawn: () => { state.ideDrawn = Math.round(performance.now() - opening); document.documentElement.classList.add("ide-live", "ide-said-drawn"); },
         // On this machine, the project on disk may be edited outside the IDE: each change the server serves is read
         // into the workspace, and the IDE is told which files changed.
         onChanged: dev ? (listener) => followDisk(space.workspace, listener) : null,
       });
+      opening = performance.now();
       frame.src = entry;
       $("ide-mount").hidden = false;
       state.ide = { label: chosen.label, entry, origin: ideOrigin, walled: true };
@@ -897,13 +901,16 @@ function chosenFile(address) {
   });
 }
 
+// When the editor's frame was given its address, for saying how long it took to draw (state.ideDrawn, ms).
+let opening = 0;
+
 /** A file provider that says, at its first call, that the editor has begun to ask for files. */
 function live(provider) {
   return new Proxy(provider, { get(target, key) {
     const member = target[key];
     if (typeof member !== "function") return member;
     // The Explorer listing a folder is the editor drawing its window; the calls before it are the editor starting.
-    return (...given) => { if (key === "readDirectory") setTimeout(() => document.documentElement.classList.add("ide-live"), 1200); return member.apply(target, given); };
+    return (...given) => { if (key === "readDirectory") setTimeout(() => document.documentElement.classList.add("ide-live"), 6000); return member.apply(target, given); };
   } });
 }
 
@@ -946,6 +953,8 @@ async function welcome() {
     history.replaceState(null, "", `#${[...asked].map(([key, value]) => (value === "" ? key : `${key}=${encodeURIComponent(value)}`)).join("&")}`);
     root.classList.remove("welcome");
     $("welcome").hidden = true;
+    state.welcome = false;
+    document.getElementById("ide-warm")?.remove();
     await start();
   };
   const KEPT = "holospace-welcome";
@@ -998,6 +1007,18 @@ async function welcome() {
   root.classList.add("welcome");
   $("welcome").hidden = false;
   state.welcome = true;
+  // While the start page is read, the editor this release pins is fetched out of sight, in a frame of its own site
+  // that is told nothing and connected to nothing: its files are then held by the browser when a project is opened.
+  fetch("./ide.json", { cache: "no-cache" }).then((response) => (response.ok ? response.json() : null)).then((pinned) => {
+    if (!/^blake3:[0-9a-f]{64}$/.test(pinned?.label ?? "") || typeof pinned.source !== "string" || !state.welcome) return;
+    const entry = new URL(`b/${pinned.label.slice(7)}/edit/ide/index.html#host=${IDE_PROTOCOL}`, new URL(pinned.source, location.href));
+    if (entry.origin === location.origin) return;
+    const warm = Object.assign(document.createElement("iframe"), { id: "ide-warm", hidden: true, title: "", src: entry.href });
+    warm.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    warm.setAttribute("aria-hidden", "true");
+    document.body.append(warm);
+    state.ideWarmed = entry.origin;
+  }).catch(() => {});
 }
 
 async function start() {
