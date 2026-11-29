@@ -944,17 +944,20 @@ function welcome() {
     $("welcome").hidden = true;
     await start();
   };
-  $("welcome-new").addEventListener("click", async () => {
+  const KEPT = "holospace-welcome";
+  const project = async () => {
     told("Creating your project…");
     try {
       const response = await fetch(STARTER);
       if (!response.ok) throw new Error(`${STARTER} answered ${response.status}`);
       handed = new Uint8Array(await response.arrayBuffer());
+      try { localStorage.setItem("holospace-recent", "1"); } catch { /* not remembered */ }
       await go({ app: labelOf(handed), holo: STARTER, edit: "", new: "" });
     } catch (error) { told(`The project could not be created: ${error?.message ?? error}`); }
-  });
-  $("welcome-file").addEventListener("click", () => $("welcome-pick").click());
-  $("welcome-link").addEventListener("click", () => { const on = $("welcome").classList.toggle("linking"); $("welcome-link").setAttribute("aria-expanded", String(on)); if (on) $("welcome-name").focus(); });
+  };
+  // Open Link is the box at the top of the window, where an editor takes what to open.
+  const link = () => { const box = $("welcome-name"); box.placeholder = box.dataset.hint; box.focus(); };
+  for (const control of document.querySelectorAll("#welcome [data-do]")) control.addEventListener("click", () => ({ new: project, file: () => $("welcome-pick").click(), link })[control.dataset.do]());
   $("welcome-pick").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -969,10 +972,15 @@ function welcome() {
     location.hash = name;
     location.reload();
   });
-  // The start page itself is shown only when asked for (#welcome): a holospace with nothing named goes straight to
-  // a new project, as an editor in a browser opens on one.
-  if (!launcher) { asked.delete("welcome"); $("welcome-new").click(); return; }
+  // "Show welcome page on startup", kept in this browser: unticked, a holospace with nothing named goes straight to
+  // a new project, and #welcome still shows this page.
+  let shown = true;
+  try { shown = localStorage.getItem(KEPT) !== "off"; } catch { /* shown */ }
+  $("welcome-show").checked = shown;
+  $("welcome-show").addEventListener("change", (event) => { try { localStorage.setItem(KEPT, event.target.checked ? "on" : "off"); } catch { /* not kept */ } });
+  try { if (localStorage.getItem("holospace-recent")) $("wb-recent").replaceChildren(Object.assign(document.createElement("button"), { className: "link", type: "button", textContent: "My project", onclick: project })); } catch { /* none said */ }
   asked.delete("welcome");
+  if (!launcher && !shown) { project(); return; }
   root.classList.add("welcome");
   $("welcome").hidden = false;
   state.welcome = true;
