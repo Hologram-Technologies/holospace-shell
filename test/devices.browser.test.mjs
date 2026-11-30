@@ -175,7 +175,8 @@ for (const name of (process.env.ENGINES ?? "chromium,firefox,webkit").split(",")
     // from ever ending (CI ran two hours with nothing said). At the limit the browser and the relay are closed, so
     // what was waiting fails, and the step it was at is said.
     let at = "the first device";
-    t.signal.addEventListener("abort", () => { console.log(`# ${name}: the time limit passed at: ${at}`); browser.close().catch(() => {}); stub.close(); });
+    let finished = false; // the signal is also raised when the test ends as it should
+    t.signal.addEventListener("abort", () => { if (finished) return; console.log(`# ${name}: the time limit passed at: ${at}`); browser.close().catch(() => {}); stub.close(); });
     try {
       const a = await device(browser, relayUrl);
       const b = await device(browser, relayUrl);
@@ -266,6 +267,7 @@ for (const name of (process.env.ENGINES ?? "chromium,firefox,webkit").split(",")
       assert.deepEqual([...a.errors, ...b.errors], []);
       assert.equal(id, second);
     } finally {
+      finished = true;
       await browser.close();
       stub.close();
     }
