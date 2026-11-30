@@ -96,7 +96,7 @@ function browser(web) {
       const page = { id, url: SCOPE + path, postMessage: () => {}, html: await response.text() };
       clients.set(id, page);
       // A network error the worker answers with is, to the page, a fetch that failed: as a browser gives it.
-      page.get = async (file, cache = "default") => (await dispatch("fetch", { request: { url: SCOPE + file, method: "GET", mode: "cors", cache }, clientId: id, resultingClientId: "" }).then((response) => { if (response.type === "error") throw new TypeError("Failed to fetch"); return response.text(); });
+      page.get = async (file, cache = "default") => dispatch("fetch", { request: { url: SCOPE + file, method: "GET", mode: "cors", cache }, clientId: id, resultingClientId: "" }).then((response) => { if (response.type === "error") throw new TypeError("Failed to fetch"); return response.text(); });
       page.close = () => clients.delete(id);
       return page;
     },
