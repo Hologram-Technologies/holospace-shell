@@ -149,6 +149,12 @@ async function ideFile(request, hex, path) {
   return kept ?? new Response("not a file of this IDE, or not held and not reachable now", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 
+// A request this worker cannot answer from what it holds is asked of the network. With no network that fails, and the
+// page is given a failed fetch (a network error), as it would be with no worker. The failure is not thrown out of
+// respondWith: WebKit reports that as an error of the page's own, and ends a navigation answered that way inside the
+// engine ("internal error") where a network error is only a page that did not load.
+const reach = (request) => fetch(request).catch(() => Response.error());
+
 async function navigate(event) {
   const { request } = event;
   let name = null;
@@ -159,11 +165,11 @@ async function navigate(event) {
     name = await newest();
     event.waitUntil(lookForRelease().catch(() => { /* no network: the held release stands */ }));
   }
-  if (name === null) return fetch(request);
+  if (name === null) return reach(request);
   current = name;
   if (event.resultingClientId) releaseOf.set(event.resultingClientId, name);
   event.waitUntil(drop(event.resultingClientId).catch(() => {}));
-  return (await (await caches.open(name)).match(request, { ignoreSearch: true })) ?? fetch(request);
+  return (await (await caches.open(name)).match(request, { ignoreSearch: true })) ?? reach(request);
 }
 
 // A file the release does not list (an app, ide.json, origin.json) is kept as it passes. A setting the page asks to
@@ -183,12 +189,12 @@ async function answer(event) {
   const keepIt = (response) => { if (response.ok && !request.url.endsWith("/precache.json")) return cache.put(request, response.clone()); };
   if (listed || !Array.isArray(files) || !FRESH.has(request.cache)) {
     if (kept) return kept;
-    const response = await fetch(request);
-    await keepIt(response);
+    const response = await reach(request);
+    if (response.type !== "error") await keepIt(response);
     return response;
   }
-  let response;
-  try { response = await fetch(request); } catch (error) { if (kept) return kept; throw error; }
+  const response = await reach(request);
+  if (response.type === "error") return kept ?? response;
   if (response.status === 404) await cache.delete(request);
   else await keepIt(response);
   return response;

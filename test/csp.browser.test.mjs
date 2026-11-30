@@ -186,15 +186,17 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.evaluate(() => navigator.serviceWorker.ready);
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
       down = true;
-      await reloadOffline(page, name);
+      await reloadOffline(page, name, { up: () => { down = false; } });
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
-      assert.equal(await page.evaluate(() => window.holospace.verdict), "verified");
+      // A failure says what the page said, what it holds and whether the worker answers it, so it can be told apart.
+      const offline = await page.evaluate(async () => ({ verdict: window.holospace.verdict, error: window.holospace.error, said: document.getElementById("verdict")?.textContent ?? null, controlled: navigator.serviceWorker.controller !== null, caches: await caches.keys() }));
+      assert.equal(offline.verdict, "verified", JSON.stringify({ offline, errors }));
       await page.waitForFunction(() => parseInt(document.getElementById("view").style.height, 10) > 0, null, { timeout: 20_000 });
       const view = await viewFrameOf(page);
       assert.equal(await view.evaluate(() => typeof holospace?.store?.get), "function", "the View's page came from the worker and wrote the View");
       // WebKit also reports, as the page's error, each fetch that found no network (ide.json, the holo's address, the
       // publisher's card): the page catches every one of them.
-      assert.deepEqual(errors.filter((error) => !/^(FetchEvent\.respondWith received an error: TypeError: Load failed|Fetch API cannot load .+)$/.test(error)), []);
+      assert.deepEqual(errors.filter((error) => !/^(FetchEvent\.respondWith received an error: TypeError: Load failed|Response served by service worker is an error|Fetch API cannot load .+)$/.test(error)), []);
     } finally { down = false; await browser.close(); }
   });
 }
