@@ -14,6 +14,26 @@ import { reloadOffline } from "./offline-reload.mjs";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
 const playwright = await import(pathToFileURL(moduleAt).href);
+// WASM_COUNT=1: each Chromium page logs how many WebAssembly memories its threads hold ("WASM COUNT", "WASM BY";
+// wasm-count.mjs). Each reserves about 10 GiB of the renderer's address space, which runs out at about a hundred.
+if (process.env.WASM_COUNT) {
+  const { wasmCountScript } = await import("./wasm-count.mjs");
+  const watch = async (context) => { await context.addInitScript(wasmCountScript); context.on("page", (p) => {
+      p.on("console", (m) => { if (m.text().startsWith("WASM")) console.log(m.text()); });
+      // Whether a frame of another origin has a renderer process of its own: only such a frame takes a session of its own.
+      p.on("framenavigated", async (f) => { if (f === p.mainFrame()) return; const own = await context.newCDPSession(f).then((s) => (s.detach().catch(() => {}), true), () => false); console.log(`WASM FRAME ${new URL(f.url()).origin} ${own ? "own process" : "the page's process"}`); });
+    }); return context; };
+  for (const name of ["chromium"]) {
+    const launch = playwright[name].launch.bind(playwright[name]);
+    playwright[name].launch = async (...args) => {
+      const browser = await launch(...args);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async (...a) => watch(await newContext(...a));
+      browser.newPage = async (...a) => (await browser.newContext(...a)).newPage();
+      return browser;
+    };
+  }
+}
 const root = fileURLToPath(new URL("../", import.meta.url));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".gz": "application/gzip", ".holo": "application/octet-stream" };
 
@@ -77,7 +97,9 @@ const standIn = await (async () => {
 // through this server, and kept on disk between runs: every file is still held to its label by the page.
 const realIde = await (async () => {
   const site = process.env.HOLOSPACE_IDE_SITE;
-  if (site) return { label: JSON.parse(await readFile(join(site, "ide.json"), "utf8")).kappa, site, store: null };
+  // The site's own store (its ide.json names it, "kappa/"): the listing and every file are read from it by label,
+  // as from the published store, so a local build is served exactly as the pinned one is.
+  if (site) { const named = JSON.parse(await readFile(join(site, "ide.json"), "utf8")); return { label: named.kappa, site, store: named.store ?? "kappa/" }; }
   const pinned = JSON.parse(await readFile(join(root, "ide.json"), "utf8"));
   return { label: pinned.label, upstream: new URL(pinned.store, pinned.source).href, store: pinned.store, kept: join(tmpdir(), "holospace-real-ide") };
 })();
@@ -240,11 +262,14 @@ const ideSite = createServer(async (request, response) => {
     }
     const real = /^\/real\/b\/([0-9a-f]{64})\/(.+)$/.exec(pathname);
     if (real && realIde.store) {
-      const listing = JSON.parse(new TextDecoder().decode(await realIdeFile(realIde.store + real[1])));
+      // A local site may carry no store (tools/build-kappa-store.mjs is a step of its own): its listing is then its
+      // offline.json, and each file is the one at its path. The page holds every file to its label either way.
+      const local = (path, fallback) => realIdeFile(realIde.store + path).catch((error) => { if (!realIde.site) throw error; return readFile(resolve(realIde.site, fallback)); });
+      const listing = JSON.parse(new TextDecoder().decode(await local(real[1], "offline.json")));
       const file = listing.files?.[real[2]];
       if (file) {
         response.setHeader("content-type", types[extname(real[2])] ?? "application/octet-stream");
-        return response.end(await realIdeFile(realIde.store + file.kappa.slice(7)));
+        return response.end(await local(file.kappa.slice(7), real[2]));
       }
     }
     response.writeHead(404).end();
@@ -2333,8 +2358,14 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
   // template's own app as published, a v4 holo with its model beside it) is opened, LexLean says its toolchain is not
   // the one it pins, the IDE moves it there, its theorem is proved in the tab, a rule is edited, the build is proved
   // again by the holospace, which starts it as the app's container, and the running app answers by the edited rule.
+  //
+  // The IDE is framed from another site, so desktop Chrome runs it in a renderer process of its own. Playwright's
+  // Chromium (its headless shell) isolates no site unless asked: there the IDE shared this page's process, and the
+  // guest instances its own workers leave for their collector (832 made in this test, more than a hundred held at
+  // once) took the WebAssembly address space the process has, about a hundred memories, from under the holospace's
+  // own requests ("Out of memory: Cannot allocate Wasm memory"). It is asked here, as desktop Chrome does it.
   test(`${name}: an app made before the toolchain moved is edited in Prism IDE, proved, built and run in its holospace`, async () => {
-    const browser = await playwright[name].launch();
+    const browser = await playwright[name].launch(name === "chromium" ? { args: ["--site-per-process"] } : {});
     try {
       const page = await (await browser.newContext()).newPage();
       const errors = [];
@@ -2353,6 +2384,8 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       let frame = null;
       for (let i = 0; i < 600 && !frame; i++) { frame = page.frames().find((f) => f.url().includes("/edit/ide/")) ?? null; if (!frame) await page.waitForTimeout(100); }
       assert.ok(frame, "the IDE's frame");
+      // Only a frame in a process of its own takes a session of its own: the IDE's address space is not the holospace's.
+      if (name === "chromium") await page.context().newCDPSession(frame).then((session) => session.detach());
       await frame.waitForFunction(() => window.prismModel?.ready === true, null, { timeout: 240000 });
 
       // LexLean refuses the old toolchain on lexlean.toml, which the Explorer then lists, and the move is offered.
