@@ -196,7 +196,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       assert.equal(await view.evaluate(() => typeof holospace?.store?.get), "function", "the View's page came from the worker and wrote the View");
       // WebKit also reports, as the page's error, each fetch that found no network (ide.json, the holo's address, the
       // publisher's card): the page catches every one of them.
-      assert.deepEqual(errors.filter((error) => !/^(FetchEvent\.respondWith received an error: TypeError: Load failed|Fetch API cannot load .+)$/.test(error)), []);
+      assert.deepEqual(errors.filter((error) => !/^(FetchEvent\.respondWith received an error: TypeError: Load failed|Response served by service worker is an error|Fetch API cannot load .+)$/.test(error)), []);
     } finally { down = false; await browser.close(); }
   });
 }
