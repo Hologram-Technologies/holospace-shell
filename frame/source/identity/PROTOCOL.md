@@ -26,9 +26,13 @@ on a server of Prism's own. A session has the same shape as in identity/3.
 | stitch's relay | The frame's `PRISM_RELAY` (`https://ntfy.sh`), with stitch's relay framing, through Prism id's `createRelayBus` | Messages under names hashed from secrets only holders know: sealed sync messages (`prism-sync:` topics) and link requests and answers (`prism-rendezvous:` topics). It holds them for the warm lifetime (30 minutes). |
 
 A page's `connect-src` must name the relay and its `wss:` origin. The page
-build reads `PRISM_RELAY` from the live frame. A page that does not admit the
-relay keeps the id on its device: creating, signing in and recovery work, but
-linking and sync do not.
+build reads `PRISM_RELAY` from the live frame. A page may choose another relay
+for its browser, or none, by setting `frame.relay` (a URL speaking the same
+protocol, `null`, or a promise of either): the frame waits for that choice
+before it says anything to a relay, and moves everything that listens when the
+choice changes. A page that does not admit the relay, or chose none, keeps the
+id on its device: creating, signing in and recovery work, but linking and sync
+do not.
 
 ## The session, made without asking
 
@@ -154,7 +158,9 @@ new key, for an app that starts again.
 `prism-app:` and the HMAC, under the current boundary key's topic key, of
 `prism/app-channel/1 <origin>` (`appTopic`): only the id's devices derive it,
 one per app, and a rotation moves it. `send` seals with `sealPrivate`;
-`listen` gets only what `openPrivate` opens.
+`listen` gets only what `openPrivate` opens. `seal(value)` and `open(text)` are
+the same sealing alone, for a page that carries the sealed text over a path of
+its own (a direct WebRTC path between the id's devices).
 
 ## Not yet (stitch's to define, its docs/prism-id.md "Open")
 

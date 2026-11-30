@@ -115,7 +115,7 @@
     },
     {
       "path": "frame/frame.mjs",
-      "sha256": "1f676e323d0ce0072921631bed99df72b6f30f42fc3b9d28897c3177d9a3adbc"
+      "sha256": "0d70e0a41e140bb61d86cc545a5577612e871000cbac7b74cbc04430a601a248"
     },
     {
       "path": "frame/panels.css",
@@ -123,7 +123,7 @@
     },
     {
       "path": "frame/panels.mjs",
-      "sha256": "54ce1229eda47ce55a9b61f2e6089f8b4eb378bb6b6262ae123b70938bd48d27"
+      "sha256": "af302098e14e2e6fe0add67d0b129f2fc42186fe708f66c77278e98468aa435d"
     },
     {
       "path": "frame/publish.mjs",
@@ -147,7 +147,7 @@
     },
     {
       "path": "identity/PROTOCOL.md",
-      "sha256": "b3a7e40635ea891aca2c3f228e01dfc816acc2531c0c1db7e4fdc445e942c9bd"
+      "sha256": "999d25b6928a5fb69bd5595176dfae8b80218c5a1c9b437fd7eaff33dc73f2b3"
     },
     {
       "path": "identity/README.md",

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https: https://registry.uor.foundation https://prism-unsplash.trinity-03d.workers.dev https://ntfy.sh wss://ntfy.sh; frame-src 'self' https://uor-foundation.github.io https://www.youtube-nocookie.com https://w.soundcloud.com http://localhost:* http://*.localhost:* http://127.0.0.1:* http://127.0.0.2:*; worker-src 'self' blob:; form-action 'self'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types holospace prism-frame prism-panels">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https: https://registry.uor.foundation https://prism-unsplash.trinity-03d.workers.dev https://ntfy.sh wss://ntfy.sh http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*; frame-src 'self' https://uor-foundation.github.io https://www.youtube-nocookie.com https://w.soundcloud.com http://localhost:* http://*.localhost:* http://127.0.0.1:* http://127.0.0.2:*; worker-src 'self' blob:; form-action 'self'; base-uri 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types holospace prism-frame prism-panels">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A holospace</title>
@@ -19,6 +19,9 @@
   /* The app's own page is the surface: no box of ours around its card, so it looks the same in any host. */
   #view { display: block; width: 100%; height: 15rem; border: 0; border-radius: 0; background: transparent; }
   #run-state { margin: 0.25rem 0 0; }
+  #relay-form { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+  #relay-url { flex: 1 1 16rem; min-width: 0; }
+  #relay-now, #devices-state { margin: 0.25rem 0; overflow-wrap: anywhere; }
   #choose { display: grid; gap: 0.5rem; padding: 1.5rem; border: 1px dashed var(--border); border-radius: var(--radius); }
   #choose.over { border-color: var(--ring); background: var(--muted); }
   #ide { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: var(--radius); }
@@ -106,6 +109,18 @@
   </header>
   <p id="verdict" role="status">Opening the app…</p>
   <p id="container" role="status"></p>
+  <details id="devices" hidden>
+    <summary>Your devices</summary>
+    <p id="relay-now"></p>
+    <form id="relay-form">
+      <label for="relay-url">Relay</label>
+      <input id="relay-url" type="url" placeholder="https://ntfy.sh" spellcheck="false" autocomplete="off">
+      <button id="relay-use" type="submit">Use</button>
+      <button id="relay-default" type="button">Default</button>
+      <button id="relay-off" type="button">Turn off</button>
+    </form>
+    <p id="devices-state" role="status"></p>
+  </details>
   <details id="about" hidden>
     <summary>This holospace</summary>
     <p id="identity"></p>
