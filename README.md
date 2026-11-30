@@ -1,5 +1,7 @@
 # Holospace shell
 
+> **Moved.** The shell now lives in [Hologram-Technologies/holospace](https://github.com/Hologram-Technologies/holospace) under `shell/`, with this history, and is published at https://hologram-technologies.github.io/holospace/. This repository is archived; its site forwards there.
+
 The body of Holospace: one page and one service worker that open any Prism `.holo`, verify it, and run it only when the Holospace kernel says it is verified.
 
 Status: early. Phase 2 of three is released; Phase 3 is in progress. Nothing here is a product yet.
