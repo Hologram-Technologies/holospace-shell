@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { reloadOffline } from "./offline-reload.mjs";
+import { reloadOffline, restore } from "./offline-reload.mjs";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
 const playwright = await import(pathToFileURL(moduleAt).href);
@@ -330,7 +330,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
       await open(page, "./fixtures/Calculator.holo");
       down = true;
-      await reloadOffline(page, name, { up: () => { down = false; } });
+      await reloadOffline(page, name, { server, up: () => { down = false; } });
       await ready(page);
       assert.notEqual(await page.evaluate(() => window.holospace.kernels), null, "the kernels open with no network");
       const offline = await open(page, "./fixtures/Calculator.holo");
@@ -338,8 +338,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.click("#ask button");
       await page.waitForFunction(() => window.holospace.answers.length === 1);
       console.log(`# ${name}: app verified and interactive offline in ${offline.ms} ms`);
-      assert.deepEqual(errors, []);
-    } finally { down = false; await browser.close(); }
+      // WebKit reports, as the page's error, a fetch its worker answered as a network error (ide.json, asked fresh
+      // with no network); the page catches it. Nothing else is let through.
+      assert.deepEqual(errors.filter((error) => !(name === "webkit" && error === "Response served by service worker is an error")), []);
+    } finally { down = false; await restore(server); await browser.close(); }
   });
 }
 
@@ -1192,13 +1194,13 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // With no network at all, the visit still opens and still verifies an app it holds.
       down = true;
       try {
-        await reloadOffline(page, name, { up: () => { down = false; } });
+        await reloadOffline(page, name, { server, up: () => { down = false; } });
         await ready(page);
         assert.equal(await page.evaluate(() => Boolean(window.holospace.kernels)), true);
         assert.equal(await marked(), "later", "with no network, the release held is the later one");
-      } finally { down = false; later = false; }
+      } finally { down = false; later = false; await restore(server); }
       assert.deepEqual(errors, []);
-    } finally { await browser.close(); later = false; down = false; }
+    } finally { await browser.close(); later = false; down = false; await restore(server); }
   });
 }
 

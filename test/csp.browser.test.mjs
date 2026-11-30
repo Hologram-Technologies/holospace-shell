@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { reloadOffline } from "./offline-reload.mjs";
+import { reloadOffline, restore } from "./offline-reload.mjs";
 import { labelOf } from "../store.mjs";
 
 const moduleAt = process.env.PLAYWRIGHT_MODULE ?? join(execSync("npm root -g", { encoding: "utf8" }).trim(), "playwright", "index.mjs");
@@ -186,7 +186,7 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       await page.evaluate(() => navigator.serviceWorker.ready);
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 30_000 });
       down = true;
-      await reloadOffline(page, name, { up: () => { down = false; } });
+      await reloadOffline(page, name, { server, up: () => { down = false; } });
       await page.waitForFunction(() => window.holospace?.ready === true, null, { timeout: 60_000 });
       // A failure says what the page said, what it holds and whether the worker answers it, so it can be told apart.
       const offline = await page.evaluate(async () => ({ verdict: window.holospace.verdict, error: window.holospace.error, said: document.getElementById("verdict")?.textContent ?? null, controlled: navigator.serviceWorker.controller !== null, caches: await caches.keys() }));
@@ -197,6 +197,6 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // WebKit also reports, as the page's error, each fetch that found no network (ide.json, the holo's address, the
       // publisher's card): the page catches every one of them.
       assert.deepEqual(errors.filter((error) => !/^(FetchEvent\.respondWith received an error: TypeError: Load failed|Response served by service worker is an error|Fetch API cannot load .+)$/.test(error)), []);
-    } finally { down = false; await browser.close(); }
+    } finally { down = false; await restore(server); await browser.close(); }
   });
 }
