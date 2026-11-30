@@ -42,7 +42,8 @@ export function kindOf(bytes) {
  * bundle that names a key, and `trustedRoot`, a Sigstore trust root to use instead
  * of the pinned one. Who signed each bundle is in `signatures`, as data.
  *
- * `replayer(bytes)` runs the vectors and gives { total, passed, failed } (`failed` a count or a list). In a
+ * `replayer(bytes)` runs the vectors and gives { total, passed, failed } (`failed` a count, or a list of the failed
+ * vectors or their indices, which `failedVectors` then gives). In a
  * browser it is a worker that is ended afterwards (hologram.mjs, replayInWorker), so the instances every vector
  * makes are given back at once and never pile up on this thread; elsewhere they run here, on the app just read.
  */
@@ -84,6 +85,7 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
     signatures = judged.bundles;
   }
   let replay = null;
+  let failedVectors = null;
   // A verdict receipt (receipt.mjs) stands in for the replay, and only when every fact read from these bytes
   // just now is the one it records: the bytes are the ones it was written for, read the same way. It may be
   // a promise, read while the bytes were being read.
@@ -98,6 +100,8 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
       const result = replayer ? await replayer(bytes).catch((error) => (error?.code === "engine.setup" ? app.acceptance() : Promise.reject(error))) : await app.acceptance();
       const failed = Array.isArray(result.failed) ? result.failed.length : result.failed;
       replay = { total: result.total, passed: result.passed };
+      // Which vectors failed, by their index in the model, when the replay says (a list); a count says only how many.
+      if (Array.isArray(result.failed)) failedVectors = result.failed.map((f) => (typeof f === "object" && f !== null ? f.index : f)).filter((i) => Number.isSafeInteger(i));
       // No vectors is no evidence: an app that shows nothing is not shown as verified.
       facts.vectors = result.total > 0 && failed === 0 ? "passed" : result.total > 0 ? "failed" : "skipped";
     } catch {
@@ -105,7 +109,7 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
     }
   }
   // Whether the replay was skipped for a receipt: "used", or null when the vectors were replayed (or could not run).
-  return { facts, app, replay, attestations, signatures, error: null, receipt: answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent" ? "used" : null };
+  return { facts, app, replay, failedVectors, attestations, signatures, error: null, receipt: answered && facts.seal === "intact" && facts.members === "match" && facts.provenance === "consistent" ? "used" : null };
 }
 
 /**
@@ -113,7 +117,7 @@ export async function inspect(bytes, { receipt = null, replayer = defaultReplaye
  * when the verdict is "verified", a handle that answers requests.
  */
 export async function openApp(bytes, kernels, { inspector = inspect, receipt = null, replayer = defaultReplayer(), signing = {} } = {}) {
-  const { facts, app, replay, attestations = 0, signatures = [], error, receipt: used = null } = await inspector(bytes, { receipt, replayer, signing });
+  const { facts, app, replay, failedVectors = null, attestations = 0, signatures = [], error, receipt: used = null } = await inspector(bytes, { receipt, replayer, signing });
   const kind = kindOf(bytes);
   const verdict = await kernels.launchVerdict.decide(`${facts.seal} ${facts.members} ${facts.provenance} ${facts.vectors} ${facts.signature}`);
   // A stateful app keeps state across steps. It is handed out as `open`, which begins a session, and
@@ -122,6 +126,8 @@ export async function openApp(bytes, kernels, { inspector = inspect, receipt = n
   const run = verdict === "verified" && app !== null;
   return Object.freeze({
     facts, verdict, replay, kind, stateful,
+    // The indices of the acceptance vectors that failed, when the replay said which (diagnostics.mjs places them).
+    failedVectors,
     // What the vectors fact rests on: "vectors" replayed just now, "receipt" a verdict receipt for these bytes (receipt.mjs), null when they were not run.
     replayedFrom: used === "used" ? "receipt" : replay === null ? null : "vectors",
     // Why nothing runs, when the verdict alone does not say: a Hologram archive, a signed statement refused (its code,

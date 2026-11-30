@@ -640,7 +640,8 @@ const SESSION_ENTRY = () => new URL(typeof Worker === "function" ? "./session-wo
  * terabyte for the whole browser process. Replayed on a page's own thread, on every open and every proved build,
  * they piled up there (123 in one run of the edit loop) until another thread of the page, an app's guest, could
  * get no instance at all ("Out of memory: Cannot allocate Wasm memory for new instance"). Ending the worker gives
- * all of it back at once, whatever the collector has done. Gives { total, passed, failed }, `failed` a count.
+ * all of it back at once, whatever the collector has done. Gives { total, passed, failed }, `failed` the indices of
+ * the vectors that were not answered as recorded.
  *
  * The bytes are the ones the caller has just read and judged (seal, members, provenance); the worker reads them
  * again only to run them. `entry` is what the worker imports the package's reader from (session-worker.mjs).
@@ -651,7 +652,7 @@ on(async (message) => {
     const { loadArchive } = await import(message.entry);
     const app = await loadArchive(message.holo, { capabilities: null, capabilitySet: undefined, allowUnverified: true });
     const result = await app.acceptance();
-    post({ done: true, total: result.total, passed: result.passed, failed: result.failed.length });
+    post({ done: true, total: result.total, passed: result.passed, failed: result.failed.map((f) => f.index) });
   } catch (error) { post({ done: false, code: error && error.code, message: String(error && error.message || error) }); }
 });
 `;

@@ -1371,7 +1371,10 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
       // The stand-in IDE hands back a holo v5, which carries no proof record: proved again here, it is refused, and nothing is replaced.
       assert.deepEqual([result.replace.replaced, result.replace.reason, result.replace.judged.sealed, result.replace.judged.vectors, result.replace.judged.reproved.passed], [false, "proof.refused", true, { passed: 27, total: 27 }, false]);
       assert.match(result.replace.why, /holo v6/);
+      // And why, as diagnostics over the same channel: here nothing the holo carries places it.
+      assert.deepEqual(result.replace.diagnostics, [{ code: "proof.refused", message: result.replace.why, severity: "error", source: null }]);
       assert.deepEqual([result.altered.replaced, result.altered.judged.sealed], [false, false]);
+      assert.ok(result.altered.diagnostics.length > 0 && result.altered.diagnostics.every((d) => d.code.startsWith("holo.") || d.code.startsWith("signature.")), JSON.stringify(result.altered.diagnostics));
       assert.match(result.altered.reason, /^holo\./);
       assert.deepEqual(result.tried, { verdict: "verified", handle: "number" });
       assert.ok(standIn.asked.includes("edit/ide/main.mjs"), "the IDE's files come from its own site");
@@ -2001,11 +2004,19 @@ for (const name of (process.env.BROWSERS ?? "chromium,firefox,webkit").split(","
         const altered = await bytesOf("./fixtures/template.proof.holo");
         altered[altered.length >> 1] ^= 1;
         const broken = await window.holospace.replace(altered);
-        return { proved: { replaced: proved.replaced, label: proved.label, theorems: proved.judged.reproved?.theorems?.map((t) => t.status) }, ms, unproved: [unproved.replaced, unproved.reason], broken: [broken.replaced, broken.reason], status: document.getElementById("container").textContent };
+        // A build whose model states a theorem Lean's kernel refuses: kept, and told where the model states it.
+        const refused = await window.holospace.replace(await bytesOf("./fixtures/template.refused.holo"));
+        const kept = window.holospace.events.filter((event) => event.type === "kept").at(-1);
+        return { proved: { replaced: proved.replaced, label: proved.label, theorems: proved.judged.reproved?.theorems?.map((t) => t.status) }, ms, unproved: [unproved.replaced, unproved.reason, unproved.diagnostics.map((d) => [d.code, d.source])], broken: [broken.replaced, broken.reason], refused: { replaced: refused.replaced, reason: refused.reason, diagnostics: refused.diagnostics }, kept: JSON.parse(JSON.stringify(kept)), status: document.getElementById("container").textContent };
       });
       assert.deepEqual(result.proved, { replaced: true, label: address, theorems: ["proved", "proved"] }, JSON.stringify(result));
-      assert.deepEqual(result.unproved, [false, "proof.refused"]);
+      assert.deepEqual(result.unproved, [false, "proof.refused", [["proof.refused", null]]]);
       assert.equal(result.broken[0], false);
+      const statement = { path: "src/Contract.lex.tex", start: { line: 153, column: 14 }, end: { line: 153, column: 60 } };
+      assert.deepEqual([result.refused.replaced, result.refused.reason, result.refused.diagnostics.map((d) => [d.code, d.severity, d.source])], [false, "proof.refused", [["proof.theorem", "error", statement]]], JSON.stringify(result.refused));
+      assert.match(result.refused.diagnostics[0].message, /accepts_exactly_a_request/);
+      const refusedLabel = standIn.labelOf(new Uint8Array(await readFile(join(root, "fixtures/template.refused.holo"))));
+      assert.deepEqual([result.kept.type, result.kept.label, result.kept.reason, result.kept.diagnostics], ["kept", refusedLabel, "proof.refused", result.refused.diagnostics]);
       assert.match(result.status, /^Replaced by the build/);
       console.log(`# ${name}: a build re-proved by Lean's kernel and swapped in, ${Math.round(result.ms)} ms including the kernel's first opening`);
       assert.deepEqual(errors, []);

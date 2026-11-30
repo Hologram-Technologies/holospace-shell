@@ -15,6 +15,8 @@
 //                 holospace.app({ address })           an app's own holospace: its identity, files, storage and grants
 //   Events        project.on(type, listener)           what each replace() decided, told once, in order: ready, replace,
 //                                                      kept, error (events.mjs)
+//                                                      kept and error carry diagnostics: { code, message, severity,
+//                                                      source: { path, start, end } | null } (diagnostics.mjs)
 //                 space.on("server-ready", listener)   { space, url } once, when the first serve() starts its server
 //                 serveViewErrors(frame, onError)      a mounted View's own exceptions, rejections and console errors, typed
 //   Store         holospace.store                      putBlob, getBlob, putObject, getObject, tags; κ-labels are BLAKE3
@@ -44,6 +46,7 @@ import { FILE_RESOURCE, changesBetween, checkPath, gatedProvider, isBytes, quota
 import { HOLOSPACE_LIMITS, bounded, containerRuntime, journalFrom, prismEngine, sessionEngine } from "./hologram.mjs";
 import { layout } from "./vendor/prism-code/src/uorc.mjs";
 import { kernelPins, pinnedReprover } from "./reprove.mjs";
+import { SEVERITIES, diagnostic, errorDiagnostics, proofDiagnostics, theoremSource, vectorSource, verdictDiagnostics } from "./diagnostics.mjs";
 import { storeProofs } from "./stores.mjs";
 import { storeFolder } from "./workspace-store.mjs";
 import { workbenchProvider } from "./workbench.mjs";
@@ -62,6 +65,7 @@ export {
   HTTP_LIMITS, SERVED, serveHttp, servedAt, servedPath,
   ARCHITECTURES, FILE_RESOURCE, HOLOSPACE_LIMITS, appStore, serveStore, servePrism, hostedName, LOCK_NAME as STORE_LOCK, STEPS_MAXIMUM, VIEW_POLICY,
   SPACE_EVENTS, VIEW_ERROR_KINDS, VIEW_ERROR_LIMITS, emitter, serveViewErrors, viewErrorOf,
+  SEVERITIES, diagnostic, errorDiagnostics, proofDiagnostics, theoremSource, vectorSource, verdictDiagnostics,
   BUILTINS, LIBRARY_BUILD, RECEIPTS, asBytes, createShell, jspiAvailable, liveProcesses, parseCommandLine, spawnProcess, asText, buildOf, hashEngine, kappaStore, changesBetween, checkPath, createHost, fetchByName, gatedProvider, identityOf, kindOf, labelOf, memoryBacking, nameOf, PRISM_COMMANDS, TOOLCHAIN, TOOLCHAIN_COMMANDS,
   kernelPins, onDemandOf, openApp, openKernels, openStore, ownStorageOf, pinnedReprover, serveHeight, serveIntents, serveOpens, serveTheme, sessionAt, snapshotOf, stepOf, storeFolder, viewDocument, viewFiles, walk,
   workbenchProvider, workspaceProvider,
@@ -282,6 +286,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
 
   /**
    * The launch verdict for a holo's bytes. `dispatch`, `view` and `open` are there only when it is "verified".
+   * `diagnostics` says why a holo is not verified or not proved, each where the model's source says it when the holo
+   * carries that (diagnostics.mjs); it is empty for a holo that is verified and, when re-proved, proved.
    * With `reprove`, `reproved` is what Lean's kernel said of the holo's own proof record just now, and
    * `proved` is true only if it accepted every theorem; with `requireProof`, an app that is not proved
    * is blocked here, by this code (the launch verdict kernel has no word for it yet: tested, not proved).
@@ -321,13 +327,16 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
       opened = await openApp(bytes, kernels, { signing: given });
       if (wanted) receiptStatus = "unavailable";
     }
+    // Where in the model's source each refusal applies (diagnostics.mjs): read from the holo only when something failed.
+    const verdictSaid = opened.verdict === "verified" ? [] : verdictDiagnostics(bytes, opened);
     opened = Object.freeze({ ...opened, receipt: receiptStatus });
-    if (!reprove || !prove) return Object.freeze({ ...opened, reproved: null, proved: false });
+    if (!reprove || !prove) return Object.freeze({ ...opened, reproved: null, proved: false, diagnostics: Object.freeze(verdictSaid) });
     let reproved;
     try { reproved = await reprove(bytes.slice()); } catch (error) { reproved = { passed: false, theorems: [], reason: error?.code ?? error?.message ?? "the proof could not be re-checked" }; }
     const proved = opened.verdict === "verified" && reproved?.passed === true;
-    if (requireProof && opened.verdict === "verified" && !proved) return Object.freeze({ ...opened, verdict: "blocked", error: "proof.refused", dispatch: null, view: null, open: null, name: null, vectors: [], reproved, proved: false });
-    return Object.freeze({ ...opened, reproved, proved });
+    const diagnostics = Object.freeze([...verdictSaid, ...(opened.verdict === "verified" ? proofDiagnostics(bytes, reproved) : [])]);
+    if (requireProof && opened.verdict === "verified" && !proved) return Object.freeze({ ...opened, verdict: "blocked", error: "proof.refused", dispatch: null, view: null, open: null, name: null, vectors: [], reproved, proved: false, diagnostics });
+    return Object.freeze({ ...opened, reproved, proved, diagnostics });
   };
 
   /**
@@ -508,12 +517,14 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
    * that verifies and is proved here runs: the first is started as a container, each later one replaces
    * the running one, an app's session carried. The answers are those of a holospace page's replace():
    *   { replaced: true, label, carried, judged, started }   (and reason "state.reset", why, when a session could not be carried)
-   *   { replaced: false, reason, judged }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
+   *   { replaced: false, reason, judged, diagnostics }   reason: holo.<verdict>, proof.unjudged, proof.refused (and why), replace.failed (and why)
    * step(request) asks the running build (container.none when nothing runs); running() says what runs.
    * on(type, listener) tells what each replace() decided, once, after it is decided, in the order they were
    * (events.mjs): "ready" { label } when the first build starts, "replace" { from, to, carried } when a build
-   * replaced the running one, "kept" { label, reason, why? } when the judgement refused it (holo.*, proof.*), and
-   * "error" { code, message, label } when a build that was taken could not be run, or judging it failed.
+   * replaced the running one, "kept" { label, reason, why?, diagnostics } when the judgement refused it (holo.*,
+   * proof.*), and "error" { code, message, label, diagnostics } when a build that was taken could not be run, or
+   * judging it failed. Each diagnostic says where in the model's source the refusal applies, when the holo says
+   * (diagnostics.mjs): a theorem Lean's kernel did not accept at its statement, a failed vector at its row.
    */
   // A holospace's events, one emitter per identity: its server's and, for a project, its builds'.
   const emitters = new Map();
@@ -529,8 +540,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     // One event for one decision, made from its answer: nothing is told before the answer is there.
     const told = (result, from, label) => {
       if (result.replaced) return result.started ? events.emit("ready", { label: result.label }) : events.emit("replace", { from, to: result.label, carried: result.carried });
-      if (/^(holo|proof)\./.test(result.reason)) return events.emit("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}) });
-      return events.emit("error", { code: result.reason, message: result.why ?? result.reason, label });
+      if (/^(holo|proof)\./.test(result.reason)) return events.emit("kept", { label, reason: result.reason, ...(result.why ? { why: result.why } : {}), diagnostics: result.diagnostics ?? [] });
+      return events.emit("error", { code: result.reason, message: result.why ?? result.reason, label, diagnostics: result.diagnostics ?? errorDiagnostics(result.reason, result.why ?? result.reason) });
     };
     const replace = (holoBytes) => {
       const turn = queue.then(async () => {
@@ -539,7 +550,9 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
         const from = container?.label ?? null;
         let result;
         try { result = await decide(bytes); } catch (error) {
-          events.emit("error", { code: error?.code ?? "replace.failed", message: String(error?.message ?? error), label });
+          const code = error?.code ?? "replace.failed";
+          const message = String(error?.message ?? error);
+          events.emit("error", { code, message, label, diagnostics: errorDiagnostics(code, message, error?.diagnostics) });
           throw error;
         }
         told(result, from, label);
@@ -551,8 +564,8 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
     const decide = async (bytes) => {
       const judgedApp = await open(bytes);
       const judged = { sealed: judgedApp.facts.seal === "intact" && judgedApp.facts.members === "match", vectors: judgedApp.replay ? { passed: judgedApp.replay.passed, total: judgedApp.replay.total } : null, reproved: judgedApp.reproved, sources: null };
-      if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged };
-      if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}) };
+      if (judgedApp.verdict !== "verified") return { replaced: false, reason: `holo.${judgedApp.verdict}`, judged, diagnostics: judgedApp.diagnostics };
+      if (judgedApp.proved !== true) return { replaced: false, reason: judgedApp.reproved ? "proof.refused" : "proof.unjudged", judged, ...(judgedApp.reproved?.reason ? { why: judgedApp.reproved.reason } : {}), diagnostics: judgedApp.reproved ? judgedApp.diagnostics : errorDiagnostics("proof.unjudged", "no re-prover was given, so the proof record was not judged") };
       try {
         if (container === null) {
           container = await contain({ bytes, opened: judgedApp, space });
@@ -560,7 +573,7 @@ export async function openHolospace({ base = HERE, fetchBytes, backing, grants, 
         }
         const swapped = await container.replace(bytes, judgedApp);
         return { replaced: true, started: false, label: swapped.label, carried: swapped.carried, judged, ...(swapped.reset ? { reason: "state.reset", why: swapped.reset } : {}) };
-      } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error) }; }
+      } catch (error) { return { replaced: false, reason: error?.code ?? "replace.failed", judged, why: String(error?.message ?? error), diagnostics: errorDiagnostics(error?.code ?? "replace.failed", String(error?.message ?? error), error?.diagnostics) }; }
     };
     return {
       replace,
