@@ -18,6 +18,11 @@ const TREES = ["kernels", "vendor/xterm"];
 // answered only from a whole release. The store's worker is started by address, so it is named here.
 const HOST_PAGE = ["space.html", "space-start.mjs", "space.bundle.mjs", "space.mjs", "view.html", "store-worker.bundle.mjs", "session-worker.bundle.mjs"];
 const HOST_ENTRIES = ["space.mjs"];
+// What runs a program (the WASI host's worker and jco) and the terminal (terminal.mjs and xterm): loaded only when
+// first used, so a first visit keeps none of it. They are listed apart, under `later`, with their sums: a release does
+// not fetch them, keeps each as it is first asked, and takes from a held release each whose bytes it already has, so a
+// browser that has run a program can run it offline after a deploy too.
+const LATER = ["wasi-worker.bundle.mjs", "wasi-jco.bundle.mjs", "wasi/jco", "terminal.mjs", "terminal/xterm"];
 // The frame the page shows (frame/build.mjs): its pointer and modules, fetched by address, so named here. Its
 // immersive photos are fetched only when that theme is chosen, and are not kept ahead.
 const FRAME = "frame/published";
@@ -52,8 +57,22 @@ export async function listed() {
   return [...new Set([...ROOT_FILES, ...HOST_PAGE, ...(await closure(HOST_ENTRIES)), ...frame, ...(await Promise.all(TREES.map((tree) => walk(join(root, tree))))).flat()])].sort();
 }
 
+/** The paths kept when first used (LATER), sorted: those the site has (the bundles are made by bundle.mjs). */
+export async function later() {
+  const out = [];
+  for (const path of LATER) {
+    const at = join(root, path);
+    if (!existsSync(at)) continue;
+    if (path.includes(".")) out.push(path);
+    else out.push(...(await walk(at)).filter((file) => !/\/LICENSE[^/]*$/.test(file)));
+  }
+  return [...new Set(out)].sort();
+}
+
 export async function precache() {
-  const files = await listed();
+  const listedFiles = await listed();
+  const laterFiles = (await later()).filter((file) => !listedFiles.includes(file));
+  const files = [...listedFiles, ...laterFiles];
   const hash = createHash("sha256");
   // The SHA-256 of each file, by the name it is kept under: a later release copies from a held one
   // every file whose bytes have not changed, and fetches only the rest.
@@ -65,7 +84,7 @@ export async function precache() {
     hash.update(file).update("\0").update(bytes).update("\0");
     sums[name(file)] = createHash("sha256").update(bytes).digest("hex");
   }
-  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...files.filter((f) => f !== "index.html").map((f) => `./${f}`)], sums };
+  return { version: hash.digest("hex").slice(0, 16), files: ["./", ...listedFiles.filter((f) => f !== "index.html").map((f) => `./${f}`)], later: laterFiles.map((f) => `./${f}`), sums };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

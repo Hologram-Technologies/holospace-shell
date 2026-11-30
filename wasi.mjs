@@ -35,17 +35,24 @@ const refuse = (code, message, more = {}) => { throw Object.assign(new Error(mes
 export const jspiAvailable = () => typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
 
 // ---- Workers: one per job, counted while they live. ----
+// A worker is never given a second job. In a browser one more is started ahead, holding nothing (no program, no
+// files, no instance), so the next job does not wait for a worker's module to load: the spare. It is a job's worker,
+// and counted, only once a job takes it; one no job takes within SPARE_MS is ended.
 let live = 0;
-/** How many WASI workers are running now. */
+/** How many WASI workers are running now (a job's; the spare, holding no job, is not one). */
 export const wasiWorkers = () => live;
+/** Whether a worker is started ahead, waiting for a job. */
+export const wasiSpare = () => spare !== null;
 const ENTRY = () => new URL(typeof window === "object" || typeof WorkerGlobalScope !== "undefined" ? "./wasi-worker.bundle.mjs" : "./wasi-worker.mjs", import.meta.url);
+const SPARE_MS = 30000;
+const inBrowser = () => typeof Worker === "function" && (typeof window === "object" || typeof WorkerGlobalScope !== "undefined");
 
-async function startWorker(entry) {
+async function startWorker(entry, { counted = true } = {}) {
   let ended = false;
-  if (typeof Worker === "function" && (typeof window === "object" || typeof WorkerGlobalScope !== "undefined")) {
+  if (inBrowser()) {
     const worker = new Worker(scriptURL(entry), { type: "module" });
-    live += 1;
-    const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { if (!ended) { ended = true; worker.terminate(); live -= 1; } }, onmessage: null, onerror: null };
+    if (counted) live += 1;
+    const port = { post: (message, transfer = []) => worker.postMessage(message, transfer), end: () => { if (!ended) { ended = true; worker.terminate(); if (counted) live -= 1; } }, claim: () => { if (!counted && !ended) { counted = true; live += 1; } return !ended; }, onmessage: null, onerror: null };
     worker.onmessage = (event) => port.onmessage?.(event.data);
     worker.onerror = (event) => { event.preventDefault?.(); port.onerror?.(new Error(event.message ?? "the WASI worker failed")); };
     return port;
@@ -62,8 +69,8 @@ async function startWorker(entry) {
 }
 
 /** A started worker that has said it is ready, or a refusal. */
-async function readyWorker(entry) {
-  const port = await startWorker(entry);
+async function startReady(entry, options) {
+  const port = await startWorker(entry, options);
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Object.assign(new Error(`the WASI worker did not start in ${SETUP_MS} ms`), { code: "engine.setup" })), SETUP_MS);
@@ -74,8 +81,38 @@ async function readyWorker(entry) {
   return port;
 }
 
+let spare = null; // { href, ready: a promise of its port, timer }
+/** Start the spare for `entry`, unless one is there. */
+function startSpare(entry) {
+  if (!inBrowser() || spare !== null) return;
+  const made = { href: String(entry), ready: startReady(entry, { counted: false }), timer: null };
+  // A spare that fails while it waits is ended and dropped; the next job starts its own.
+  made.ready.then((port) => { port.onerror = () => { if (spare === made) spare = null; port.end(); }; }, () => { if (spare === made) spare = null; });
+  made.timer = setTimeout(() => { if (spare === made) { spare = null; made.ready.then((port) => port.end(), () => {}); } }, SPARE_MS);
+  spare = made;
+}
+/** A ready worker for one job: the spare when it is for `entry`, else one started now. Another spare is started. */
+async function readyWorker(entry) {
+  const href = String(entry);
+  let port = null;
+  if (spare !== null && spare.href === href) {
+    const taken = spare;
+    spare = null;
+    clearTimeout(taken.timer);
+    port = await taken.ready.catch(() => null);
+    // Ended by the engine while it waited: a worker that is no longer there is not used.
+    if (port !== null && port.claim()) { port.onmessage = null; port.onerror = null; } else port = null;
+  }
+  port ??= await startReady(entry);
+  startSpare(entry);
+  return port;
+}
+
 // ---- 1. Transpile, once per component and mode. ----
 const transpiled = new Map();
+let transpileRetries = 0;
+/** How many transpiles were asked a second time because the first was refused. */
+export const wasiTranspileRetries = () => transpileRetries;
 /** A component's bytes to { js, modules, imports, exports }, from this page's memory or a worker that runs jco. */
 export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker = ENTRY() } = {}) {
   const key = `blake3:${blake3Hex(bytes)}${jspi ? ":jspi" : ""}`;
@@ -85,6 +122,12 @@ export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker
     transpiled.set(key, kept);
     return kept;
   }
+  // jco is WebAssembly, and an engine can end it in a fault of its own that the same bytes do not meet again:
+  // WebKit's does, now and then ("Unreachable code should not be executed", "access to a null reference"), on
+  // components that transpile every other time. Its words differ by engine and by fault, so they are not read: a
+  // component jco truly cannot read is refused the same way each time. So a transpile that is refused is asked
+  // once more, of a new worker, and the second answer is the one given, whatever it is.
+  const once = async () => {
   const port = await readyWorker(worker);
   try {
     const out = await new Promise((resolve, reject) => {
@@ -97,11 +140,18 @@ export async function transpileComponent(bytes, { jspi = jspiAvailable(), worker
       const copy = bytes.slice();
       port.post({ job: "transpile", bytes: copy, jspi }, [copy.buffer]);
     });
-    const kept = Object.freeze({ js: out.js, modules: out.modules, imports: Object.freeze(out.imports), exports: Object.freeze(out.exports), address: key.split(":jspi")[0] });
-    transpiled.set(key, kept);
-    while (transpiled.size > CACHE_ENTRIES) transpiled.delete(transpiled.keys().next().value);
-    return kept;
+    return out;
   } finally { await port.end(); }
+  };
+  const out = await once().catch((error) => {
+    if (error?.code !== "wasi.component") throw error;
+    transpileRetries += 1;
+    return once();
+  });
+  const kept = Object.freeze({ js: out.js, modules: out.modules, imports: Object.freeze(out.imports), exports: Object.freeze(out.exports), address: key.split(":jspi")[0] });
+  transpiled.set(key, kept);
+  while (transpiled.size > CACHE_ENTRIES) transpiled.delete(transpiled.keys().next().value);
+  return kept;
 }
 
 // ---- 2. Link: the kernel's word for each interface the program imports. ----

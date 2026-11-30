@@ -51,3 +51,11 @@ test("bytes that are not a component are refused as wasi.component", async () =>
 });
 
 for (const [name, run] of CASES) test(name, async (t) => { const note = await run(context); if (note) t.diagnostic(note); });
+
+test("a first visit keeps none of what runs a program: the host's worker and jco are kept by the release as they are first used", async () => {
+  const { listed } = await import("../precache.mjs");
+  const kept = await listed();
+  assert.deepEqual(kept.filter((path) => /^wasi-(worker|jco)|^wasi\//.test(path)), []);
+  // The page starts the worker by an address it computes, so no bundler or precache list follows it.
+  assert.match(await readFile(new URL("../wasi.mjs", import.meta.url), "utf8"), /new URL\(typeof window === "object" \|\| typeof WorkerGlobalScope !== "undefined" \? "\.\/wasi-worker\.bundle\.mjs"/);
+});

@@ -19,4 +19,9 @@ frame/published/
 hash/target/
 terminal/xterm/
 fixtures/http/target/
+<<<<<<< HEAD
 test/.toolchain/
+=======
+fixtures/wasi-suite/cases/
+fixtures/wasi-suite/tools/
+>>>>>>> origin/phase1/wasi-suite

@@ -15,6 +15,10 @@
 // releases: everything it and its workers ask for is answered from the one
 // it opened on, and a release is dropped only once no page known to use it
 // is open. Nothing here decides anything about an app.
+//
+// What precache.json lists under `later` (what runs a program, and the terminal) is not kept at install: it is kept
+// as it is first asked, like an app. A release being kept takes each such file from a held release that has the same
+// bytes (by its sum), and fetches none of them, so what a browser has used stays usable offline across a deploy.
 const MANIFEST = "./precache.json";
 const PREFIX = "holospace-shell-";
 // How long a navigation waits for precache.json before it opens on what is held.
@@ -74,7 +78,12 @@ function keep(release) {
         if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);
         await cache.put(file, response);
       }));
-      await cache.put(WHOLE, new Response(JSON.stringify({ version: release.version, files: release.files, sums }), { headers: { "content-type": "application/json" } }));
+      const later = Array.isArray(release.later) ? release.later : [];
+      await Promise.all(later.map(async (file) => {
+        const copy = typeof sums[file] === "string" ? await copyOf(file, sums[file]) : null;
+        if (copy) await cache.put(file, copy);
+      }));
+      await cache.put(WHOLE, new Response(JSON.stringify({ version: release.version, files: release.files, later, sums }), { headers: { "content-type": "application/json" } }));
       return name;
     })().finally(() => keeping.delete(name)));
   }
@@ -178,7 +187,8 @@ async function answer(event) {
   if (event.resultingClientId) releaseOf.set(event.resultingClientId, name);
   const cache = await caches.open(name);
   const files = (await wholeManifest(name))?.files;
-  const listed = Array.isArray(files) && files.some((file) => address(file) === address(request.url));
+  const later = (await wholeManifest(name))?.later;
+  const listed = Array.isArray(files) && [...files, ...(Array.isArray(later) ? later : [])].some((file) => address(file) === address(request.url));
   const kept = await cache.match(request);
   const keepIt = (response) => { if (response.ok && !request.url.endsWith("/precache.json")) return cache.put(request, response.clone()); };
   if (listed || !Array.isArray(files) || !FRESH.has(request.cache)) {

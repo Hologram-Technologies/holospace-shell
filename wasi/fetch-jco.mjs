@@ -14,7 +14,7 @@ const labelOf = (bytes) => `blake3:${blake3Hex(bytes)}`;
 const held = async (name) => { try { return labelOf(new Uint8Array(await readFile(new URL(name, here)))) === JCO.files[name].blake3; } catch { return false; } };
 
 /** The files of a tar archive, as Map(path -> bytes). Regular files only. */
-function untar(bytes) {
+export function untar(bytes) {
   const files = new Map();
   const text = (from, length) => new TextDecoder().decode(bytes.subarray(from, from + length)).replace(/\0.*$/s, "");
   for (let at = 0; at + 512 <= bytes.length;) {

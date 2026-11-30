@@ -13,14 +13,15 @@ const at = (input) => { const url = new URL(typeof input === "string" ? input : 
 const key = (input, ignoreSearch = false) => { const url = at(input); return ignoreSearch ? url.origin + url.pathname : url.href; };
 
 /** A site: files by path, a precache.json made from them as precache.mjs makes it, and a switch for the network. */
-function site(files) {
+function site(files, later = []) {
   const s = { files: new Map(Object.entries(files)), down: false, asked: [] };
   s.manifest = () => {
     const names = [...s.files.keys()].filter((path) => !["precache.json", "ide.json"].includes(path)).sort();
     const hash = createHash("sha256");
     const sums = {};
     for (const path of names) { hash.update(path).update(s.files.get(path)); sums[path === "index.html" ? "./" : `./${path}`] = createHash("sha256").update(s.files.get(path)).digest("hex"); }
-    return { version: hash.digest("hex").slice(0, 16), files: names.map((path) => (path === "index.html" ? "./" : `./${path}`)), sums };
+    const kept = names.filter((path) => !later.includes(path));
+    return { version: hash.digest("hex").slice(0, 16), files: kept.map((path) => (path === "index.html" ? "./" : `./${path}`)), ...(later.length > 0 ? { later: later.map((path) => `./${path}`) } : {}), sums };
   };
   s.fetch = async (input) => {
     if (s.down) throw new TypeError("Failed to fetch");
@@ -173,4 +174,29 @@ test("a setting the page asks for fresh (ide.json) is the site's when online, an
   assert.equal(await page.get("ide.json", "no-cache"), '{"label":"new pin"}');
   web.down = true;
   assert.equal(await page.get("ide.json", "no-cache"), '{"label":"new pin"}');
+});
+
+test("what runs a program (later) is not kept at install, is kept when first used, and is carried across a deploy by its bytes", async () => {
+  const web = site({ "index.html": "page of release 1", "shell.mjs": "shell of release 1", "wasi-worker.bundle.mjs": "the host's worker", "wasi-jco.bundle.mjs": "jco 1" }, ["wasi-worker.bundle.mjs", "wasi-jco.bundle.mjs"]);
+  const b = browser(web);
+  await b.install();
+  assert.deepEqual(web.asked.filter((path) => path.startsWith("wasi-")), [], "a first visit fetches none of it");
+  const page = await b.open();
+  assert.equal(await page.get("wasi-worker.bundle.mjs"), "the host's worker");
+  assert.equal(await page.get("wasi-jco.bundle.mjs"), "jco 1");
+  // A deploy that changes the page and jco, not the worker.
+  web.files.set("index.html", "page of release 2");
+  web.files.set("wasi-jco.bundle.mjs", "jco 2");
+  web.asked.length = 0;
+  page.close();
+  const next = await b.open();
+  assert.equal(next.html, "page of release 2");
+  assert.deepEqual(web.asked.filter((path) => path.startsWith("wasi-")), [], "keeping the new release fetches none of it");
+  web.down = true;
+  assert.equal(await next.get("wasi-worker.bundle.mjs"), "the host's worker", "the worker's bytes are the same: carried, usable offline");
+  await assert.rejects(next.get("wasi-jco.bundle.mjs"), /Failed to fetch/, "jco's bytes changed: never the old release's, fetched when first asked");
+  web.down = false;
+  assert.equal(await next.get("wasi-jco.bundle.mjs"), "jco 2");
+  web.down = true;
+  assert.equal(await next.get("wasi-jco.bundle.mjs"), "jco 2", "and kept from then on");
 });
